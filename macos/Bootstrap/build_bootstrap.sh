@@ -11,6 +11,12 @@ SWIFT_CACHE_DIR="${WORKSPACE_ROOT}/build/swiftpm/cache"
 SWIFT_CONFIG_DIR="${WORKSPACE_ROOT}/build/swiftpm/config"
 SWIFT_SECURITY_DIR="${WORKSPACE_ROOT}/build/swiftpm/security"
 
+SWIFT_DEPENDENCY_CACHE_ARGS=(--cache-path "${SWIFT_CACHE_DIR}")
+if [ "${GITHUB_ACTIONS:-}" = true ]; then
+    # Keep per-build artifacts, but avoid SwiftPM's shared binary cache on CI.
+    SWIFT_DEPENDENCY_CACHE_ARGS=(--disable-dependency-cache)
+fi
+
 mkdir -p "${OUTPUT_DIR}" "${MODULE_CACHE_DIR}" "${SWIFT_BUILD_DIR}" \
     "${SWIFT_CACHE_DIR}" "${SWIFT_CONFIG_DIR}" "${SWIFT_SECURITY_DIR}"
 export CLANG_MODULE_CACHE_PATH="${MODULE_CACHE_DIR}"
@@ -21,7 +27,7 @@ echo "==> [MacSW] 正在使用 SwiftPM 编译原生 macOS 启动器..."
 swift build \
     --package-path "${BOOTSTRAP_DIR}" \
     --scratch-path "${SWIFT_BUILD_DIR}" \
-    --cache-path "${SWIFT_CACHE_DIR}" \
+    "${SWIFT_DEPENDENCY_CACHE_ARGS[@]}" \
     --config-path "${SWIFT_CONFIG_DIR}" \
     --security-path "${SWIFT_SECURITY_DIR}" \
     --configuration release \
@@ -30,7 +36,7 @@ swift build \
 SWIFT_BIN_DIR="$(swift build \
     --package-path "${BOOTSTRAP_DIR}" \
     --scratch-path "${SWIFT_BUILD_DIR}" \
-    --cache-path "${SWIFT_CACHE_DIR}" \
+    "${SWIFT_DEPENDENCY_CACHE_ARGS[@]}" \
     --config-path "${SWIFT_CONFIG_DIR}" \
     --security-path "${SWIFT_SECURITY_DIR}" \
     --configuration release \

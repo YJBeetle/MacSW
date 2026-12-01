@@ -19,6 +19,7 @@ jobs:
   publish:
     if: github.repository == 'YJBeetle/MacSW' && github.ref == 'refs/heads/master'
     runs-on: macos-15
+    environment: macsw-release
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
