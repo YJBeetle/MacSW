@@ -9,11 +9,9 @@ SWIFT_CACHE_DIR="${WORKSPACE_ROOT}/build/swiftpm/cache"
 SWIFT_CONFIG_DIR="${WORKSPACE_ROOT}/build/swiftpm/config"
 SWIFT_SECURITY_DIR="${WORKSPACE_ROOT}/build/swiftpm/security"
 
-SWIFT_DEPENDENCY_CACHE_ARGS=(--cache-path "${SWIFT_CACHE_DIR}")
-if [ "${GITHUB_ACTIONS:-}" = true ]; then
-    # Keep per-build artifacts, but avoid SwiftPM's shared binary cache on CI.
-    SWIFT_DEPENDENCY_CACHE_ARGS=(--disable-dependency-cache)
-fi
+source "${WORKSPACE_ROOT}/scripts/lib/sparkle.sh"
+macsw_prepare_sparkle "${WORKSPACE_ROOT}"
+export MACSW_LOCAL_SPARKLE=1
 
 mkdir -p "${MODULE_CACHE_DIR}" "${SWIFT_BUILD_DIR}" "${SWIFT_CACHE_DIR}" \
     "${SWIFT_CONFIG_DIR}" "${SWIFT_SECURITY_DIR}"
@@ -27,7 +25,7 @@ python3 -m unittest discover -s "${WORKSPACE_ROOT}/scripts/tests" -p 'test_*.py'
 NSUnbufferedIO=YES swift test \
     --package-path "${PACKAGE_DIR}" \
     --scratch-path "${SWIFT_BUILD_DIR}" \
-    "${SWIFT_DEPENDENCY_CACHE_ARGS[@]}" \
+    --cache-path "${SWIFT_CACHE_DIR}" \
     --config-path "${SWIFT_CONFIG_DIR}" \
     --security-path "${SWIFT_SECURITY_DIR}"
 

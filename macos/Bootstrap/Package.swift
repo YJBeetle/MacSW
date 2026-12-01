@@ -7,12 +7,15 @@ let packageDirectory = URL(fileURLWithPath: #filePath).deletingLastPathComponent
 let versionsURL = packageDirectory
     .appendingPathComponent("../../config/versions.env")
     .standardizedFileURL
-let versionsText = try String(contentsOf: versionsURL, encoding: .utf8)
+let sparkleURL = packageDirectory
+    .appendingPathComponent("../../config/sparkle.env")
+    .standardizedFileURL
 
-func versionValue(_ key: String) -> String {
+func configurationValue(_ key: String, from file: URL) throws -> String {
+    let text = try String(contentsOf: file, encoding: .utf8)
     let prefix = "\(key)="
-    guard let line = versionsText.split(separator: "\n").first(where: { $0.hasPrefix(prefix) }) else {
-        fatalError("Missing \(key) in \(versionsURL.path)")
+    guard let line = text.split(separator: "\n").first(where: { $0.hasPrefix(prefix) }) else {
+        fatalError("Missing \(key) in \(file.path)")
     }
     return line.dropFirst(prefix.count).trimmingCharacters(in: CharacterSet(charactersIn: "\"' "))
 }
@@ -25,7 +28,16 @@ func supportedMacOSVersion(_ value: String) -> SupportedPlatform.MacOSVersion {
     }
 }
 
-let minimumMacOS = supportedMacOSVersion(versionValue("MACOS_DEPLOYMENT_TARGET"))
+let minimumMacOS = supportedMacOSVersion(try configurationValue("MACOS_DEPLOYMENT_TARGET", from: versionsURL))
+let sparkleChecksum = try configurationValue("SPARKLE_SPM_SHA256", from: sparkleURL)
+let sparkle: Target
+if ProcessInfo.processInfo.environment["MACSW_LOCAL_SPARKLE"] == "1" {
+    sparkle = .binaryTarget(name: "Sparkle", path: ".build/macsw-dependencies/Sparkle-\(sparkleChecksum).zip")
+} else {
+    sparkle = .binaryTarget(name: "Sparkle",
+                            url: try configurationValue("SPARKLE_SPM_URL", from: sparkleURL),
+                            checksum: sparkleChecksum)
+}
 
 let package = Package(
     name: "MacSW",
@@ -36,10 +48,7 @@ let package = Package(
         .executable(name: "MacSWCIRuntime", targets: ["MacSWCIRuntime"])
     ],
     targets: [
-        // Official SPM artifact, pinned to the checksum in Sparkle's 2.10.0 manifest.
-        .binaryTarget(name: "Sparkle",
-            url: "https://github.com/sparkle-project/Sparkle/releases/download/2.10.0/Sparkle-for-Swift-Package-Manager.zip",
-            checksum: "17e28312b8e18ab7cdbbe09a6fb28cc55a5479ec6c371dbc07cdecd2a14fd959"),
+        sparkle,
         .target(
             name: "MacSWCore",
             path: "Sources/MacSWCore"
