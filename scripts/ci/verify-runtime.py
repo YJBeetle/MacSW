@@ -27,6 +27,10 @@ VISIBLE_GATE = "verify-visible.py"
 NATIVE_DRAWING_GATE = "diagnose-native-drawing.py"
 VISIBLE_TIMEOUT_SECONDS = 900
 SETS_TIMEOUT_SECONDS = {"core": 13800, "full": 19200}
+# The full native-model set includes 48 polygon save/reopen cases. On hosted
+# Wine, the observed polygon cases took about 1–2.5 minutes each. Leave room
+# for that matrix and the basic model, within the existing suite deadline.
+SET_TIMEOUT_SECONDS = {"core": 1800, "full": 9000}
 
 
 def shared_plan(suite, diagnostic_set=None):
@@ -1135,7 +1139,8 @@ class RuntimeGate:
         self.record["session_policy"] = "fresh-per-test-set"
         self.record["functional_sets"] = {}
         self.record["budgets_seconds"]["functional_suite"] = SETS_TIMEOUT_SECONDS[self.suite]
-        self.record["budgets_seconds"]["test_set"] = 1800
+        set_timeout = SET_TIMEOUT_SECONDS[self.suite]
+        self.record["budgets_seconds"]["test_set"] = set_timeout
         deadline = time.monotonic() + SETS_TIMEOUT_SECONDS[self.suite]
         plan = shared_plan(self.suite, self.diagnostic_set)
         expected = [item.name for item in plan]
@@ -1149,7 +1154,7 @@ class RuntimeGate:
                          "--output-dir", output, "--host-output-dir", self.windows_path(output),
                          "--cli-command", self.cli, "--endpoint", self.env["SWCLI_ENDPOINT"],
                          "--request-timeout", str(REQUEST_TIMEOUT_SECONDS), "--startup-timeout", str(STARTUP_TIMEOUT_SECONDS),
-                         "--set-timeout", "1800", "--sample-part", self.windows_path(sample_part),
+                         "--set-timeout", str(set_timeout), "--sample-part", self.windows_path(sample_part),
                          "--sample-assembly", self.windows_path(sample_assembly),
                          "--sample-drawing", self.windows_path(sample_drawing), "--sample-drawing-local", sample_drawing,
                          "--fixture-work-dir", work, "--host-fixture-work-dir", self.windows_path(work),

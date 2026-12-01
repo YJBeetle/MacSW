@@ -1182,6 +1182,10 @@ class RuntimeAdapterTests(unittest.TestCase):
         def command(args, **kwargs):
             self.assertEqual(Path(args[1]).name, ci.SETS_GATE)
             self.assertIn("--fixture-work-dir", args)
+            self.assertEqual(args[args.index("--set-timeout") + 1], str(ci.SET_TIMEOUT_SECONDS["full"]))
+            self.assertEqual(args[args.index("--request-timeout") + 1], str(ci.REQUEST_TIMEOUT_SECONDS))
+            self.assertGreater(kwargs["timeout"], ci.SET_TIMEOUT_SECONDS["full"])
+            self.assertLessEqual(kwargs["timeout"], ci.SETS_TIMEOUT_SECONDS["full"])
             self.assertEqual(args[args.index("--drawing-template") + 1], "Q:\\mapped")
             mode = args[args.index("--mode") + 1]
             self.assertEqual(mode, expected_mode)
@@ -1220,6 +1224,7 @@ class RuntimeAdapterTests(unittest.TestCase):
         self.assertEqual(gate.record["profile"], "hidden-full")
         self.assertEqual(gate.record["session_policy"], "fresh-per-test-set")
         self.assertEqual(gate.record["full_acceptance_eligible"], diagnostic_set is None)
+        self.assertEqual(gate.record["budgets_seconds"]["test_set"], ci.SET_TIMEOUT_SECONDS["full"])
 
     def test_visible_smoke_is_the_default_and_needs_only_a_part(self):
         gate = ci.RuntimeGate(self.app, self.root / "evidence")
