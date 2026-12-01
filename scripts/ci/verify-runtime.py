@@ -28,9 +28,9 @@ NATIVE_DRAWING_GATE = "diagnose-native-drawing.py"
 VISIBLE_TIMEOUT_SECONDS = 900
 SETS_TIMEOUT_SECONDS = {"core": 13800, "full": 19200}
 # The full native-model set includes 48 polygon save/reopen cases. On hosted
-# Wine, the observed polygon cases took about 1–2.5 minutes each. Leave room
-# for that matrix and the basic model, within the existing suite deadline.
-SET_TIMEOUT_SECONDS = {"core": 1800, "full": 9000}
+# Wine, the observed polygon cases took about 1–2.5 minutes each. Use the
+# shared runner's two-hour maximum within the existing suite deadline.
+SET_TIMEOUT_SECONDS = {"core": 1800, "full": 7200}
 
 
 def shared_plan(suite, diagnostic_set=None):

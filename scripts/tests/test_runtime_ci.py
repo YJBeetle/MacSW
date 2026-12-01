@@ -1179,9 +1179,19 @@ class RuntimeAdapterTests(unittest.TestCase):
         self.install_modeling_samples(gate.prefix)
         _, assembly = ci.modeling_samples(gate.prefix)
         assembly.with_suffix(".slddrw").write_bytes(b"drawing fixture")
+        gate.cli.parent.mkdir(parents=True)
+        gate.cli.touch(mode=0o755)
+        shared_spec = importlib.util.spec_from_file_location("shared_runtime_sets", ci.shared_sets_gate())
+        shared_runner = importlib.util.module_from_spec(shared_spec)
+        shared_spec.loader.exec_module(shared_runner)
+
         def command(args, **kwargs):
             self.assertEqual(Path(args[1]).name, ci.SETS_GATE)
             self.assertIn("--fixture-work-dir", args)
+            # Exercise the pinned parser without starting its native host.
+            with patch.object(shared_runner, "Runner") as runner:
+                shared_runner.main([os.fspath(arg) for arg in args[2:]])
+            runner.return_value.run.assert_called_once_with()
             self.assertEqual(args[args.index("--set-timeout") + 1], str(ci.SET_TIMEOUT_SECONDS["full"]))
             self.assertEqual(args[args.index("--request-timeout") + 1], str(ci.REQUEST_TIMEOUT_SECONDS))
             self.assertGreater(kwargs["timeout"], ci.SET_TIMEOUT_SECONDS["full"])
