@@ -80,6 +80,8 @@ def verify(app, evidence, *, bootstrap_only=False):
             elif result.returncode != 0:
                 raise RuntimeError('Runtime probe command failed: '+name)
             print(name+' passed in '+str(round(time.monotonic()-started,2))+'s',flush=True)
+        # Run before starting any server so dyld errors survive prefix cleanup.
+        run('wineserver-version', [server, '--version'], 'Wine '+manifest['WineVersion'])
         try:
             initialize_prefix(run, prefix, loader)
             if bootstrap_only:

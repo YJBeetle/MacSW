@@ -216,6 +216,12 @@ mv "${WINE_UNPACK}/Wine Devel.app/Contents/Resources/wine" "${RESOURCES_DIR}/Win
 ln -s ../Resources/Wine "${FRAMEWORKS_DIR}/wine"
 ln -sf wine "${FRAMEWORKS_DIR}/wine/bin/wineloader"
 
+# Hardened dyld compares the requested leaf name with the library's LC_ID_DYLIB.
+# The Wine archive ships this versioned file with an unversioned install name.
+INOTIFY_LIBRARY="${RESOURCES_DIR}/Wine/lib/libinotify.0.dylib"
+install_name_tool -id libinotify.0.dylib "${INOTIFY_LIBRARY}"
+codesign --force --sign - "${INOTIFY_LIBRARY}"
+
 WINEMAC_TARGET="${FRAMEWORKS_DIR}/wine/lib/wine/x86_64-unix/winemac.so"
 WIN32U_TARGET="${FRAMEWORKS_DIR}/wine/lib/wine/x86_64-unix/win32u.so"
 COMBASE_TARGET="${FRAMEWORKS_DIR}/wine/lib/wine/x86_64-windows/combase.dll"
