@@ -273,6 +273,7 @@ struct SettingsView: View {
                 }
             }
             CommandLineToolsSection()
+            SWCLIUpdateSection(bundleURL: Bundle.main.bundleURL, prefix: runtime.paths.bottle)
             Section("容器进程") {
                 ProcessTable(processes: runtime.processes)
                 HStack {

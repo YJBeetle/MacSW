@@ -33,6 +33,6 @@ export SWCLI_ENDPOINT="${SWCLI_ENDPOINT:-127.0.0.1:18495}"
 export SWCLI_HOST_PLATFORM="macos-wine"
 export SWCLI_DAEMON_UTILS="${SWCLI_DAEMON_UTILS:-${SWCLI_RESOURCES}/bin/swcli-daemon-utils}"
 export PYTHONDONTWRITEBYTECODE=1
-export PYTHONPATH="${SWCLI_RESOURCES}/runtime/PythonNative/lib/python3.11/site-packages"
 export SWCLI_PATH_TRANSLATE_CMD="${NATIVE_PATH_HELPER}"
-exec "${NATIVE_PYTHON}" -B -m swcli "$@"
+exec "${NATIVE_PYTHON}" -I -B "${SWCLI_RESOURCES}/bin/swcli_update.py" \
+    "${CONTENTS_DIR}" "${WINEPREFIX}" client "$@"

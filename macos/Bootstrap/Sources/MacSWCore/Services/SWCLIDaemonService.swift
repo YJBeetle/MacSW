@@ -24,7 +24,7 @@ public enum SWCLIDaemonState: Equatable, Sendable {
     }
 }
 
-/// Status uses the bundled native client, never the Windows lifecycle wrapper.
+/// Status uses the active native client and does not start a Windows backend.
 /// Only an explicit menu action invokes swcli daemon start/restart.
 public struct SWCLIDaemonService: Sendable {
     public let bundleURL: URL
@@ -63,14 +63,13 @@ public struct SWCLIDaemonService: Sendable {
         do {
             try validateEndpoint()
             let process = Process()
-            process.executableURL = bundleURL.appendingPathComponent("Contents/Resources/SWCLI/runtime/PythonNative/bin/python3")
-            process.arguments = ["-B", "-c", Self.probeScript, endpoint]
+            let contents = bundleURL.appendingPathComponent("Contents")
+            let resources = contents.appendingPathComponent("Resources/SWCLI")
+            process.executableURL = resources.appendingPathComponent("runtime/PythonNative/bin/python3")
+            process.arguments = ["-I", "-B", resources.appendingPathComponent("bin/swcli_update.py").path,
+                                 contents.path, paths.bottle.path, "probe", Self.probeScript, endpoint]
             var environment = ProcessInfo.processInfo.environment
-            // Native health checks must not acquire a Wine launch lock or write
-            // bytecode into the signed App's resources.
             environment.removeValue(forKey: "WINEPREFIX")
-            environment["PYTHONDONTWRITEBYTECODE"] = "1"
-            environment["PYTHONPATH"] = bundleURL.appendingPathComponent("Contents/Resources/SWCLI/runtime/PythonNative/lib/python3.11/site-packages").path
             process.environment = environment
             let output = try await WineService.shared.capturePairCancellable(process)
             guard output.status == 0 else { return .failed(output.standardError) }

@@ -425,6 +425,8 @@ class NativeBundleLayoutTests(unittest.TestCase):
             resource = contents / "Resources/SWCLI/bin/swcli"
             resource.parent.mkdir(parents=True)
             shutil.copyfile(PROJECT / "scripts/swcli/swcli", resource)
+            for helper in ("swcli_update.py", "swcli_runtime.py"):
+                shutil.copyfile(PROJECT / "scripts/swcli" / helper, resource.parent / helper)
             resource.chmod(0o755)
             launcher = contents / "MacOS/swcli"
             launcher.parent.mkdir()
@@ -456,6 +458,7 @@ class NativeBundleLayoutTests(unittest.TestCase):
             for entry in (launcher, resource):
                 with self.subTest(entry=entry.relative_to(contents)):
                     result = subprocess.run([str(entry), "version", "--json"], capture_output=True,
+                                            env=dict(os.environ, MACSW_WINEPREFIX=str(Path(temporary) / "bottle")),
                                             check=True, timeout=30)
                     self.assertEqual(json.loads(result.stdout), expected)
 

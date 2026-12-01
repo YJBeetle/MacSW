@@ -62,6 +62,16 @@ if [[ "${1:-}" != "-B" ]]; then
     exit 97
 fi
 shift
+if [[ "${1:-}" == */swcli_update.py ]]; then
+    action="$4"
+    shift 4
+    if [[ "$action" == delegate ]]; then
+        export MACSW_SWCLI_LOCKED=1
+        exec "$(dirname "${BASH_SOURCE[0]}")/../../../bin/swcli-daemon-utils" "$@"
+    fi
+    test "$action" = client
+    set -- -m swcli "$@"
+fi
 if [[ "${1:-}" == */swcli_path.py ]]; then
     exec "${SWCLI_TEST_PYTHON}" -B "$@"
 fi

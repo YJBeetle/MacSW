@@ -30,7 +30,6 @@ WINDOWS_PYTHONW='C:\MacSW\Python311\pythonw.exe'
 PYTHON_UNIX="${WINEPREFIX}/drive_c/MacSW/Python311/python.exe"
 PYTHONW_UNIX="${WINEPREFIX}/drive_c/MacSW/Python311/pythonw.exe"
 NATIVE_PYTHON="${SWCLI_RESOURCES}/runtime/PythonNative/bin/python3"
-NATIVE_SWCLI_SOURCE="${SWCLI_RESOURCES}/runtime/PythonNative/lib/python3.11/site-packages"
 NATIVE_PATH_HELPER="${SWCLI_RESOURCES}/bin/swcli-path"
 
 export WINEPREFIX
@@ -116,6 +115,12 @@ run_windows_windowless_cli() {
     rm -f -- "${output_file}"
     return "${status}"
 }
+
+# Hold the same lease for native requests, direct lifecycle commands and MCP.
+if [ "${MACSW_SWCLI_LOCKED:-}" != 1 ]; then
+    exec "${NATIVE_PYTHON}" -I -B "${SWCLI_RESOURCES}/bin/swcli_update.py" \
+        "${CONTENTS_DIR}" "${WINEPREFIX}" delegate "$@"
+fi
 
 # The Python manager supplies one explicit host action, already parsed.
 action="${1:?daemon action required}"

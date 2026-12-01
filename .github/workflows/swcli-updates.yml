@@ -1,0 +1,66 @@
+name: Publish independent SWCLI update
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Published SWCLI version without v (client, daemon and MCP compatibility reviewed)
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: swcli-update-catalog
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.repository == 'YJBeetle/MacSW' && github.ref == 'refs/heads/master'
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.11'
+      - name: Check release provenance and bundled dependency compatibility
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SWCLI_RELEASE_VERSION: ${{ inputs.version }}
+        run: |
+          python -m pip install 'cryptography==50.0.2' certifi packaging
+          python -B scripts/ci/swcli-update-catalog.py prepare "$SWCLI_RELEASE_VERSION" "$RUNNER_TEMP/swcli-catalog-payload.json"
+      - name: Read the previously published catalog
+        run: |
+          previous=$(git ls-remote origin refs/heads/swcli-updates)
+          if [ -n "$previous" ]; then
+            git fetch origin refs/heads/swcli-updates
+            git show FETCH_HEAD:catalog.json > "$RUNNER_TEMP/swcli-catalog-previous.json"
+            git rev-parse FETCH_HEAD > "$RUNNER_TEMP/swcli-catalog-parent"
+          fi
+      - name: Sign and verify the prepared catalog
+        env:
+          SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
+        run: |
+          previous=()
+          if [ -f "$RUNNER_TEMP/swcli-catalog-previous.json" ]; then
+            previous=(--previous "$RUNNER_TEMP/swcli-catalog-previous.json")
+          fi
+          python -B scripts/ci/swcli-update-catalog.py sign "$RUNNER_TEMP/swcli-catalog-payload.json" "$RUNNER_TEMP/catalog.json" "${previous[@]}"
+      - name: Publish the signed catalog without a MacSW release
+        run: |
+          if [ -f "$RUNNER_TEMP/swcli-catalog-previous.json" ] && cmp -s "$RUNNER_TEMP/catalog.json" "$RUNNER_TEMP/swcli-catalog-previous.json"; then
+            exit 0
+          fi
+          parent=()
+          if [ -f "$RUNNER_TEMP/swcli-catalog-parent" ]; then
+            parent=(-p "$(cat "$RUNNER_TEMP/swcli-catalog-parent")")
+          fi
+          blob=$(git hash-object -w "$RUNNER_TEMP/catalog.json")
+          tree=$(printf '100644 blob %s\tcatalog.json\n' "$blob" | git mktree)
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          commit=$(git commit-tree "$tree" "${parent[@]}" -m 'Publish signed SWCLI compatibility catalog')
+          git push origin "$commit:refs/heads/swcli-updates"

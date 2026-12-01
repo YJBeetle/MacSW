@@ -283,3 +283,19 @@ ZIP 就丢掉现有开源运行时的源码分发。
 修改容器前持久化 format 2 原地升级记录；失败或中断后阻止普通启动。用户明确
 确认后可重试同一版本／前缀的升级，或选择重装。不把部分更新说成已恢复旧版。
 旧版遗留的备份和迁移记录不自动删除，也不自动执行其旧 App。
+
+## 独立发布 SWCLI 更新
+
+MacSW 的「设置 → 维护 → SWCLI 更新」从 SWCLI 的公开正式 Release 下载纯 Python
+wheel。独立更新沿用 App 内置的两个 Python 和已锁定的依赖。更新必须兼容当前
+SWCLI 小版本系列、Python、pywin32 和 MCP 依赖。依赖或协议变化需要新的 MacSW 版本。
+
+先核对 SWCLI 的客户端、Windows daemon 和 MCP 在目标 MacSW 上的兼容性。
+随后从 MacSW 的 master 运行 **Publish independent SWCLI update**，输入已经公开的
+SWCLI 版本号。工作流检查 tag、原始 wheel 的 SHA-256、发布 provenance 和两个平台的
+依赖约束，再用现有更新密钥签名，发布到 MacSW 的 `swcli-updates` 分支。
+这个分支提供签名清单，普通 MacSW Release 和 Sparkle appcast 仍用原有发布流程。
+
+安装和恢复只在 SWCLI 命令、MCP 会话和容器后端停止时切换。设置页的「恢复内置版本」
+使用同一套事务换回 App 随包版本。选择的版本记录在该 Wine 容器的托管运行时内，
+同一个安装包同时供 macOS 客户端和容器 daemon 使用。

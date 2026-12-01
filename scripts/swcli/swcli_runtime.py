@@ -16,6 +16,7 @@ import sys
 import tempfile
 
 MARKER = ".macsw-runtime.json"
+UPDATE_RECEIPT = ".macsw-swcli-release.json"
 REQUIRED = ("python.exe", "pythonw.exe", "Lib/site-packages/swcli/__main__.py")
 
 
@@ -27,13 +28,14 @@ def file_hash(path):
     return digest.hexdigest()
 
 
-def inventory(root):
+def inventory(root, *, include_generated=False):
     result = {}
     for path in sorted(root.rglob("*")):
         if path.is_symlink():
             raise RuntimeError(f"SWCLI runtime contains a symbolic link: {path}")
         relative = path.relative_to(root)
-        if "__pycache__" in relative.parts or path.suffix == ".pyc" or str(relative) == MARKER:
+        if not include_generated and ("__pycache__" in relative.parts or path.suffix == ".pyc"
+                                      or str(relative) in (MARKER, UPDATE_RECEIPT)):
             continue
         if path.is_file():
             result[relative.as_posix()] = file_hash(path)
@@ -90,7 +92,7 @@ def backend_in_use(contents, prefix):
     return any(row[0].strip().lower() in ("python.exe", "pythonw.exe") for row in rows)
 
 
-def synchronize(contents, prefix, *, in_use=None):
+def synchronize(contents, prefix, *, in_use=None, update=None, restore=False):
     prefix = prefix.resolve()
     if not (prefix / "drive_c").is_dir():
         raise RuntimeError("MacSW 容器尚未初始化；请先完成安装，不会自动创建 Wine 容器。")
@@ -114,7 +116,23 @@ def synchronize(contents, prefix, *, in_use=None):
         # Recover an interrupted rename before deciding whether deployment is needed.
         if not target.exists() and backup.exists():
             backup.rename(target)
-        if current(target, manifest):
+        if not restore and (update or (target / UPDATE_RECEIPT).exists()):
+            import swcli_update
+            if update is None:
+                installed = swcli_update.active(contents, prefix)
+                if installed is not None:
+                    package = target / swcli_update.WINDOWS_PACKAGE
+                    files = {name: (package / name).read_bytes() for name in installed["files"]}
+                    update = (installed, (target / swcli_update.RECEIPT).read_bytes(), files)
+            if update:
+                installed, receipt, files = update
+                manifest = dict(manifest, version=installed["version"], source_commit=installed["commit"])
+                inventory_files = {name: digest for name, digest in manifest["files"].items()
+                                   if not name.startswith(swcli_update.WINDOWS_PACKAGE)}
+                inventory_files.update({swcli_update.WINDOWS_PACKAGE + name: digest
+                                        for name, digest in installed["files"].items()})
+                manifest["files"] = inventory_files
+        if current(target, manifest) and (update or not (target / UPDATE_RECEIPT).exists()):
             return False
         check_busy = in_use or (lambda: backend_in_use(contents, prefix))
         if check_busy():
@@ -122,6 +140,14 @@ def synchronize(contents, prefix, *, in_use=None):
         staging = Path(tempfile.mkdtemp(prefix=".Python311.install-", dir=parent))
         try:
             shutil.copytree(source, staging, dirs_exist_ok=True)
+            if update:
+                package = staging / swcli_update.WINDOWS_PACKAGE
+                shutil.rmtree(package)
+                for name, data in files.items():
+                    path = package / name
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_bytes(data)
+                (staging / swcli_update.RECEIPT).write_bytes(receipt)
             if inventory(staging) != manifest["files"]:
                 raise RuntimeError("SWCLI backend 暂存校验失败，保留原版本。")
             (staging / MARKER).write_text(json.dumps(manifest, sort_keys=True), encoding="utf-8")
@@ -165,13 +191,15 @@ def main():
         # Import explicitly: -I excludes the script directory from sys.path.
         sys.path.insert(0, str(Path(__file__).resolve().parent))
         import wine_runtime
-        if wine_runtime.managed(args.prefix):
-            with wine_runtime.launch_lock(args.prefix):
-                if not (args.installing and wine_runtime.status(args.contents, args.prefix) == "baseline"):
-                    wine_runtime.require_ready(args.contents, args.prefix)
+        import swcli_update
+        with swcli_update.runtime_lock(args.prefix):
+            if wine_runtime.managed(args.prefix):
+                with wine_runtime.launch_lock(args.prefix):
+                    if not (args.installing and wine_runtime.status(args.contents, args.prefix) == "baseline"):
+                        wine_runtime.require_ready(args.contents, args.prefix)
+                    synchronize(args.contents, args.prefix)
+            else:
                 synchronize(args.contents, args.prefix)
-        else:
-            synchronize(args.contents, args.prefix)
     else:
         parser.error("--prefix, --build-manifest or --verify is required")
 

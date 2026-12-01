@@ -115,7 +115,7 @@ jobs:
         id: test-dependencies
         run: |
           python3 -m venv .venv
-          .venv/bin/python -m pip install './Dependencies/SWCLI[mcp]'
+          .venv/bin/python -m pip install './Dependencies/SWCLI[mcp]' 'cryptography==50.0.2'
           echo "${GITHUB_WORKSPACE}/.venv/bin" >> "$GITHUB_PATH"
 
       - name: Run unit tests
