@@ -249,9 +249,17 @@ jobs:
       - name: Ensure Dist Runtime
         id: dist-runtime
         run: |
+          source scripts/lib/config.sh
           mkdir -p dist
-          echo "==> 检查 Wine 运行时状态..."
-          ls -lh dist/ || true
+          archive="dist/${WINE_RUNTIME_ASSET}"
+          # Gcenx renamed the existing asset without changing its digest.
+          # Keep the local filename and shared cache identity used by release tags.
+          if [ ! -f "$archive" ]; then
+            curl --fail --location --retry 3 \
+              "${WINE_RUNTIME_URL%-osx64.tar.xz}-macos-x64.tar.xz" --output "$archive.download"
+            test "$(shasum -a 256 "$archive.download" | cut -d ' ' -f1)" = "$WINE_RUNTIME_SHA256"
+            mv "$archive.download" "$archive"
+          fi
 
       - name: Build, verify and archive MacSW.app
         id: archive-app
