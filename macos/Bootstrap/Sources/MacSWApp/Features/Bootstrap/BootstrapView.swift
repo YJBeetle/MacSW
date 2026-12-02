@@ -6,8 +6,11 @@ import UniformTypeIdentifiers
 struct BootstrapView: View {
     @ObservedObject var store: BootstrapStore
     let onFinish: () -> Void
+    @AppStorage(AppPreferences.autoLaunchSolidWorksKey) private var autoLaunch = AppPreferences.autoLaunchSolidWorksDefault
     @State private var showCleanInstallConfirmation = false
     @State private var additionalOptionsExpanded = false
+    @State private var revealSerials = false
+    @FocusState private var focusedSerial: InstallSerialField?
     @State private var showCleanupConfirmation = false
     @State private var heights = WindowHeights()
 
@@ -15,7 +18,7 @@ struct BootstrapView: View {
         VStack(alignment: .leading, spacing: 16) {
             if store.state == .completed {
                 InstallationCompletionView(
-                    autoLaunch: AppPreferences.autoLaunchSolidWorks(),
+                    autoLaunch: autoLaunch,
                     warnings: InstallationStep.allCases.compactMap { step in
                         guard store.stepStatuses[step] == .warning else { return nil }
                         return "\(step.title)：\(store.stepDetails[step] ?? "请查看日志了解详情。")"
@@ -75,7 +78,9 @@ struct BootstrapView: View {
                 .foregroundStyle(.purple)
             VStack(alignment: .leading, spacing: 3) {
                 Text("安装 SOLIDWORKS").font(.title2.bold())
-                Text("静默完成官方介质部署，无需在安装窗口内操作")
+                Text(store.silentInstall
+                    ? "使用官方安装介质无人值守完成部署"
+                    : "使用官方安装向导选择组件并填写序列号")
                     .foregroundStyle(.secondary)
             }
             Spacer()
@@ -84,6 +89,26 @@ struct BootstrapView: View {
 
     @ViewBuilder
     private var configurationContent: some View {
+        ScrollViewReader { scroll in
+            configurationForm
+                .onChange(of: store.mediaScanSummary) { _ in revealRequiredInput(using: scroll) }
+                .onChange(of: store.silentInstall) { _ in revealRequiredInput(using: scroll) }
+                .onChange(of: store.licenseInputNeedsAttention) { needed in
+                    if needed { revealRequiredInput(using: scroll) }
+                }
+                .onAppear { revealRequiredInput(using: scroll) }
+        }
+
+        HStack {
+            Button("查看日志") { LogReveal.open(store.paths.logs) }
+            Spacer()
+            Button(store.silentInstall ? "开始静默安装" : "开始安装") { requestStart() }
+                .buttonStyle(.borderedProminent)
+                .disabled(!store.canStart)
+        }
+    }
+
+    private var configurationForm: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 GroupBox("SOLIDWORKS 安装介质") {
@@ -109,12 +134,17 @@ struct BootstrapView: View {
                     if store.isInspectingMedia {
                         HStack(spacing: 7) {
                             ProgressView().controlSize(.small)
-                            Text("正在挂载介质并扫描序列号、语言与 FlexNet 资源…")
+                            Text("正在扫描介质附近的序列号和 FlexNet 资源…")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                             Spacer()
                         }
                         .padding(.top, 6)
+                    } else if let summary = store.mediaScanSummary {
+                        Text(summary)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .padding(.top, 6)
                     }
                 }
                 .modifier(FileDropArea { store.selectMedia($0) })
@@ -162,27 +192,24 @@ struct BootstrapView: View {
 
                         if store.silentInstall {
                             VStack(alignment: .leading, spacing: 8) {
-                                Text("安装序列号").fontWeight(.medium)
-                                SerialFieldRow(
-                                    title: InstallSerialField.solidWorks.title,
-                                    text: $store.serialSolidWorks,
-                                    isAmbiguous: store.ambiguousSerialFields.contains(.solidWorks)
-                                )
-                                SerialFieldRow(
-                                    title: InstallSerialField.simulation.title,
-                                    text: $store.serialSimulation,
-                                    isAmbiguous: store.ambiguousSerialFields.contains(.simulation)
-                                )
-                                SerialFieldRow(
-                                    title: InstallSerialField.motion.title,
-                                    text: $store.serialMotion,
-                                    isAmbiguous: store.ambiguousSerialFields.contains(.motion)
-                                )
-                                SerialFieldRow(
-                                    title: InstallSerialField.mbd.title,
-                                    text: $store.serialMBD,
-                                    isAmbiguous: store.ambiguousSerialFields.contains(.mbd)
-                                )
+                                HStack {
+                                    Text("安装序列号").fontWeight(.medium)
+                                    Spacer()
+                                    Toggle("显示序列号", isOn: $revealSerials)
+                                        .toggleStyle(.checkbox)
+                                        .font(.caption)
+                                }
+                                ForEach(InstallSerialField.allCases) { field in
+                                    SerialFieldRow(
+                                        field: field,
+                                        text: serialBinding(for: field),
+                                        revealSerial: revealSerials,
+                                        isAmbiguous: store.ambiguousSerialFields.contains(field)
+                                            && store.serials.normalized(field).isEmpty,
+                                        focus: $focusedSerial
+                                    )
+                                    .id(field)
+                                }
                                 Text("SOLIDWORKS 序列号必填；其余三项只负责给随核心装上的产品授权，不决定安装范围。")
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
@@ -259,6 +286,7 @@ struct BootstrapView: View {
                                     .foregroundStyle(.orange)
                             }
                         }
+                        .id("license")
                     }
                     .padding(.top, 12)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -267,9 +295,6 @@ struct BootstrapView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(12)
                 .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 8))
-                .onChange(of: store.serialSources) { sources in
-                    if !sources.isEmpty { additionalOptionsExpanded = true }
-                }
 
                 if let hint = store.startHint {
                     Label(hint, systemImage: "exclamationmark.triangle.fill")
@@ -286,24 +311,55 @@ struct BootstrapView: View {
         }
         .frame(height: heights.pinnedScrollHeight)
         .reportViewportHeight()
+    }
 
-        HStack {
-            Button("查看日志") { LogReveal.open(store.paths.logs) }
-            Spacer()
-            Button(store.silentInstall ? "开始静默安装" : "开始安装") { requestStart() }
-                .buttonStyle(.borderedProminent)
-                .disabled(!store.canStart)
+    private func serialBinding(for field: InstallSerialField) -> Binding<String> {
+        switch field {
+        case .solidWorks: return $store.serialSolidWorks
+        case .simulation: return $store.serialSimulation
+        case .motion: return $store.serialMotion
+        case .mbd: return $store.serialMBD
+        }
+    }
+
+    private func revealRequiredInput(using scroll: ScrollViewProxy) {
+        if let field = store.serialFieldNeedingAttention {
+            additionalOptionsExpanded = true
+            DispatchQueue.main.async {
+                scroll.scrollTo(field, anchor: .center)
+                focusedSerial = field
+            }
+        } else if store.licenseInputNeedsAttention {
+            additionalOptionsExpanded = true
+            DispatchQueue.main.async { scroll.scrollTo("license", anchor: .center) }
         }
     }
 
     private var progressContent: some View {
         VStack(alignment: .leading, spacing: 14) {
-            ProgressView(value: progressValue, total: Double(InstallationStep.allCases.count))
+            ProgressView(value: Double(store.processedStepCount), total: Double(InstallationStep.allCases.count))
+            HStack {
+                Text("已处理 \(store.processedStepCount) / \(InstallationStep.allCases.count) 个阶段")
+                Spacer()
+                TimelineView(.periodic(from: .now, by: 1)) { _ in
+                    if let elapsed = store.installationElapsed() {
+                        Text("用时 \(elapsed.formatted(.time(pattern: .hourMinuteSecond)))")
+                            .monospacedDigit()
+                    }
+                }
+            }
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            if let current = store.currentStep {
+                Text("当前阶段：\(current.title(silent: store.silentInstall))")
+                    .font(.callout.weight(.semibold))
+            }
             ScrollView {
                 VStack(spacing: 0) {
                     ForEach(InstallationStep.allCases) { step in
                         InstallationStepRow(
                             step: step,
+                            title: step.title(silent: store.silentInstall),
                             status: store.stepStatuses[step] ?? .pending,
                             detail: store.stepDetails[step]
                         )
@@ -337,10 +393,6 @@ struct BootstrapView: View {
         case .cancelled, .failed: return true
         default: return false
         }
-    }
-
-    private var progressValue: Double {
-        Double(store.stepStatuses.values.filter { [.completed, .warning, .skipped].contains($0) }.count)
     }
 
     private func requestStart() {
@@ -385,20 +437,31 @@ private struct FileDropArea: ViewModifier {
 }
 
 private struct SerialFieldRow: View {
-    let title: String
+    let field: InstallSerialField
     @Binding var text: String
+    let revealSerial: Bool
     let isAmbiguous: Bool
+    let focus: FocusState<InstallSerialField?>.Binding
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 8) {
-                Text(title)
+                Text(field.title)
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .frame(width: 92, alignment: .leading)
-                TextField("XXXX XXXX XXXX XXXX XXXX XXXX", text: $text)
-                    .font(.system(.caption, design: .monospaced))
-                    .textFieldStyle(.roundedBorder)
+                Group {
+                    if revealSerial {
+                        TextField("XXXX XXXX XXXX XXXX XXXX XXXX", text: $text)
+                            .focused(focus, equals: field)
+                    } else {
+                        SecureField("XXXX XXXX XXXX XXXX XXXX XXXX", text: $text)
+                            .focused(focus, equals: field)
+                    }
+                }
+                .accessibilityLabel(field.title)
+                .font(.system(.caption, design: .monospaced))
+                .textFieldStyle(.roundedBorder)
             }
             if isAmbiguous {
                 Text("随附文件中存在多个不同取值，请确认后手工填写")
@@ -411,6 +474,7 @@ private struct SerialFieldRow: View {
 
 private struct InstallationStepRow: View {
     let step: InstallationStep
+    let title: String
     let status: InstallationStepStatus
     let detail: String?
 
@@ -421,7 +485,7 @@ private struct InstallationStepRow: View {
                 .frame(width: 20)
             VStack(alignment: .leading, spacing: 2) {
                 HStack {
-                    Text(step.title).fontWeight(.medium)
+                    Text(title).fontWeight(.medium)
                     Spacer()
                     Text(status.rawValue).font(.caption).foregroundStyle(color)
                 }

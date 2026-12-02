@@ -6,8 +6,11 @@ public final class RuntimeStore: ObservableObject {
     @Published public private(set) var state: SolidWorksRuntimeState
     @Published public private(set) var statusMessage = ""
     @Published public private(set) var processes: [WineProcess] = []
-    @Published public private(set) var isOpeningDocument = false
+    @Published public private(set) var openingDocumentName: String?
+    @Published public private(set) var documentOpenFailureCode: Int?
+    public var isOpeningDocument: Bool { openingDocumentName != nil }
     private var launchTask: Task<Void, Never>?
+    @Published public private(set) var isPerformingContainerAction = false
 
     /// 正在拉起但还没出现在容器进程里的 Wine 工具名；UI 用它把按钮变灰并转菊花。
     @Published public private(set) var pendingWineTool: String?
@@ -21,7 +24,8 @@ public final class RuntimeStore: ObservableObject {
 
     /// Called only after a UI confirmation that explicitly permits stopping SW.
     public func maintainWineRuntime(_ command: String) {
-        guard !isOpeningDocument, !isMigratingWine, !licenseServer.isOperating, !swcliDaemon.isOperating,
+        guard !isPerformingContainerAction, !isOpeningDocument, !isMigratingWine,
+              !licenseServer.isOperating, !swcliDaemon.isOperating,
               state != .starting, state != .stopping, !wine.isInstalling(prefix: paths.bottle),
               pendingWineTool == nil, ["baseline", "upgrade", "recover"].contains(command) else { return }
         isMigratingWine = true
@@ -100,7 +104,7 @@ public final class RuntimeStore: ObservableObject {
 
     public func startSWCLIDaemon() {
         refreshWineRuntime()
-        guard isInstalled, !isOpeningDocument, !isMigratingWine, !fontPreparationSuspended,
+        guard isInstalled, !isPerformingContainerAction, !isOpeningDocument, !isMigratingWine, !fontPreparationSuspended,
               wineRuntimeState.allowsLaunch, state != .starting, state != .stopping else { return }
         swcliDaemon.start { [self] observed in
             // Deploying over a disconnected but still listening backend is
@@ -204,7 +208,13 @@ public final class RuntimeStore: ObservableObject {
     }
 
     public func launch() {
-        guard launchTask == nil, !swcliDaemon.isOperating else { return }
+        guard !isOpeningDocument else { return }
+        launchForRuntime()
+    }
+
+    private func launchForRuntime() {
+        guard !isPerformingContainerAction, launchTask == nil,
+              !isMigratingWine, !swcliDaemon.isOperating else { return }
         guard isInstalled else {
             state = .unavailable
             statusMessage = "尚未完成 SOLIDWORKS 安装。"
@@ -274,10 +284,18 @@ public final class RuntimeStore: ObservableObject {
     /// Explicit Finder requests may start SW, but never initialize a missing
     /// bottle or fall back to creating another COM host on an attach failure.
     public func openDocument(_ url: URL) async throws {
-        let file = try SolidWorksDocument.validatedURL(url)
-        try checkDocumentOpenAllowed()
-        isOpeningDocument = true
-        defer { isOpeningDocument = false }
+        let file: URL
+        do {
+            file = try SolidWorksDocument.validatedURL(url)
+            try checkDocumentOpenAllowed()
+        } catch {
+            if !isOpeningDocument { documentOpenFailureCode = (error as NSError).code }
+            throw error
+        }
+        documentOpenFailureCode = nil
+        openingDocumentName = file.lastPathComponent
+        statusMessage = "正在准备打开 \(file.lastPathComponent)…"
+        defer { openingDocumentName = nil }
         do {
             if let launchTask { await launchTask.value }
             try await ensureFontLinkPrepared()
@@ -290,7 +308,7 @@ public final class RuntimeStore: ObservableObject {
             try checkDocumentOpenAllowed(allowCurrentRequest: true)
             await refreshState()
             if !isRunning, state != .starting {
-                launch()
+                launchForRuntime()
                 if let launchTask { await launchTask.value }
             }
             if case .failed(let reason) = state { throw runtimeError(reason) }
@@ -299,6 +317,7 @@ public final class RuntimeStore: ObservableObject {
             await refreshState()
             statusMessage = "已在 SOLIDWORKS 中打开 \(file.lastPathComponent)。"
         } catch {
+            documentOpenFailureCode = (error as NSError).code
             statusMessage = "打开文件失败：\(error.localizedDescription)"
             throw error
         }
@@ -306,7 +325,7 @@ public final class RuntimeStore: ObservableObject {
 
     private func checkDocumentOpenAllowed(allowCurrentRequest: Bool = false) throws {
         guard isInstalled else { throw runtimeError("请先完成 SOLIDWORKS 安装，再重新打开文件。") }
-        guard (allowCurrentRequest || !isOpeningDocument), !isMigratingWine,
+        guard !isPerformingContainerAction, (allowCurrentRequest || !isOpeningDocument), !isMigratingWine,
               !fontPreparationSuspended, !wine.isInstalling(prefix: paths.bottle),
               !swcliDaemon.isOperating, !licenseServer.isOperating, state != .stopping else {
             throw runtimeError("安装、启动或容器维护正在执行，请完成后重新打开文件。")
@@ -339,7 +358,7 @@ public final class RuntimeStore: ObservableObject {
     }
 
     public func requestQuit() {
-        guard isRunning, !isOpeningDocument, !swcliDaemon.isOperating else { return }
+        guard isRunning, !isPerformingContainerAction, !isOpeningDocument, !swcliDaemon.isOperating else { return }
         state = .stopping
         Task {
             let code = (try? await wine.requestSolidWorksQuit(prefix: paths.bottle)) ?? -1
@@ -352,9 +371,8 @@ public final class RuntimeStore: ObservableObject {
         }
     }
 
-    public func forceStop() {
-        guard !isOpeningDocument, !isMigratingWine, !swcliDaemon.isOperating else { return }
-        Task {
+    public func forceStop(confirmStoppingSolidWorks: @escaping @MainActor () -> Bool) {
+        performContainerAction(confirmStoppingSolidWorks: confirmStoppingSolidWorks) { [self] _ in
             refreshWineRuntime()
             if !wineRuntimeState.allowsLaunch {
                 do {
@@ -362,7 +380,7 @@ public final class RuntimeStore: ObservableObject {
                     statusMessage = "已停止当前容器。"
                     await refreshState()
                 } catch { statusMessage = error.localizedDescription }
-                return
+                return false
             }
             let code = (try? await wine.forceStopSolidWorks(prefix: paths.bottle)) ?? -1
             // wineserver 不是 Windows 进程，taskkill 打不掉它，需要单独收尾。
@@ -375,12 +393,14 @@ public final class RuntimeStore: ObservableObject {
             }
             state = paths.solidWorksInstalled ? .stopped : .unavailable
             await refreshState()
+            return false
         }
     }
 
     /// All exit paths share bounded cleanup. Only an explicit normal-quit
     /// confirmation may allow stopping the main CAD session; updates never do.
     public func stopContainerForAppQuit(forUpdate: Bool = false, allowMainTermination: Bool = false) async throws {
+        guard !isPerformingContainerAction else { throw runtimeError("容器操作正在执行，请完成后再退出。") }
         guard !isOpeningDocument else { throw runtimeError("正在打开文件，请完成后再退出。") }
         guard !swcliDaemon.isOperating else { throw runtimeError("SWCLI 正在启动，请完成后再退出。") }
         guard !isMigratingWine else { throw runtimeError("Wine 迁移正在执行，请完成后再退出。") }
@@ -398,16 +418,14 @@ public final class RuntimeStore: ObservableObject {
     }
 
     /// 重启容器：终止全部 Windows 进程并结束 wineserver；原本在跑 SOLIDWORKS 的话再拉起来。
-    public func restartContainer() {
-        guard !isOpeningDocument, !isMigratingWine, !swcliDaemon.isOperating else { return }
-        refreshWineRuntime()
-        guard wineRuntimeState.allowsLaunch else {
-            statusMessage = wineRuntimeState.message + " 请打开设置 → 维护。"
-            return
-        }
-        let wasRunning = isRunning
-        if wasRunning { state = .stopping }
-        Task {
+    public func restartContainer(confirmStoppingSolidWorks: @escaping @MainActor () -> Bool) {
+        performContainerAction(confirmStoppingSolidWorks: confirmStoppingSolidWorks) { [self] wasRunning in
+            refreshWineRuntime()
+            guard wineRuntimeState.allowsLaunch else {
+                statusMessage = wineRuntimeState.message + " 请打开设置 → 维护。"
+                return false
+            }
+            if wasRunning { state = .stopping }
             _ = try? await wine.forceStopSolidWorks(prefix: paths.bottle)
             let settled = await wine.waitWineserver(prefix: paths.bottle, seconds: 15)
             if !settled {
@@ -416,17 +434,57 @@ public final class RuntimeStore: ObservableObject {
             await refreshState()
             if wasRunning {
                 statusMessage = "容器已重启，正在重新拉起 SOLIDWORKS。"
-                launch()
             } else {
                 statusMessage = "容器已完全停止，下次启动等于冷启动。"
             }
+            return wasRunning
         }
+    }
+
+    @discardableResult
+    func performContainerAction(
+        snapshot: @escaping (String, String) async throws -> [WineProcess] = ProcessInventory.snapshotForUpdate,
+        confirmStoppingSolidWorks: @escaping @MainActor () -> Bool,
+        operation: @escaping @MainActor (Bool) async -> Bool
+    ) -> Task<Void, Never>? {
+        guard !isPerformingContainerAction, !fontPreparationSuspended, canPerformContainerAction else { return nil }
+        isPerformingContainerAction = true
+        fontPreparationSuspended = true
+        licenseServer.runtimeMaintenanceSuspended = true
+        return Task {
+            var shouldRelaunch = false
+            defer {
+                licenseServer.runtimeMaintenanceSuspended = false
+                fontPreparationSuspended = false
+                isPerformingContainerAction = false
+                if shouldRelaunch { launch() }
+            }
+            if let task = fontPreparation { _ = try? await task.value }
+            if let task = swcliTask { _ = try? await task.value }
+            let observed: [WineProcess]
+            do {
+                observed = try await snapshot(paths.bottle.path, wine.runtimeURL.path)
+            } catch {
+                statusMessage = "无法确认当前容器的进程状态，请重试。"
+                return
+            }
+            guard canPerformContainerAction else { return }
+            let wasRunning = ProcessInventory.isSolidWorksRunning(observed)
+            guard !wasRunning || confirmStoppingSolidWorks() else { return }
+            guard canPerformContainerAction else { return }
+            shouldRelaunch = await operation(wasRunning)
+        }
+    }
+
+    private var canPerformContainerAction: Bool {
+        !isOpeningDocument && !isMigratingWine && !swcliDaemon.isOperating && !licenseServer.isOperating &&
+            launchTask == nil && pendingWineTool == nil && !wine.isInstalling(prefix: paths.bottle)
     }
 
     /// Wine 的窗口不是瞬间弹出的：点下去立刻变灰转菊花，撑过这段空窗就收回，
     /// 不去猜进程有没有起来（猜错会一直转）。真实证据是下面 1 秒刷新的容器进程表。
     public func openWineTool(_ name: String) {
-        guard !isOpeningDocument, !isMigratingWine, pendingWineTool == nil else { return }
+        guard !isPerformingContainerAction, !isOpeningDocument, !isMigratingWine, pendingWineTool == nil else { return }
         pendingWineTool = name
         if name == "cmd" {
             statusMessage = "正在打开 macOS 终端并启动 CMD…"

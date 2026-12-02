@@ -16,8 +16,8 @@ public enum SolidWorksDocument {
         return file
     }
 
-    static func failure(_ message: String) -> NSError {
-        MacSWError.make(message, domain: "MacSW.DocumentOpen")
+    static func failure(_ message: String, code: Int = 1) -> NSError {
+        MacSWError.make(message, domain: "MacSW.DocumentOpen", code: code)
     }
 }
 

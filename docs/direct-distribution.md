@@ -288,7 +288,7 @@ ZIP 就丢掉现有开源运行时的源码分发。
 
 ## 独立发布 SWCLI 更新
 
-MacSW 的「设置 → 维护 → SWCLI 更新」从 SWCLI 的公开正式 Release 下载纯 Python
+MacSW 的「设置 → 自动化 → SWCLI 独立更新」从 SWCLI 的公开正式 Release 下载纯 Python
 wheel。独立更新沿用 App 内置的两个 Python 和已锁定的依赖。更新必须兼容当前
 SWCLI 小版本系列、Python、pywin32 和 MCP 依赖。依赖或协议变化需要新的 MacSW 版本。
 

@@ -5,6 +5,7 @@ import SwiftUI
 struct ContainerOperationsSection: View {
     @ObservedObject var runtime: RuntimeStore
     @Binding var runtimeAction: String?
+    let mutationsBlocked: Bool
 
     var body: some View {
         Section("容器操作") {
@@ -24,17 +25,21 @@ struct ContainerOperationsSection: View {
                 default:
                     EmptyView()
                 }
-                Button("重启容器") { runtime.restartContainer() }
+                Button("重启容器") {
+                    runtime.restartContainer { ContainerActionConfirmation.show(action: "重启容器") }
+                }
                     .disabled(!runtime.wineRuntimeState.allowsLaunch || !runtime.paths.bottleExists)
-                Button(role: .destructive) { runtime.forceStop() } label: {
+                Button(role: .destructive) {
+                    runtime.forceStop { ContainerActionConfirmation.show(action: "强制停止全部进程") }
+                } label: {
                     Text("强制停止全部进程").foregroundStyle(.red)
                 }
                 .disabled(runtime.processes.isEmpty)
             }
-            .disabled(runtime.isMigratingWine)
+            .disabled(mutationsBlocked)
             HStack {
                 Button("安装或重新安装 SOLIDWORKS…") { AppShell.shared.showBootstrapWindow() }
-                    .disabled(runtime.isMigratingWine)
+                    .disabled(mutationsBlocked)
                 Spacer()
                 Button("查看记录与日志") {
                     NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath:

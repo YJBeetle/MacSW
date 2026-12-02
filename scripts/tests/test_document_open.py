@@ -110,9 +110,52 @@ class DocumentOpenTests(unittest.TestCase):
         self.assertIn("Self.fileOpener?.open(urls)", app)
         self.assertIn("Self.fileOpener?.start()", app)
         controller = (PROJECT / "macos/Bootstrap/Sources/MacSWApp/Support/FileOpenController.swift").read_text()
-        self.assertIn("processIdentifier: host.pid", controller)
         self.assertLess(controller.index("try await runtime.openDocument(url)"),
-                        controller.index("processIdentifier: host.pid"))
+                        controller.index("SolidWorksActivation.bringDocumentHostToFront(in: runtime)"))
+        self.assertIn("查看打开记录", controller)
+
+    def test_foreground_action_requires_a_visible_window_and_verified_prefix(self):
+        activation = (PROJECT / "macos/Bootstrap/Sources/MacSWApp/Support/SolidWorksActivation.swift").read_text()
+        self.assertIn(".optionOnScreenOnly", activation)
+        self.assertIn("kCGWindowOwnerPID", activation)
+        self.assertIn("processIdentifier: host.pid", activation)
+        self.assertIn("ProcessInventory.verifiesSolidWorksHost(host, bottle: runtime.paths.bottle)", activation)
+        inventory = (PROJECT / "macos/Bootstrap/Sources/MacSWCore/Services/ProcessInventoryService.swift").read_text()
+        verification = inventory.split("func verifiesSolidWorksHost", 1)[1].split("func signalAuxiliary", 1)[0]
+        self.assertIn("winePrefix(pid: process.pid)", verification)
+        self.assertIn("canonicalPath(prefix) == canonicalPath(bottle.path)", verification)
+        self.assertIn("startIdentity(pid: process.pid) == identity", verification)
+
+
+    def test_open_failure_offers_only_the_verified_visible_host(self):
+        controller = (PROJECT / "macos/Bootstrap/Sources/MacSWApp/Support/FileOpenController.swift").read_text()
+        report = controller.split("}, report: {", 1)[1].split("    @discardableResult", 1)[0]
+        self.assertLess(report.index("await runtime.refreshNow()"), report.index("visibleHost(in: runtime)"))
+        self.assertIn('if visibleHost != nil { alert.addButton(withTitle: "前往 SOLIDWORKS") }', report)
+        self.assertIn("bringToFront(in: runtime, matching: visibleHost)", report)
+        self.assertNotIn("openDocument", report)
+        record = next(line for line in report.splitlines() if "Self.record" in line)
+        self.assertNotIn("localizedDescription", record)
+
+    def test_foreground_refusal_is_distinguished_from_unverified_window(self):
+        activation = (PROJECT / "macos/Bootstrap/Sources/MacSWApp/Support/SolidWorksActivation.swift").read_text()
+        self.assertIn("visibleHost(in: runtime, matching: original) else { return .windowUnverified }", activation)
+        self.assertIn("return requested ? .requested : .activationRejected", activation)
+        self.assertIn("if caller.isActive", activation)
+        self.assertLess(activation.index("NSApp.yieldActivation(to: app)"),
+                        activation.index("app.activate(from: caller, options: [])"))
+        controller = (PROJECT / "macos/Bootstrap/Sources/MacSWApp/Support/FileOpenController.swift").read_text()
+        action = controller.split("case .alertThirdButtonReturn:", 1)[1].split("default:", 1)[0]
+        self.assertNotIn("await", action)
+        self.assertIn("unavailable.messageText = reason", action)
+
+    def test_menu_diagnostics_copy_structured_fields_without_paths(self):
+        menu = (PROJECT / "macos/Bootstrap/Sources/MacSWApp/Features/MenuBar/MenuBarPanelView.swift").read_text()
+        copy = menu.split("private func copyDiagnostics()", 1)[1].split("private let noVisibleWindow", 1)[0]
+        self.assertIn("pasteboard.setString(summary, forType: .string)", copy)
+        self.assertIn("documentOpenFailureCode", copy)
+        for full_text in ("runtime.paths", "openingDocumentName", "localizedDescription", "statusMessage", "failureReason"):
+            self.assertNotIn(full_text, copy)
 
 
 if __name__ == "__main__":

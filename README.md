@@ -75,7 +75,7 @@ state before trying again.
 
 ## SWCLI quick start
 
-In **Settings → Maintenance → Command-line tools**, choose **Install to PATH**
+In **Settings → Automation → Terminal command**, choose **Install to PATH**
 to make `swcli` available in your terminal via `/usr/local/bin/swcli`.
 This links to the current App; updates at the same location update the command too.
 The same section can uninstall the link without removing the App or bottle.
@@ -94,8 +94,7 @@ copy retained. If a Python backend is running, stop it with `swcli daemon stop`
 and retry; `daemon stop/status` remain available without upgrading first.
 This updates only `C:\\MacSW\\Python311`, not SOLIDWORKS or the Wine bottle schema.
 
-Choose **Copy AI connection info** (复制 AI 接入信息) in the menu bar panel, between
-the SOLIDWORKS action and the logs action. Share the text with an agent that can
+In **Settings → Automation → AI connection**, choose **Copy AI connection info** (复制 AI 接入信息). Share the text with an agent that can
 read local files and run terminal commands. It contains the current App, CLI,
 complete skill, guide, bottle and endpoint paths/configuration. The agent handles
 skill installation using its own mechanism and your authorization; MacSW does

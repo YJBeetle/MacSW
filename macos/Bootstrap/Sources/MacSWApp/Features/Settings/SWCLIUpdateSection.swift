@@ -4,6 +4,7 @@ import SwiftUI
 struct SWCLIUpdateSection: View {
     let bundleURL: URL
     let prefix: URL
+    let mutationsBlocked: Bool
 
     @State private var status: Status?
     @State private var operation: Action?
@@ -21,7 +22,7 @@ struct SWCLIUpdateSection: View {
     }
 
     var body: some View {
-        Section("SWCLI 更新") {
+        Section("SWCLI 独立更新") {
             if let status {
                 LabeledContent("当前版本", value: status.installed ?? "需要恢复")
                 LabeledContent("MacSW 内置版本", value: status.bundled)
@@ -36,7 +37,9 @@ struct SWCLIUpdateSection: View {
                 }
                 if operation != nil { ProgressView().controlSize(.small) }
             }
-            .disabled(operation != nil)
+            .disabled(operation != nil || mutationsBlocked)
+            Text("SWCLI 可独立于 MacSW 更新。安装或恢复前，请结束 SWCLI 命令和 MCP 会话，并用 swcli daemon stop 停止服务。")
+                .font(.caption).foregroundStyle(.secondary)
             if let message {
                 Text(message).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
             }
@@ -48,7 +51,7 @@ struct SWCLIUpdateSection: View {
     }
 
     private func run(_ action: Action, version: String? = nil) {
-        guard operation == nil else { return }
+        guard operation == nil, action == .status || !mutationsBlocked else { return }
         operation = action
         message = nil
         Task { @MainActor in

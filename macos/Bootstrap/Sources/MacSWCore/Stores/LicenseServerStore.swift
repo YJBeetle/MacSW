@@ -5,12 +5,9 @@ import Foundation
 public final class LicenseServerStore: ObservableObject {
     @Published public private(set) var state: FlexNetRuntimeState = .notInstalled
     @Published public private(set) var installation: ManagedFlexNetInstallation?
-    @Published public var addressInput = ""
-    @Published public private(set) var addressNotice = ""
-    @Published public private(set) var addressHasError = false
     @Published public private(set) var statusMessage = ""
     @Published public private(set) var isOperating = false
-    /// 上一次真正写进注册表的内容，用来判断输入框是否需要再写一次。
+    /// 最后一次读到或写入的注册表地址。
     @Published public private(set) var appliedAddress: String?
     /// 安装 FlexNet 失败的原因，界面用它弹窗；非空即表示要弹。
     @Published public private(set) var installProblem: String?
@@ -29,6 +26,7 @@ public final class LicenseServerStore: ObservableObject {
         self.service = FlexNetService(paths: paths, wine: wine, registry: registry)
     }
 
+    public var addressInput: String { appliedAddress ?? "" }
     public var isInstalled: Bool { installation != nil }
     public var isRunning: Bool {
         if case .running = state { return true }
@@ -66,7 +64,6 @@ public final class LicenseServerStore: ObservableObject {
         }
         // 被取消的那次读回来的是空列表，写进输入框会把已有地址抹掉、把单选框骗成"不配置"。
         guard !Task.isCancelled else { return }
-        addressInput = servers.canonical
         appliedAddress = servers.canonical
         await updateObservedState()
     }
@@ -95,29 +92,6 @@ public final class LicenseServerStore: ObservableObject {
         didSyncFromContainer = true
     }
 
-    @discardableResult
-    public func normalizeAddressInput() -> Bool {
-        if addressInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            addressInput = ""
-            addressNotice = ""
-            addressHasError = false
-            return true
-        }
-        do {
-            let parsed = try LicenseServerAddressService.parse(addressInput)
-            let canonical = parsed.canonical
-            let changed = canonical != addressInput.trimmingCharacters(in: .whitespacesAndNewlines)
-            addressInput = canonical
-            addressNotice = changed ? "已转换为 SOLIDWORKS 使用的 port@host 格式。" : ""
-            addressHasError = false
-            return true
-        } catch {
-            addressNotice = error.localizedDescription
-            addressHasError = true
-            return false
-        }
-    }
-
     /// 选完就检查文件是否齐备：`lmgrd.exe`、唯一 `.lic` 里的端口、`VENDOR` 引用的守护进程。
     /// 安装界面与设置页共用这一份判定，压缩包只能等解包后再验。
     public func checkedPackage(at url: URL) async -> FlexNetPackageCheck {
@@ -135,30 +109,33 @@ public final class LicenseServerStore: ObservableObject {
         }.value
     }
 
-    /// 单选即生效：把选中的模式写进容器注册表。
-    /// 写入期间 isOperating 为真，界面上整块随之锁住并转菊花，
-    /// 因此不会出现用户连着切、旧写入盖掉新选择的情况。
-    public func apply(mode: BootstrapLicenseMode) {
+    /// 写入许可配置，并在切换到其他来源时停止托管服务器。
+    /// 整个过程使用同一个操作锁。
+    public func apply(mode: BootstrapLicenseMode, remoteServers: LicenseServerList? = nil) {
         guard startOperationIfIdle() else { return }
         Task {
             defer { isOperating = false }
             do {
+                let appliedMessage: String
+                var usesManagedServer = mode == .managedFlexNet
                 switch mode {
                 case .unconfigured:
                     try await registry.clearLicenseServers(prefix: paths.bottle, includingServiceMarker: true)
-                    addressInput = ""
                     appliedAddress = ""
-                    statusMessage = "已清空许可服务器地址。"
+                    appliedMessage = "已清空许可服务器地址。"
                 case .remoteServer:
-                    guard normalizeAddressInput(), !addressInput.isEmpty else {
+                    guard let remoteServers, !remoteServers.endpoints.isEmpty else {
                         statusMessage = "还没有填写服务器地址。"
                         return
                     }
-                    try await registry.writeLicenseServers(
-                        try LicenseServerAddressService.parse(addressInput), prefix: paths.bottle
-                    )
-                    appliedAddress = addressInput
-                    statusMessage = "许可服务器地址已写入注册表。"
+                    try await registry.writeLicenseServers(remoteServers, prefix: paths.bottle)
+                    appliedAddress = remoteServers.canonical
+                    if let installation {
+                        usesManagedServer = remoteServers.endpoints.contains {
+                            $0.port == installation.port && $0.isLoopback
+                        }
+                    }
+                    appliedMessage = "已应用许可服务器地址。"
                 case .managedFlexNet:
                     guard let metadata = installation else {
                         statusMessage = "尚未安装托管 FlexNet 服务器。"
@@ -169,10 +146,19 @@ public final class LicenseServerStore: ObservableObject {
                         prefix: paths.bottle,
                         serviceName: FlexNetService.serviceName
                     )
-                    addressInput = metadata.managedAddress
                     appliedAddress = metadata.managedAddress
-                    statusMessage = "已写入托管服务器地址 \(metadata.managedAddress)。"
+                    appliedMessage = "已应用托管服务器地址 \(metadata.managedAddress)。"
                 }
+                if !usesManagedServer && isRunning {
+                    do {
+                        try await stopAndWait()
+                    } catch {
+                        state = .failed(error.localizedDescription)
+                        statusMessage = appliedMessage + " FlexNet 停止失败：\(error.localizedDescription)"
+                        return
+                    }
+                }
+                statusMessage = appliedMessage
             } catch {
                 statusMessage = error.localizedDescription
             }
@@ -194,7 +180,6 @@ public final class LicenseServerStore: ObservableObject {
             do {
                 let metadata = try await service.install(from: source)
                 installation = metadata
-                addressInput = metadata.managedAddress
                 appliedAddress = metadata.managedAddress
                 statusMessage = "FlexNet 已安装到 \(AppPaths.managedFlexNetWindowsPath)。"
                 state = .stopped
@@ -217,7 +202,6 @@ public final class LicenseServerStore: ObservableObject {
             do {
                 try await stopAndWait()
                 try await service.uninstall()
-                addressInput = ""
                 appliedAddress = ""
                 installation = nil
                 state = .notInstalled
@@ -235,12 +219,11 @@ public final class LicenseServerStore: ObservableObject {
         if !trimmed.isEmpty {
             let servers = try LicenseServerAddressService.parse(trimmed)
             try await registry.writeLicenseServers(servers, prefix: paths.bottle)
-            addressInput = servers.canonical
+            appliedAddress = servers.canonical
         }
         guard let flexNetSource else { return }
         let metadata = try await service.install(from: flexNetSource)
         installation = metadata
-        addressInput = metadata.managedAddress
         appliedAddress = metadata.managedAddress
         state = .stopped
         try await startAndWait()
@@ -280,7 +263,7 @@ public final class LicenseServerStore: ObservableObject {
     public func ensureRunningIfNeeded() async throws {
         guard let installation else { return }
         let servers = try await registry.readLicenseServers(prefix: paths.bottle)
-        addressInput = servers.canonical
+        appliedAddress = servers.canonical
         guard servers.endpoints.contains(where: { $0.port == installation.port && $0.isLoopback }) else { return }
         if await isPortOpen(installation.port) {
             state = .running(installation.port)

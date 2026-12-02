@@ -101,6 +101,38 @@ final class BootstrapStoreLifecycleTests: XCTestCase {
         XCTAssertNil(store.selectedMedia)
     }
 
+    func testSerialAttentionIsLimitedToUnresolvedInputsInSilentMode() async throws {
+        let directory = try media(named: "silent")
+        let store = BootstrapStore(paths: AppPaths(appSupportDirectory: sandbox.appendingPathComponent("support")))
+        XCTAssertNil(store.serialFieldNeedingAttention)
+        store.selectMedia(directory)
+        await waitForInspection(store)
+        XCTAssertEqual(store.serialFieldNeedingAttention, .solidWorks)
+        XCTAssertEqual(store.mediaScanSummary, "序列号：识别 0 项、冲突 0 项 · FlexNet：0 个候选")
+
+        store.silentInstall = false
+        XCTAssertNil(store.serialFieldNeedingAttention)
+        store.silentInstall = true
+        store.serialSolidWorks = "1111 1111 1111 1111 1111 1111"
+        XCTAssertNil(store.serialFieldNeedingAttention)
+
+        try "COSMOSMotion 2222 2222 2222 2222 2222 2222".write(
+            to: directory.appendingPathComponent("serials-first.txt"), atomically: true, encoding: .utf8)
+        try "COSMOSMotion 3333 3333 3333 3333 3333 3333".write(
+            to: directory.appendingPathComponent("serials-second.txt"), atomically: true, encoding: .utf8)
+        store.selectMedia(directory)
+        await waitForInspection(store)
+        XCTAssertEqual(store.serialFieldNeedingAttention, .motion)
+        store.serialMotion = "2222 2222 2222 2222 2222 2222"
+        XCTAssertNil(store.serialFieldNeedingAttention)
+    }
+
+    func testInstallerStepTitleReflectsInstallationMode() {
+        XCTAssertEqual(InstallationStep.installer.title(silent: true), "静默部署 SOLIDWORKS 主体")
+        XCTAssertEqual(InstallationStep.installer.title(silent: false), "安装 SOLIDWORKS 主体")
+        XCTAssertEqual(InstallationStep.toolbox.title(silent: true), InstallationStep.toolbox.title(silent: false))
+    }
+
     func testStartClaimsInstallationBeforeSchedulingTask() async throws {
         let store = BootstrapStore(paths: AppPaths(appSupportDirectory: sandbox.appendingPathComponent("support")))
         store.silentInstall = false
@@ -111,6 +143,10 @@ final class BootstrapStoreLifecycleTests: XCTestCase {
         store.start()
         let firstGeneration = try XCTUnwrap(store.installationGeneration)
         XCTAssertEqual(store.state, .preparing)
+        let startedAt = try XCTUnwrap(store.installationStartedAt)
+        XCTAssertEqual(store.installationElapsed(at: startedAt.advanced(by: .seconds(9))), .seconds(9))
+        XCTAssertEqual(store.processedStepCount, 0)
+        XCTAssertNil(store.currentStep)
 
         store.start()
         XCTAssertEqual(store.installationGeneration, firstGeneration)

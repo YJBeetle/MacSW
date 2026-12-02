@@ -107,9 +107,9 @@ final class AppUpdater: NSObject, ObservableObject, SPUUpdaterDelegate {
                 if forUpdate {
                     alert.addButton(withTitle: "好")
                 } else {
-                    alert.informativeText += "\n\n强制退出将直接关闭 MacSW，未结束的 SOLIDWORKS 或容器进程可能仍在运行。"
+                    alert.informativeText += "\n\n仅强制退出 MacSW 将直接关闭本应用，未结束的 SOLIDWORKS 或容器进程可能仍在运行。"
                     alert.addButton(withTitle: "取消")
-                    let forceQuit = alert.addButton(withTitle: "强制退出")
+                    let forceQuit = alert.addButton(withTitle: "仅强制退出 MacSW")
                     forceQuit.hasDestructiveAction = true
                     forceQuit.keyEquivalent = ""
                 }
