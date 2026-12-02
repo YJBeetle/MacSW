@@ -21,6 +21,8 @@ class InstallationCompletionTests(unittest.TestCase):
         view = (VIEWS / 'BootstrapView.swift').read_text()
         self.assertIn('if store.state == .completed {', view)
         self.assertIn('InstallationCompletionView(', view)
+        self.assertIn('@AppStorage(AppPreferences.autoLaunchSolidWorksKey)', view)
+        self.assertIn('autoLaunch: autoLaunch', view)
         self.assertIn('store.stepStatuses[step] == .warning', view)
         self.assertIn('store.stepDetails[step]', view)
         self.assertIn('onFinish: onFinish', view)
@@ -29,7 +31,7 @@ class InstallationCompletionTests(unittest.TestCase):
     def test_success_has_explicit_keyboard_action_and_logs(self):
         view = (VIEWS / 'InstallationCompletionView.swift').read_text()
         for text in ('安装成功', 'checkmark.circle.fill', '安装提示', 'autoLaunch',
-                     'Button("完成", action: onFinish)', '.keyboardShortcut(.defaultAction)',
+                     'Button(autoLaunch ? "启动 SOLIDWORKS" : "关闭安装窗口", action: onFinish)', '.keyboardShortcut(.defaultAction)',
                      'Button("查看日志", action: onRevealLogs)'):
             self.assertIn(text, view)
 

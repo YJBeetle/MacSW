@@ -23,10 +23,10 @@ struct InstallationCompletionView: View {
 
             Divider()
 
-            Text(autoLaunch
-                ? "点击“完成”关闭安装窗口并启动 SOLIDWORKS。"
-                : "点击“完成”关闭安装窗口。之后可从菜单栏启动 SOLIDWORKS。")
-                .foregroundStyle(.secondary)
+            if !autoLaunch {
+                Text("之后可从菜单栏启动 SOLIDWORKS。")
+                    .foregroundStyle(.secondary)
+            }
 
             if !warnings.isEmpty {
                 GroupBox("安装提示") {
@@ -46,7 +46,7 @@ struct InstallationCompletionView: View {
             HStack {
                 Button("查看日志", action: onRevealLogs)
                 Spacer()
-                Button("完成", action: onFinish)
+                Button(autoLaunch ? "启动 SOLIDWORKS" : "关闭安装窗口", action: onFinish)
                     .buttonStyle(.borderedProminent)
                     .keyboardShortcut(.defaultAction)
             }

@@ -14,13 +14,17 @@ public enum InstallationStep: Int, CaseIterable, Identifiable, Sendable {
 
     public var id: Int { rawValue }
 
+    public func title(silent: Bool) -> String {
+        self == .installer && silent ? "静默部署 SOLIDWORKS 主体" : title
+    }
+
     public var title: String {
         switch self {
         case .media: return "校验官方安装介质"
         case .environment: return "准备 Wine 运行环境与托管 COM"
         case .vcRuntime: return "安装微软 VC++ 运行库"
         case .loginManager: return "安装 SOLIDWORKS Login Manager"
-        case .installer: return "静默部署 SOLIDWORKS 主体"
+        case .installer: return "安装 SOLIDWORKS 主体"
         case .language: return "安装官方语言资源"
         case .wpfThemes: return "补齐微软官方 WPF 主题库"
         case .toolbox: return "部署并验证 Toolbox 标准件库"

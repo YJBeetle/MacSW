@@ -26,7 +26,10 @@ public final class BootstrapStore: ObservableObject {
     @Published public private(set) var serialSources: [InstallSerialField: URL] = [:]
     @Published public private(set) var ambiguousSerialFields: [InstallSerialField] = []
     @Published public private(set) var isInspectingMedia = false
+    @Published public private(set) var mediaScanSummary: String?
     @Published public private(set) var state: InstallationState = .idle
+    @Published public private(set) var installationStartedAt: ContinuousClock.Instant?
+    @Published public private(set) var installationEndedAt: ContinuousClock.Instant?
     @Published public private(set) var stepStatuses: [InstallationStep: InstallationStepStatus] = [:]
     @Published public private(set) var stepDetails: [InstallationStep: String] = [:]
     @Published public private(set) var statusMessage = "选择官方安装介质后即可开始。"
@@ -83,6 +86,7 @@ public final class BootstrapStore: ObservableObject {
     public var canStart: Bool {
         resolvedMedia != nil
             && !state.isActive
+            && runtime?.isPerformingContainerAction != true
             && !isInspectingMedia
             && serialsReady
             && licenseRequest != nil
@@ -93,6 +97,28 @@ public final class BootstrapStore: ObservableObject {
         if silentInstall, !invalid.isEmpty { return "\(invalid.map(\.title).joined(separator: "、")) 需要六组四字符。" }
         if silentInstall, !serials.isComplete { return "静默安装必须至少提供 SOLIDWORKS 序列号。" }
         return licenseMissingInput
+    }
+
+    public var serialFieldNeedingAttention: InstallSerialField? {
+        guard resolvedMedia != nil, !isInspectingMedia, silentInstall else { return nil }
+        if !serials.isComplete { return .solidWorks }
+        return serials.invalidFields().first ?? ambiguousSerialFields.first { serials.normalized($0).isEmpty }
+    }
+
+    public var licenseInputNeedsAttention: Bool {
+        resolvedMedia != nil && !isInspectingMedia && flexNetCheck != .checking && licenseMissingInput != nil
+    }
+
+    public var processedStepCount: Int {
+        stepStatuses.values.filter { [.completed, .warning, .skipped].contains($0) }.count
+    }
+
+    public var currentStep: InstallationStep? {
+        InstallationStep.allCases.first { stepStatuses[$0] == .running }
+    }
+
+    public func installationElapsed(at now: ContinuousClock.Instant = .now) -> Duration? {
+        installationStartedAt?.duration(to: installationEndedAt ?? now)
     }
 
     /// 交互安装的序列号由官方向导询问，这里不参与校验。
@@ -157,6 +183,7 @@ public final class BootstrapStore: ObservableObject {
     /// 只做纯目录判断与附属文件扫描：不挂载 ISO，也不起任何子进程。
     public func selectMedia(_ url: URL) {
         resetMediaInspection()
+        mediaScanSummary = nil
         clearPreviousAutoDiscoveredSerials()
         guard url.isFileURL else {
             statusMessage = "只能选择本机上的 ISO 文件、setup.exe 或目录。"
@@ -238,30 +265,18 @@ public final class BootstrapStore: ObservableObject {
         }
         ambiguousSerialFields = discovery.ambiguousFields
 
-        var notes: [String] = []
-        let sources = Set(discovery.sources.values.map(\.lastPathComponent)).sorted()
         let matched = InstallSerialField.allCases.filter { !discovery.serials[$0].isEmpty }
-        if matched.isEmpty {
-            notes.append("未在介质同级或子级文本中找到序列号，请手工填写")
-        } else {
-            notes.append("已通过 \(sources.joined(separator: "、")) 匹配序列号")
-        }
-        // 静默少扫是最糟的失败方式：没找到序列号时至少要说清楚扫描到哪为止。
+        var summary = [
+            "序列号：识别 \(matched.count) 项、冲突 \(discovery.ambiguousFields.count) 项",
+            "FlexNet：\(flexNet.count) 个候选"
+        ]
         if discovery.scanTruncated {
-            notes.append("文本文件超过 \(SerialDiscoveryService.maximumCandidateFiles) 个，只扫描了前面的部分")
+            summary.append("仅扫描前 \(SerialDiscoveryService.maximumCandidateFiles) 个文本文件")
         }
         flexNetCandidates = flexNet
-        // 唯一命中就直接选中并校验；用户手工选过的不去抢。
         if flexNetDirectory == nil, flexNet.count == 1 { chooseFlexNetDirectory(flexNet[0]) }
-        switch flexNet.count {
-        case 0: break
-        case 1:
-            // 既然识别出来了就直接选中，用户之后手工改过别的模式则不再抢。
-            if licenseMode == .unconfigured { licenseMode = .managedFlexNet }
-            notes.append("已自动识别 FlexNet 目录并选中托管")
-        default: notes.append("发现 \(flexNet.count) 个 FlexNet 目录，请在许可服务器里确认要托管的那个")
-        }
-        statusMessage = notes.joined(separator: "；") + "。"
+        if flexNet.count == 1, licenseMode == .unconfigured { licenseMode = .managedFlexNet }
+        mediaScanSummary = summary.joined(separator: " · ")
     }
 
     public func start() {
@@ -278,6 +293,8 @@ public final class BootstrapStore: ObservableObject {
         )
         let generation = UUID()
         installationGeneration = generation
+        installationStartedAt = .now
+        installationEndedAt = nil
         state = .preparing
         installationTask = Task {
             await runInstallation(
@@ -299,6 +316,8 @@ public final class BootstrapStore: ObservableObject {
     public func resetAfterFailure() {
         guard !state.isActive else { return }
         state = .idle
+        installationStartedAt = nil
+        installationEndedAt = nil
         stepStatuses = [:]
         stepDetails = [:]
         statusMessage = "可以调整选项后重新开始。"
@@ -317,6 +336,9 @@ public final class BootstrapStore: ObservableObject {
             throw bootstrapError("容器路径异常，拒绝清理。")
         }
         guard !state.isActive else { throw bootstrapError("安装仍在运行。") }
+        guard runtime?.isPerformingContainerAction != true else {
+            throw bootstrapError("容器操作正在进行，请稍后重试。")
+        }
         await runtime?.suspendFontPreparationForBottleDeletion()
         defer { runtime?.resumeFontPreparationAfterBottleDeletion() }
         try await stopContainerBeforeDeletion()
@@ -355,11 +377,16 @@ public final class BootstrapStore: ObservableObject {
         request: InstallRequest,
         generation: UUID
     ) async {
+        defer { installationEndedAt = .now }
         let runtimeState = WineRuntimeService.status(prefix: paths.bottle)
-        guard runtime?.isMigratingWine != true,
+        guard runtime?.isPerformingContainerAction != true,
+              runtime?.isMigratingWine != true,
               runtimeState != .recovery, runtimeState != .invalid,
               runtimeState != .upgrade || cleanInstall else {
-            statusMessage = "请先在设置 → 维护中完成 Wine 升级或恢复，再安装。"
+            statusMessage = runtime?.isPerformingContainerAction == true
+                ? "容器操作正在进行，请稍后重试。"
+                : "请先在设置 → 维护中完成 Wine 升级或恢复，再安装。"
+            state = .failed(statusMessage)
             installationTask = nil
             installationGeneration = nil
             return
@@ -562,7 +589,7 @@ public final class BootstrapStore: ObservableObject {
             try writeInstallationReceipt()
             report(.validation, .completed, "主程序、SldWorks.Application COM 注册与主题库校验通过")
             state = .completed
-            statusMessage = "安装成功，请点击“完成”关闭安装窗口。"
+            statusMessage = "安装成功。"
             if suspendedFontPreparation {
                 runtime?.resumeFontPreparationAfterBottleDeletion()
                 suspendedFontPreparation = false
