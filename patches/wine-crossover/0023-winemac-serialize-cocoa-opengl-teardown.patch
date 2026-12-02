@@ -1,0 +1,87 @@
+diff --git a/dlls/winemac.drv/cocoa_opengl.m b/dlls/winemac.drv/cocoa_opengl.m
+index c15aefe..c2a6cc1 100644
+--- a/dlls/winemac.drv/cocoa_opengl.m
++++ b/dlls/winemac.drv/cocoa_opengl.m
+@@ -53,20 +53,19 @@
+     + (NSView*) dummyView
+     {
+         static NSWindow* dummyWindow;
+-        static NSView* dummyWindowContentView;
+-        static dispatch_once_t once;
+-
+-        dispatch_once(&once, ^{
+-            OnMainThread(^{
++        __block NSView* view;
++        dispatch_block_t getView = ^{
++            /* The window and its view are initialized on the Cocoa thread. */
++            if (!dummyWindow)
+                 dummyWindow = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 100, 100)
+                                                           styleMask:NSWindowStyleMaskBorderless
+                                                             backing:NSBackingStoreBuffered
+                                                               defer:NO];
+-                dummyWindowContentView = dummyWindow.contentView;
+-            });
+-        });
+-
+-        return dummyWindowContentView;
++            view = dummyWindow.contentView;
++        };
++        if ([NSThread isMainThread]) getView();
++        else OnMainThread(getView);
++        return view;
+     }
+
+     // Normally, we take care that disconnecting a context from a view doesn't
+@@ -218,8 +217,14 @@ void macdrv_dispose_opengl_context(WineOpenGLContext *context)
+ {
+ @autoreleasepool
+ {
+-    [context removeFromViews:YES];
+-    [context release];
++    /* The Cocoa view can use tracked contexts while drawing. Stop tracking
++     * and detach here on the same thread, before dropping the caller's ref. */
++    dispatch_block_t dispose = ^{
++        [context removeFromViews:YES];
++        [context release];
++    };
++    if ([NSThread isMainThread]) dispose();
++    else OnMainThread(dispose);
+ }
+ }
+
+diff --git a/dlls/winemac.drv/cocoa_window.m b/dlls/winemac.drv/cocoa_window.m
+index 1ec3729..f71615d 100644
+--- a/dlls/winemac.drv/cocoa_window.m
++++ b/dlls/winemac.drv/cocoa_window.m
+@@ -3579,13 +3579,15 @@ void macdrv_add_view_opengl_context(WineContentView *view, WineOpenGLContext *co
+ /***********************************************************************
+  *              macdrv_remove_view_opengl_context
+  *
+- * Add an OpenGL context to the list being tracked for each view.
++ * Remove an OpenGL context from the list being tracked for each view.
+  */
+ void macdrv_remove_view_opengl_context(WineContentView *view, WineOpenGLContext *context)
+ {
+ @autoreleasepool
+ {
+-    OnMainThreadAsync(^{
++    if ([NSThread isMainThread])
++        [view removeGLContext:context];
++    else OnMainThreadAsync(^{
+         [view removeGLContext:context];
+     });
+ }
+diff --git a/dlls/winemac.drv/opengl.c b/dlls/winemac.drv/opengl.c
+index 9292dcb..f79e3e8 100644
+--- a/dlls/winemac.drv/opengl.c
++++ b/dlls/winemac.drv/opengl.c
+@@ -2219,7 +2219,9 @@ static BOOL macdrv_context_destroy(struct opengl_context *base)
+
+     TRACE("deleting context %p/%p/%p\n", context, context->context, context->base.host_context);
+     macdrv_dispose_opengl_context(context->context);
++    TRACE("detached and released Cocoa context for %p\n", context);
+     CGLReleaseContext(context->base.host_context);
++    TRACE("released CGL context for %p\n", context);
+     free(context);
+
+     return TRUE;
