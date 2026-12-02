@@ -15,6 +15,7 @@ struct MenuBarPanelView: View {
     @State private var panelWindow: NSWindow?
     @State private var copySucceeded: Bool?
     @State private var copyFailureReason: String?
+    @State private var copyFailureSummary: String?
     @State private var copyFeedbackTimer: Timer?
 
     private static let tick = Timer.publish(every: 2, on: .main, in: .common).autoconnect()
@@ -29,12 +30,10 @@ struct MenuBarPanelView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             header
-            if let reason = blockingReason ?? activationFailure ?? documentFailureReason ?? failureReason {
-                Text(reason)
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(3)
-                    .help(reason)
+            if let reason = blockingReason ?? activationFailure ?? documentFailureReason {
+                statusNotice(reason, detail: reason)
+            } else if let failureNotice {
+                statusNotice(failureNotice.summary, detail: failureNotice.detail)
             }
             Text(solidWorksStatus)
                 .font(.callout)
@@ -65,6 +64,14 @@ struct MenuBarPanelView: View {
         }
     }
 
+    private func statusNotice(_ title: String, detail: String) -> some View {
+        Text(title)
+            .font(.callout)
+            .foregroundStyle(.secondary)
+            .lineLimit(3)
+            .help(detail)
+    }
+
     private var header: some View {
         HStack(spacing: 8) {
             Text("MacSW").font(.system(size: 13, weight: .semibold))
@@ -91,7 +98,7 @@ struct MenuBarPanelView: View {
             }
             .help(copyFailureReason ?? "复制本机工具、skill、指南路径及检查命令；不会启动 Wine 或 SOLIDWORKS。")
             if let reason = copyFailureReason {
-                Text(reason)
+                Text(copyFailureSummary ?? "无法复制 AI 接入信息。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(2)
@@ -223,7 +230,7 @@ struct MenuBarPanelView: View {
     }
 
     private var showsDiagnostics: Bool {
-        blockingReason != nil || activationFailure != nil || failureReason != nil || showsDocumentRecord
+        blockingReason != nil || activationFailure != nil || failureNotice != nil || showsDocumentRecord
     }
 
     private var needsMaintenanceShortcut: Bool {
@@ -299,9 +306,15 @@ struct MenuBarPanelView: View {
             try AIConnectionClipboard.copy(paths: runtime.paths)
             copySucceeded = true
             copyFailureReason = nil
+            copyFailureSummary = nil
         } catch {
             copySucceeded = false
             copyFailureReason = error.localizedDescription
+            if let copyError = error as? AIConnectionClipboard.CopyError, case .missingResource = copyError {
+                copyFailureSummary = "缺少 AI 接入资源，请使用完整的 MacSW.app。"
+            } else {
+                copyFailureSummary = nil
+            }
         }
         // 菜单打开时不依赖 SwiftUI task 的调度／生命周期；common 模式也覆盖菜单跟踪。
         // 每次点击都取消旧计时器，避免旧回调提前清除新一轮反馈。
@@ -339,11 +352,16 @@ struct MenuBarPanelView: View {
         if hasVisibleSolidWorks { activationFailure = nil }
     }
 
-    /// 面板上的"异常"要能把原因一起说出来。
-    private var failureReason: String? {
-        if case .failed(let reason) = runtime.state { return reason }
-        if let reason = swcliDaemon.failureMessage ?? swcliDaemon.state.reason { return reason }
-        if case .failed(let reason) = licenseServer.state { return reason }
+    private var failureNotice: (summary: String, detail: String)? {
+        if case .failed(let reason) = runtime.state {
+            return ("SOLIDWORKS 运行异常，请查看日志。", reason)
+        }
+        if let reason = swcliDaemon.failureMessage ?? swcliDaemon.state.reason {
+            return ("\(swcliDaemon.state.title)，详情见自动化设置。", reason)
+        }
+        if case .failed(let reason) = licenseServer.state {
+            return ("FlexNet 许可服务异常，详情见许可设置。", reason)
+        }
         return nil
     }
 
@@ -411,22 +429,46 @@ private struct MenuBarSettingsShortcut<Label: View>: View {
 }
 
 private struct MenuBarActionRow: View {
-    @Environment(\.isEnabled) private var isEnabled
     let title: String
     let systemImage: String
     var large = false
     let action: () -> Void
 
-    @State private var isHovering = false
-
     var body: some View {
         Button(action: action) {
             MenuBarActionLabel(title: title, systemImage: systemImage, large: large)
-                .foregroundStyle(tint)
-                .background(RoundedRectangle(cornerRadius: 6).fill(background))
         }
         .buttonStyle(.plain)
+    }
+}
+
+private struct MenuBarActionLabel: View {
+    @Environment(\.isEnabled) private var isEnabled
+    @ScaledMetric(relativeTo: .body) private var symbolWidth = 18.0
+    @ScaledMetric(relativeTo: .body) private var columnSpacing = 7.0
+    @State private var isHovering = false
+
+    let title: String
+    let systemImage: String
+    var large = false
+
+    var body: some View {
+        HStack(spacing: columnSpacing) {
+            Image(systemName: systemImage)
+                .font(.body)
+                .frame(width: symbolWidth)
+                .accessibilityHidden(true)
+            Text(title)
+                .font(large ? .body.weight(.semibold) : .body)
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, large ? 9 : 5)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .foregroundStyle(tint)
+        .background(RoundedRectangle(cornerRadius: 6).fill(background))
+        .contentShape(Rectangle())
         .onHover { isHovering = $0 }
+        .accessibilityElement(children: .combine)
     }
 
     private var highlighted: Bool { isEnabled && isHovering }
@@ -436,20 +478,5 @@ private struct MenuBarActionRow: View {
     }
     private var background: Color {
         highlighted ? Color(nsColor: .selectedTextBackgroundColor) : .clear
-    }
-}
-
-private struct MenuBarActionLabel: View {
-    let title: String
-    let systemImage: String
-    var large = false
-
-    var body: some View {
-        Label(title, systemImage: systemImage)
-            .font(large ? .body.weight(.semibold) : .body)
-            .padding(.horizontal, 8)
-            .padding(.vertical, large ? 9 : 5)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .contentShape(Rectangle())
     }
 }
