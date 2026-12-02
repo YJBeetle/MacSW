@@ -79,7 +79,7 @@ enum SolidWorksActivation {
                 NSApp.yieldActivation(to: app)
                 requested = app.activate(from: caller, options: [])
             } else {
-                requested = app.activate(options: [])
+                requested = app.activate(options: [.activateIgnoringOtherApps])
             }
         } else {
             requested = app.activate(options: [.activateIgnoringOtherApps])
