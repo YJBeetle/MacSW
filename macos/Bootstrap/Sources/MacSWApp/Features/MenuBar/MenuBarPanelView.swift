@@ -137,9 +137,12 @@ struct MenuBarPanelView: View {
             .disabled(!updater.canCheck)
             if !runtime.processes.isEmpty {
                 MenuBarActionRow(title: "强制停止全部进程", systemImage: "stop.fill", destructive: true) {
-                    runtime.forceStop()
+                    runtime.forceStop {
+                        dismissPanel()
+                        return ContainerActionConfirmation.show(action: "强制停止全部进程")
+                    }
                 }
-                .disabled(runtime.isMigratingWine || swcliDaemon.isOperating)
+                .disabled(runtime.isMigratingWine || runtime.isPerformingContainerAction || swcliDaemon.isOperating)
             }
             MenuBarActionRow(title: updater.preparingTermination ? "正在结束容器进程…" : "退出 MacSW", systemImage: "power", destructive: true) {
                 NSApplication.shared.terminate(nil)

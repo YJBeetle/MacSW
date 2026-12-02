@@ -179,6 +179,46 @@ final class RuntimeTests: XCTestCase {
         XCTAssertNil(try WineService.shared.logHandle(for: nil))
     }
 
+    @MainActor
+    func testCancellingContainerActionDoesNotStopTheObservedSolidWorksSession() async throws {
+        let paths = AppPaths(appSupportDirectory: FileManager.default.temporaryDirectory
+            .appendingPathComponent("MacSW-cancel-container-action-\(UUID())"))
+        let store = RuntimeStore(paths: paths, licenseServer: LicenseServerStore(paths: paths))
+        let process = WineProcess(name: "SLDWORKS.exe", pid: 1234, residentKB: 0, elapsed: "00:01")
+        var confirmed = false
+        let task = try XCTUnwrap(store.performContainerAction(snapshot: { _, _ in [process] }, confirmStoppingSolidWorks: {
+            confirmed = true
+            return false
+        }, operation: { _ in
+            XCTFail("取消后不应停止 SOLIDWORKS")
+            return false
+        }))
+
+        XCTAssertTrue(store.isPerformingContainerAction)
+        await task.value
+        XCTAssertTrue(confirmed)
+        XCTAssertFalse(store.isPerformingContainerAction)
+    }
+
+    @MainActor
+    func testContainerActionDoesNotStopProcessesWhenSnapshotFails() async throws {
+        let paths = AppPaths(appSupportDirectory: FileManager.default.temporaryDirectory
+            .appendingPathComponent("MacSW-failed-container-snapshot-\(UUID())"))
+        let store = RuntimeStore(paths: paths, licenseServer: LicenseServerStore(paths: paths))
+        let task = try XCTUnwrap(store.performContainerAction(snapshot: { _, _ in throw CocoaError(.fileReadUnknown) },
+            confirmStoppingSolidWorks: {
+                XCTFail("进程读取失败时不应进入确认流程")
+                return true
+            }, operation: { _ in
+                XCTFail("进程读取失败时不应执行停止")
+                return false
+            }))
+
+        await task.value
+        XCTAssertEqual(store.statusMessage, "无法确认当前容器的进程状态，请重试。")
+        XCTAssertFalse(store.isPerformingContainerAction)
+    }
+
     func testStopCommandsCoverTheWholeProcessFamily() {
         XCTAssertEqual(
             WineService.taskkillArguments(force: false),

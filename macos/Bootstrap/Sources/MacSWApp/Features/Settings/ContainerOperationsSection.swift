@@ -24,14 +24,18 @@ struct ContainerOperationsSection: View {
                 default:
                     EmptyView()
                 }
-                Button("重启容器") { runtime.restartContainer() }
+                Button("重启容器") {
+                    runtime.restartContainer { ContainerActionConfirmation.show(action: "重启容器") }
+                }
                     .disabled(!runtime.wineRuntimeState.allowsLaunch || !runtime.paths.bottleExists)
-                Button(role: .destructive) { runtime.forceStop() } label: {
+                Button(role: .destructive) {
+                    runtime.forceStop { ContainerActionConfirmation.show(action: "强制停止全部进程") }
+                } label: {
                     Text("强制停止全部进程").foregroundStyle(.red)
                 }
                 .disabled(runtime.processes.isEmpty)
             }
-            .disabled(runtime.isMigratingWine)
+            .disabled(runtime.isMigratingWine || runtime.isPerformingContainerAction)
             HStack {
                 Button("安装或重新安装 SOLIDWORKS…") { AppShell.shared.showBootstrapWindow() }
                     .disabled(runtime.isMigratingWine)
