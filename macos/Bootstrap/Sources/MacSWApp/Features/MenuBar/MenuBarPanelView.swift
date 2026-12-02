@@ -2,14 +2,15 @@ import AppKit
 import MacSWCore
 import SwiftUI
 
-/// 菜单栏面板：朴素的标题与状态行 + 菜单式操作行 + 底部会变化的进程条。
-/// 整块面板保持系统语义色，只有鼠标经过的行才用强调色底与白字，与系统菜单一致；不注册任何快捷键。
 struct MenuBarPanelView: View {
     @ObservedObject var runtime: RuntimeStore
     @ObservedObject var licenseServer: LicenseServerStore
     @ObservedObject var updater: AppUpdater
     @ObservedObject private var swcliDaemon: SWCLIDaemonStore
     @State private var isRefreshing = false
+    @State private var hasVisibleSolidWorks = false
+    @State private var activationFailure: String?
+    @State private var showsProcesses = false
     @State private var panelWindow: NSWindow?
     @State private var copySucceeded: Bool?
     @State private var copyFailureReason: String?
@@ -27,25 +28,23 @@ struct MenuBarPanelView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             header
-            chips
-            if runtime.isMigratingWine || !runtime.wineRuntimeState.allowsLaunch {
-                Text(runtime.isMigratingWine ? "Wine 容器维护中，请勿退出…" : runtime.wineRuntimeState.message + " 请打开设置 → 维护。")
-                    .font(.system(size: 10.5)).foregroundStyle(.secondary).lineLimit(3)
-            }
-            if let reason = failureReason {
-                // "运行异常"不能只有一个词，原因要看得见，不然只能去猜或翻日志。
+            if let reason = blockingReason ?? activationFailure ?? failureReason {
                 Text(reason)
-                    .font(.system(size: 10.5))
+                    .font(.callout)
                     .foregroundStyle(.secondary)
-                    .lineLimit(2)
+                    .lineLimit(3)
+                    .help(reason)
             }
+            Text(solidWorksStatus)
+                .font(.callout)
+                .foregroundStyle(.secondary)
             Divider()
             actions
             Divider()
             processSection
         }
-        .padding(10)
-        .frame(width: 296, alignment: .leading)
+        .padding(12)
+        .frame(width: 326, alignment: .leading)
         .background(MenuBarWindowReader { panelWindow = $0 })
         .task { await refresh() }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { notification in
@@ -67,51 +66,20 @@ struct MenuBarPanelView: View {
         HStack(spacing: 8) {
             Text("MacSW").font(.system(size: 13, weight: .semibold))
             Text(BuildInfo.appVersion)
-                .font(.system(size: 10.5))
+                .font(.caption)
                 .foregroundStyle(.tertiary)
             Spacer()
-            MenuBarSettingsButton {
-                Image(systemName: "gearshape").font(.system(size: 11.5))
+            MenuBarSettingsButton(beforeOpening: dismissPanel) {
+                Image(systemName: "gearshape").font(.body)
+                    .accessibilityLabel("设置")
             }
-            .simultaneousGesture(TapGesture().onEnded { dismissPanel() })
-        }
-    }
-
-    private var chips: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            HStack(spacing: 6) {
-                MenuBarStatusChip(title: solidWorksStatus, active: runtime.isRunning)
-                MenuBarStatusChip(title: swcliDaemon.state.title, active: swcliDaemon.state.isReady,
-                                  help: swcliDaemon.failureMessage ?? swcliDaemon.state.reason ?? "daemon 与 SOLIDWORKS COM host 均就绪时显示可用。")
-            }
-            if licenseServer.isInstalled {
-                MenuBarStatusChip(title: flexNetStatus, active: licenseServer.isRunning, help: licenseServer.addressInput)
-            }
+            .help("设置")
         }
     }
 
     private var actions: some View {
         VStack(spacing: 1) {
-            if runtime.isRunning {
-                MenuBarActionRow(
-                    title: "退出 SOLIDWORKS",
-                    systemImage: "rectangle.portrait.and.arrow.right",
-                    large: true
-                ) { runtime.requestQuit() }
-                .disabled(runtime.isMigratingWine || swcliDaemon.isOperating)
-            } else {
-                MenuBarActionRow(
-                    title: runtime.state == .starting ? "正在启动…" : "启动 SOLIDWORKS",
-                    systemImage: "play.fill",
-                    large: true
-                ) { runtime.launch() }
-                .disabled(!runtime.isInstalled || runtime.state == .starting || runtime.isMigratingWine || swcliDaemon.isOperating || !runtime.wineRuntimeState.allowsLaunch)
-            }
-            MenuBarActionRow(title: daemonActionTitle, systemImage: "terminal") {
-                runtime.startSWCLIDaemon()
-            }
-            .disabled(!runtime.isInstalled || runtime.isMigratingWine || swcliDaemon.isOperating || swcliDaemon.state.isReady || runtime.state == .starting || runtime.state == .stopping || !runtime.wineRuntimeState.allowsLaunch)
-            .help("已有 SOLIDWORKS 时共享接入；没有时不可见启动。不会强制结束现有实例。")
+            primaryAction
             MenuBarActionRow(
                 title: copySucceeded == true ? "已复制" : copySucceeded == false ? "复制失败" : "复制 AI 接入信息",
                 systemImage: copySucceeded == true ? "checkmark" : "doc.on.doc"
@@ -121,60 +89,147 @@ struct MenuBarPanelView: View {
             .help(copyFailureReason ?? "复制本机工具、skill、指南路径及检查命令；不会启动 Wine 或 SOLIDWORKS。")
             if let reason = copyFailureReason {
                 Text(reason)
-                    .font(.system(size: 10.5))
+                    .font(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(2)
                     .help(reason)
+            }
+            if runtime.isOpeningDocument {
+                MenuBarActionRow(title: "查看打开记录", systemImage: "doc.text.magnifyingglass") {
+                    LogReveal.openFile(FileOpenController.recordURL(in: runtime.paths.logs))
+                    dismissPanel()
+                }
             }
             MenuBarActionRow(title: "查看日志", systemImage: "doc.text") {
                 LogReveal.open(runtime.paths.logs)
                 dismissPanel()
             }
+            MenuBarSettingsButton(beforeOpening: {
+                SettingsNavigation.shared.select(.automation)
+                dismissPanel()
+            }) {
+                MenuBarActionLabel(title: "自动化…", systemImage: "terminal")
+            }
+            MenuBarSettingsButton(beforeOpening: {
+                SettingsNavigation.shared.select(.maintenance)
+                dismissPanel()
+            }) {
+                MenuBarActionLabel(title: "容器维护…", systemImage: "wrench.and.screwdriver")
+            }
             MenuBarActionRow(title: "检查更新…", systemImage: "arrow.triangle.2.circlepath") {
                 dismissPanel()
                 updater.check()
             }
-            .disabled(!updater.canCheck)
-            if !runtime.processes.isEmpty {
-                MenuBarActionRow(title: "强制停止全部进程", systemImage: "stop.fill", destructive: true) {
-                    runtime.forceStop {
-                        dismissPanel()
-                        return ContainerActionConfirmation.show(action: "强制停止全部进程")
-                    }
+            .disabled(operationBlock != nil || !updater.canCheck)
+            .help(operationBlock ?? (updater.canCheck ? "检查 MacSW 更新" : "暂时无法检查更新。"))
+            if runtime.isRunning {
+                MenuBarActionRow(title: "退出 SOLIDWORKS", systemImage: "rectangle.portrait.and.arrow.right") {
+                    runtime.requestQuit()
                 }
-                .disabled(runtime.isMigratingWine || runtime.isPerformingContainerAction || swcliDaemon.isOperating)
+                .disabled(operationBlock != nil)
+                .help(operationBlock ?? "请求 SOLIDWORKS 正常退出。")
             }
-            MenuBarActionRow(title: updater.preparingTermination ? "正在结束容器进程…" : "退出 MacSW", systemImage: "power", destructive: true) {
+            MenuBarActionRow(title: "退出 MacSW", systemImage: "power") {
                 NSApplication.shared.terminate(nil)
             }
-            .disabled(updater.preparingTermination || runtime.isMigratingWine || swcliDaemon.isOperating)
+            .disabled(operationBlock != nil)
+            .help(operationBlock ?? "正常退出 MacSW。")
         }
     }
 
-    /// 进程数量会变化，放在最底部，避免上面的操作行位置跳动。
-    private var processSection: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text("容器进程")
-                .font(.system(size: 10, weight: .semibold))
-                .kerning(0.6)
-                .foregroundStyle(.tertiary)
-            if runtime.processes.isEmpty {
-                Text("未检测到运行中的进程")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.tertiary)
-                    .frame(maxWidth: .infinity, alignment: .center)
-                    .padding(.vertical, 4)
-            } else {
-                VStack(spacing: 0) {
-                    ForEach(runtime.processes.prefix(Self.visibleProcessLimit), id: \.pid) { process in
-                        MenuBarProcessRow(process: process, share: share(of: process))
+    @ViewBuilder
+    private var primaryAction: some View {
+        if runtime.isOpeningDocument ? hasVisibleSolidWorks : runtime.isRunning {
+            MenuBarActionRow(title: "返回 SOLIDWORKS", systemImage: "macwindow", large: true) {
+                Task {
+                    await runtime.refreshNow()
+                    if SolidWorksActivation.bringToFront(in: runtime) {
+                        activationFailure = nil
+                        dismissPanel()
+                    } else {
+                        activationFailure = noVisibleWindow
+                        hasVisibleSolidWorks = false
                     }
                 }
-                Text(summaryText)
-                    .font(.system(size: 10))
-                    .foregroundStyle(.tertiary)
-                    .padding(.top, 2)
             }
+            .disabled(!hasVisibleSolidWorks)
+            .help(hasVisibleSolidWorks ? "将当前容器的 SOLIDWORKS 窗口带到前台。" : noVisibleWindow)
+        } else if case .failed = runtime.state, operationBlock == nil {
+            MenuBarActionRow(title: "查看 SOLIDWORKS 日志", systemImage: "doc.text", large: true) {
+                LogReveal.open(runtime.paths.logs)
+                dismissPanel()
+            }
+            MenuBarActionRow(title: "启动 SOLIDWORKS", systemImage: "play.fill") { runtime.launch() }
+                .disabled(startBlock != nil)
+                .help(startBlock ?? "手动启动 SOLIDWORKS")
+        } else {
+            MenuBarActionRow(title: waitingActionTitle ?? "启动 SOLIDWORKS", systemImage: waitingActionTitle == nil ? "play.fill" : "clock", large: true) {
+                runtime.launch()
+            }
+            .disabled(startBlock != nil)
+            .help(startBlock ?? "启动 SOLIDWORKS")
+        }
+    }
+
+    private var waitingActionTitle: String? {
+        if runtime.isOpeningDocument { return "等待文件打开…" }
+        if runtime.state == .starting { return "正在启动 SOLIDWORKS…" }
+        if runtime.state == .stopping { return "正在退出 SOLIDWORKS…" }
+        return nil
+    }
+
+    private var operationBlock: String? {
+        if let name = runtime.openingDocumentName { return "正在打开 \(name)。请等待 SOLIDWORKS 完成操作。" }
+        if updater.preparingTermination { return "正在结束容器进程，请稍候。" }
+        if runtime.isMigratingWine { return "Wine 容器维护中，请勿退出。" }
+        if runtime.isPerformingContainerAction { return runtime.statusMessage }
+        if let waitingActionTitle { return waitingActionTitle }
+        if swcliDaemon.isOperating { return "SWCLI 正在启动，请稍候。" }
+        return nil
+    }
+
+    private var startBlock: String? {
+        if let operationBlock { return operationBlock }
+        if !runtime.wineRuntimeState.allowsLaunch { return runtime.wineRuntimeState.message }
+        if !runtime.isInstalled { return "请先完成 SOLIDWORKS 安装。" }
+        return nil
+    }
+
+    private var blockingReason: String? {
+        if let operationBlock { return operationBlock }
+        if !runtime.wineRuntimeState.allowsLaunch { return runtime.wineRuntimeState.message }
+        if runtime.isRunning && !hasVisibleSolidWorks { return noVisibleWindow }
+        return nil
+    }
+
+    private let noVisibleWindow = "当前容器尚无可返回的 SOLIDWORKS 窗口。可以切换到 SOLIDWORKS 所在桌面，或检查后台运行状态。"
+
+    private var processSection: some View {
+        DisclosureGroup(isExpanded: $showsProcesses) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("按容器归属匹配，归属不可读时按运行时路径或进程名推断。RSS 为常驻内存，共享页可能重复计入。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                ForEach(runtime.processes.prefix(Self.visibleProcessLimit)) { process in
+                    HStack {
+                        Text(process.name).lineLimit(1)
+                        Spacer()
+                        Text("PID \(process.pid)").foregroundStyle(.secondary)
+                        Text(ProcessInventory.formatMegabytes(process.residentKB / 1024))
+                            .frame(minWidth: 55, alignment: .trailing)
+                    }
+                    .font(.caption.monospacedDigit())
+                }
+                if runtime.processes.count > Self.visibleProcessLimit {
+                    Text("另有 \(runtime.processes.count - Self.visibleProcessLimit) 个进程。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .padding(.top, 6)
+        } label: {
+            Text("容器进程 \(runtime.processes.count) · RSS \(ProcessInventory.formatMegabytes(ProcessInventory.totalResidentMB(runtime.processes)))")
+                .font(.callout)
         }
     }
 
@@ -204,28 +259,6 @@ struct MenuBarPanelView: View {
         RunLoop.main.add(timer, forMode: .common)
     }
 
-    private var summaryText: String {
-        let hidden = runtime.processes.count - Self.visibleProcessLimit
-        let suffix = hidden > 0 ? "（另有 \(hidden) 个未列出）" : ""
-        var text = "合计 \(ProcessInventory.formatMegabytes(ProcessInventory.totalResidentMB(runtime.processes)))"
-        // SOLIDWORKS 没跑就没有"已运行"可说，别留一个孤零零的横杠。
-        if let uptime = uptimeText { text += " · 已运行 \(uptime)" }
-        return text + suffix
-    }
-
-    private func share(of process: WineProcess) -> Double {
-        let peak = runtime.processes.map(\.residentKB).max() ?? 1
-        guard peak > 0 else { return 0 }
-        return min(Double(process.residentKB) / Double(peak), 1)
-    }
-
-    private var uptimeText: String? {
-        guard let primary = runtime.processes.first(where: { $0.name == ProcessInventory.primaryProcess }) else {
-            return nil
-        }
-        return ProcessInventory.formatElapsed(primary.elapsed)
-    }
-
     /// 面板由系统托管，先按 Escape 的语义让它自己收起；仍可见时再隐藏。
     private func dismissPanel() {
         guard let panel = panelWindow else { return }
@@ -244,21 +277,16 @@ struct MenuBarPanelView: View {
         async let licensing: Void = licenseServer.refreshRunningState()
         async let cli: Void = swcliDaemon.refresh()
         _ = await (running, licensing, cli)
+        hasVisibleSolidWorks = SolidWorksActivation.visibleHost(in: runtime) != nil
+        if hasVisibleSolidWorks { activationFailure = nil }
     }
 
     /// 面板上的"异常"要能把原因一起说出来。
     private var failureReason: String? {
-        if let reason = swcliDaemon.failureMessage ?? swcliDaemon.state.reason { return reason }
         if case .failed(let reason) = runtime.state { return reason }
+        if let reason = swcliDaemon.failureMessage ?? swcliDaemon.state.reason { return reason }
         if case .failed(let reason) = licenseServer.state { return reason }
         return nil
-    }
-
-    private var daemonActionTitle: String {
-        if swcliDaemon.isOperating { return "正在启动 SWCLI…" }
-        if swcliDaemon.state.isReady { return "SWCLI daemon 已就绪" }
-        if case .needsRecovery = swcliDaemon.state { return "恢复 SWCLI daemon" }
-        return "启动 SWCLI daemon"
     }
 
     private var solidWorksStatus: String {
@@ -273,16 +301,6 @@ struct MenuBarPanelView: View {
         }
     }
 
-    private var flexNetStatus: String {
-        switch licenseServer.state {
-        case .running: return "FlexNet 运行中"
-        case .starting: return "FlexNet 启动中"
-        case .stopping: return "FlexNet 停止中"
-        case .failed: return "FlexNet 异常"
-        case .notInstalled: return "FlexNet 未安装"
-        case .stopped: return "FlexNet 已停止"
-        }
-    }
 }
 
 /// 取到承载面板的窗口，用于操作完成后收起它。
@@ -300,35 +318,19 @@ private struct MenuBarWindowReader: NSViewRepresentable {
     }
 }
 
-private struct MenuBarStatusChip: View {
-    let title: String
-    let active: Bool
-    var help: String = ""
-
-    var body: some View {
-        HStack(spacing: 6) {
-            Circle()
-                .fill(active ? Color(red: 0.24, green: 0.86, blue: 0.52) : Color.secondary.opacity(0.55))
-                .frame(width: 7, height: 7)
-            Text(title).font(.system(size: 11.5, weight: .medium)).fixedSize()
-        }
-        .foregroundStyle(.secondary)
-        .padding(.horizontal, 8)
-        .padding(.vertical, 4)
-        .background(Capsule().fill(.quaternary))
-        .help(help.isEmpty ? title : help)
-    }
-}
-
 /// macOS 14+ 走系统的 openSettings，更早版本回退 AppKit 动作。
 private struct MenuBarSettingsButton<Label: View>: View {
+    let beforeOpening: () -> Void
     @ViewBuilder let label: () -> Label
 
     var body: some View {
         if #available(macOS 14.0, *) {
-            MenuBarSettingsShortcut(label: label)
+            MenuBarSettingsShortcut(beforeOpening: beforeOpening, label: label)
         } else {
-            Button { AppLifecycleBridge.openLegacySettings() } label: { label() }
+            Button {
+                beforeOpening()
+                AppLifecycleBridge.openLegacySettings()
+            } label: { label() }
                 .buttonStyle(.plain)
         }
     }
@@ -337,10 +339,12 @@ private struct MenuBarSettingsButton<Label: View>: View {
 @available(macOS 14.0, *)
 private struct MenuBarSettingsShortcut<Label: View>: View {
     @Environment(\.openSettings) private var openSettings
+    let beforeOpening: () -> Void
     let label: () -> Label
 
     var body: some View {
         Button {
+            beforeOpening()
             openSettings()
             AppLifecycleBridge.bringSettingsToFront()
         } label: { label() }
@@ -349,9 +353,9 @@ private struct MenuBarSettingsShortcut<Label: View>: View {
 }
 
 private struct MenuBarActionRow: View {
+    @Environment(\.isEnabled) private var isEnabled
     let title: String
     let systemImage: String
-    var destructive = false
     var large = false
     let action: () -> Void
 
@@ -359,69 +363,35 @@ private struct MenuBarActionRow: View {
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 8) {
-                Image(systemName: systemImage)
-                    .font(.system(size: large ? 13 : 11))
-                    .frame(width: large ? 16 : 13)
-                Text(title).font(.system(size: large ? 13 : 12, weight: large ? .semibold : .regular))
-                Spacer()
-            }
-            .foregroundStyle(rowTint)
-            .padding(.horizontal, large ? 10 : 8)
-            .padding(.vertical, large ? 9 : 5)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(rowBackground))
-            .contentShape(Rectangle())
+            MenuBarActionLabel(title: title, systemImage: systemImage, large: large)
+                .foregroundStyle(tint)
+                .background(RoundedRectangle(cornerRadius: 6).fill(background))
         }
         .buttonStyle(.plain)
         .onHover { isHovering = $0 }
     }
 
-    // 选中态用系统语义色，窗口非激活时会自动降级为灰色选中态。
-    private var rowTint: Color {
-        if isHovering { return Color(nsColor: .selectedTextColor) }
-        return destructive ? .red : .primary
+    private var highlighted: Bool { isEnabled && isHovering }
+    private var tint: Color {
+        if highlighted { return Color(nsColor: .selectedTextColor) }
+        return isEnabled ? .primary : Color(nsColor: .disabledControlTextColor)
     }
-
-    private var rowBackground: AnyShapeStyle {
-        isHovering
-            ? AnyShapeStyle(Color(nsColor: .selectedTextBackgroundColor))
-            : AnyShapeStyle(Color.clear)
+    private var background: Color {
+        highlighted ? Color(nsColor: .selectedTextBackgroundColor) : .clear
     }
 }
 
-private struct MenuBarProcessRow: View {
-    let process: WineProcess
-    let share: Double
+private struct MenuBarActionLabel: View {
+    let title: String
+    let systemImage: String
+    var large = false
 
     var body: some View {
-        HStack(spacing: 7) {
-            Text(process.name)
-                .font(.system(size: 10.5, weight: .medium))
-                .lineLimit(1)
-                .frame(width: 112, alignment: .leading)
-            Text(String(process.pid))
-                .font(.system(size: 9.5))
-                .foregroundStyle(.tertiary)
-                .frame(width: 34, alignment: .leading)
-            GeometryReader { geometry in
-                ZStack(alignment: .leading) {
-                    Capsule().fill(.quaternary)
-                    Capsule().fill(Color.accentColor).frame(width: max(2, geometry.size.width * share))
-                }
-            }
-            .frame(height: 4)
-            Text(memoryText)
-                .font(.system(size: 10))
-                .foregroundStyle(.secondary)
-                .frame(width: 50, alignment: .trailing)
-        }
-        .padding(.vertical, 3)
-    }
-
-    private var memoryText: String {
-        let megabytes = process.residentMB
-        if megabytes >= 1024 { return String(format: "%.1f GB", Double(megabytes) / 1024) }
-        return "\(megabytes) MB"
+        Label(title, systemImage: systemImage)
+            .font(large ? .body.weight(.semibold) : .body)
+            .padding(.horizontal, 8)
+            .padding(.vertical, large ? 9 : 5)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
     }
 }

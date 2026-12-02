@@ -6,7 +6,8 @@ public final class RuntimeStore: ObservableObject {
     @Published public private(set) var state: SolidWorksRuntimeState
     @Published public private(set) var statusMessage = ""
     @Published public private(set) var processes: [WineProcess] = []
-    @Published public private(set) var isOpeningDocument = false
+    @Published public private(set) var openingDocumentName: String?
+    public var isOpeningDocument: Bool { openingDocumentName != nil }
     private var launchTask: Task<Void, Never>?
     @Published public private(set) var isPerformingContainerAction = false
 
@@ -206,7 +207,13 @@ public final class RuntimeStore: ObservableObject {
     }
 
     public func launch() {
-        guard !isPerformingContainerAction, launchTask == nil, !swcliDaemon.isOperating else { return }
+        guard !isOpeningDocument else { return }
+        launchForRuntime()
+    }
+
+    private func launchForRuntime() {
+        guard !isPerformingContainerAction, launchTask == nil,
+              !isMigratingWine, !swcliDaemon.isOperating else { return }
         guard isInstalled else {
             state = .unavailable
             statusMessage = "尚未完成 SOLIDWORKS 安装。"
@@ -278,8 +285,9 @@ public final class RuntimeStore: ObservableObject {
     public func openDocument(_ url: URL) async throws {
         let file = try SolidWorksDocument.validatedURL(url)
         try checkDocumentOpenAllowed()
-        isOpeningDocument = true
-        defer { isOpeningDocument = false }
+        openingDocumentName = file.lastPathComponent
+        statusMessage = "正在准备打开 \(file.lastPathComponent)…"
+        defer { openingDocumentName = nil }
         do {
             if let launchTask { await launchTask.value }
             try await ensureFontLinkPrepared()
@@ -292,7 +300,7 @@ public final class RuntimeStore: ObservableObject {
             try checkDocumentOpenAllowed(allowCurrentRequest: true)
             await refreshState()
             if !isRunning, state != .starting {
-                launch()
+                launchForRuntime()
                 if let launchTask { await launchTask.value }
             }
             if case .failed(let reason) = state { throw runtimeError(reason) }

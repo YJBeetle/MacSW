@@ -110,9 +110,21 @@ class DocumentOpenTests(unittest.TestCase):
         self.assertIn("Self.fileOpener?.open(urls)", app)
         self.assertIn("Self.fileOpener?.start()", app)
         controller = (PROJECT / "macos/Bootstrap/Sources/MacSWApp/Support/FileOpenController.swift").read_text()
-        self.assertIn("processIdentifier: host.pid", controller)
         self.assertLess(controller.index("try await runtime.openDocument(url)"),
-                        controller.index("processIdentifier: host.pid"))
+                        controller.index("SolidWorksActivation.bringDocumentHostToFront(in: runtime)"))
+        self.assertIn("查看打开记录", controller)
+
+    def test_foreground_action_requires_a_visible_window_and_verified_prefix(self):
+        activation = (PROJECT / "macos/Bootstrap/Sources/MacSWApp/Support/SolidWorksActivation.swift").read_text()
+        self.assertIn(".optionOnScreenOnly", activation)
+        self.assertIn("kCGWindowOwnerPID", activation)
+        self.assertIn("processIdentifier: host.pid", activation)
+        self.assertIn("ProcessInventory.verifiesSolidWorksHost(host, bottle: runtime.paths.bottle)", activation)
+        inventory = (PROJECT / "macos/Bootstrap/Sources/MacSWCore/Services/ProcessInventoryService.swift").read_text()
+        verification = inventory.split("func verifiesSolidWorksHost", 1)[1].split("func signalAuxiliary", 1)[0]
+        self.assertIn("winePrefix(pid: process.pid)", verification)
+        self.assertIn("canonicalPath(prefix) == canonicalPath(bottle.path)", verification)
+        self.assertIn("startIdentity(pid: process.pid) == identity", verification)
 
 
 if __name__ == "__main__":

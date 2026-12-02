@@ -91,7 +91,6 @@ struct MacSWApplication: App {
     var body: some Scene {
         MenuBarExtra("MacSW", systemImage: "cube.fill") {
             MenuBarPanelView(runtime: runtime, licenseServer: licenseServer, updater: updater)
-                .disabled(updater.preparingTermination || runtime.isOpeningDocument)
         }
         .menuBarExtraStyle(.window)
 

@@ -21,16 +21,16 @@ class AIConnectionContractTests(unittest.TestCase):
 
     def test_copy_action_is_between_solidworks_and_logs_without_dismissing_panel(self):
         view = (SOURCES / "MacSWApp/Features/MenuBar/MenuBarPanelView.swift").read_text()
-        self.assertLess(view.index('"启动 SOLIDWORKS"'), view.index('"复制 AI 接入信息"'))
+        self.assertLess(view.index("            primaryAction\n"), view.index('"复制 AI 接入信息"'))
         self.assertLess(view.index('"复制 AI 接入信息"'), view.index('"查看日志"'))
-        action = view.split("private func copyAIConnectionInfo()", 1)[1].split("private var summaryText", 1)[0]
+        action = view.split("private func copyAIConnectionInfo()", 1)[1].split("private func dismissPanel()", 1)[0]
         self.assertIn("AIConnectionClipboard.copy(paths: runtime.paths)", action)
         self.assertNotIn("dismissPanel()", action)
         self.assertIn('"已复制"', view)
 
     def test_copy_feedback_uses_one_shot_common_mode_timer_not_view_task(self):
         view = (SOURCES / "MacSWApp/Features/MenuBar/MenuBarPanelView.swift").read_text()
-        action = view.split("private func copyAIConnectionInfo()", 1)[1].split("private var summaryText", 1)[0]
+        action = view.split("private func copyAIConnectionInfo()", 1)[1].split("private func dismissPanel()", 1)[0]
         self.assertIn("copyFeedbackTimer?.invalidate()", action)
         self.assertIn("Timer(timeInterval: 2, repeats: false)", action)
         self.assertIn("MainActor.assumeIsolated", action)

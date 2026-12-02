@@ -148,6 +148,17 @@ public enum ProcessInventory {
         return info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec
     }
 
+    /// Foreground actions require live prefix and process identity. Inventory
+    /// heuristics alone are insufficient when multiple Wine containers exist.
+    public static func verifiesSolidWorksHost(_ process: WineProcess, bottle: URL) -> Bool {
+        guard process.name.caseInsensitiveCompare(primaryProcess) == .orderedSame,
+              let identity = process.startIdentity,
+              startIdentity(pid: process.pid) == identity,
+              let prefix = winePrefix(pid: process.pid),
+              canonicalPath(prefix) == canonicalPath(bottle.path) else { return false }
+        return startIdentity(pid: process.pid) == identity
+    }
+
     /// Never use the UI's path/name heuristics as permission to signal a PID.
     /// Recheck its generation, live name and actual prefix immediately before use.
     static func signalAuxiliary(_ target: WineProcess, signal: Int32,

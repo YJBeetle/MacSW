@@ -154,6 +154,12 @@ final class RuntimeDocumentOpeningTests: XCTestCase {
         let opening = Task { try await store.openDocument(file) }
         await fulfillment(of: [entered], timeout: 2)
         XCTAssertTrue(store.isOpeningDocument)
+        XCTAssertEqual(store.openingDocumentName, file.lastPathComponent)
+        store.launch()
+        store.requestQuit()
+        store.startSWCLIDaemon()
+        XCTAssertEqual(store.state, .running)
+        XCTAssertFalse(store.swcliDaemon.isOperating)
         do { try await store.openDocument(file); XCTFail("duplicate bridge") }
         catch { XCTAssertTrue(error.localizedDescription.contains("维护")) }
         do { try await store.stopContainerForAppQuit(); XCTFail("must not stop the host") }
@@ -161,6 +167,7 @@ final class RuntimeDocumentOpeningTests: XCTestCase {
         await gate.release()
         try await opening.value
         XCTAssertFalse(store.isOpeningDocument)
+        XCTAssertNil(store.openingDocumentName)
     }
 
     private actor OpeningGate {
