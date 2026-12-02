@@ -137,6 +137,18 @@ class DocumentOpenTests(unittest.TestCase):
         record = next(line for line in report.splitlines() if "Self.record" in line)
         self.assertNotIn("localizedDescription", record)
 
+    def test_foreground_refusal_is_distinguished_from_unverified_window(self):
+        activation = (PROJECT / "macos/Bootstrap/Sources/MacSWApp/Support/SolidWorksActivation.swift").read_text()
+        self.assertIn("visibleHost(in: runtime, matching: original) else { return .windowUnverified }", activation)
+        self.assertIn("return requested ? .requested : .activationRejected", activation)
+        self.assertIn("if caller.isActive", activation)
+        self.assertLess(activation.index("NSApp.yieldActivation(to: app)"),
+                        activation.index("app.activate(from: caller, options: [])"))
+        controller = (PROJECT / "macos/Bootstrap/Sources/MacSWApp/Support/FileOpenController.swift").read_text()
+        action = controller.split("case .alertThirdButtonReturn:", 1)[1].split("default:", 1)[0]
+        self.assertNotIn("await", action)
+        self.assertIn("unavailable.messageText = reason", action)
+
     def test_menu_diagnostics_copy_structured_fields_without_paths(self):
         menu = (PROJECT / "macos/Bootstrap/Sources/MacSWApp/Features/MenuBar/MenuBarPanelView.swift").read_text()
         copy = menu.split("private func copyDiagnostics()", 1)[1].split("private let noVisibleWindow", 1)[0]

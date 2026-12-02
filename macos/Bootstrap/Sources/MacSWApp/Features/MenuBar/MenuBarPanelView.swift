@@ -9,7 +9,7 @@ struct MenuBarPanelView: View {
     @ObservedObject private var swcliDaemon: SWCLIDaemonStore
     @State private var isRefreshing = false
     @State private var hasVisibleSolidWorks = false
-    @State private var activationFailure: String?
+    @State private var activationFailure: SolidWorksActivation.Result?
     @State private var showsProcesses = false
     @State private var diagnosticsCopied: Bool?
     @State private var panelWindow: NSWindow?
@@ -30,7 +30,7 @@ struct MenuBarPanelView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             header
-            if let reason = blockingReason ?? activationFailure ?? documentFailureReason {
+            if let reason = blockingReason ?? activationFailure?.failureMessage ?? documentFailureReason {
                 statusNotice(reason, detail: reason)
             } else if let failureNotice {
                 statusNotice(failureNotice.summary, detail: failureNotice.detail)
@@ -155,15 +155,12 @@ struct MenuBarPanelView: View {
     private var primaryAction: some View {
         if runtime.isOpeningDocument ? hasVisibleSolidWorks : runtime.isRunning {
             MenuBarActionRow(title: "返回 SOLIDWORKS", systemImage: "macwindow", large: true) {
-                Task {
-                    await runtime.refreshNow()
-                    if SolidWorksActivation.bringToFront(in: runtime) {
-                        activationFailure = nil
-                        dismissPanel()
-                    } else {
-                        activationFailure = noVisibleWindow
-                        hasVisibleSolidWorks = false
-                    }
+                let result = SolidWorksActivation.bringToFront(in: runtime)
+                activationFailure = result.failureMessage == nil ? nil : result
+                switch result {
+                case .requested: dismissPanel()
+                case .windowUnverified: hasVisibleSolidWorks = false
+                case .activationRejected: break
                 }
             }
             .disabled(!hasVisibleSolidWorks)
@@ -349,7 +346,7 @@ struct MenuBarPanelView: View {
         async let cli: Void = swcliDaemon.refresh()
         _ = await (running, licensing, cli)
         hasVisibleSolidWorks = SolidWorksActivation.visibleHost(in: runtime) != nil
-        if hasVisibleSolidWorks { activationFailure = nil }
+        if hasVisibleSolidWorks, case .windowUnverified = activationFailure { activationFailure = nil }
     }
 
     private var failureNotice: (summary: String, detail: String)? {

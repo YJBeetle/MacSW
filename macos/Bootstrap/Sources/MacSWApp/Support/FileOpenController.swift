@@ -40,10 +40,10 @@ final class FileOpenController: ObservableObject {
                 LogReveal.openFile(log)
             case .alertThirdButtonReturn:
                 guard let visibleHost else { break }
-                await runtime.refreshNow()
-                if !SolidWorksActivation.bringToFront(in: runtime, matching: visibleHost) {
+                let activation = SolidWorksActivation.bringToFront(in: runtime, matching: visibleHost)
+                if let reason = activation.failureMessage {
                     let unavailable = NSAlert()
-                    unavailable.messageText = "当前容器没有可前往的 SOLIDWORKS 窗口"
+                    unavailable.messageText = reason
                     unavailable.addButton(withTitle: "好")
                     unavailable.runModal()
                 }

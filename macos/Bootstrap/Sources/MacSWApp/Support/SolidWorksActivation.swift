@@ -4,6 +4,20 @@ import MacSWCore
 
 @MainActor
 enum SolidWorksActivation {
+    enum Result {
+        case requested
+        case windowUnverified
+        case activationRejected
+
+        var failureMessage: String? {
+            switch self {
+            case .requested: return nil
+            case .windowUnverified: return "未能再次确认当前容器的 SOLIDWORKS 窗口。"
+            case .activationRejected: return "已确认 SOLIDWORKS 窗口。macOS 未接受切换请求，请手动切换到该窗口。"
+            }
+        }
+    }
+
     private static var lastPresentedHost: WineProcess?
 
     /// Only an on-screen window or an explicit interactive Finder result can
@@ -32,8 +46,8 @@ enum SolidWorksActivation {
         return host
     }
 
-    static func bringToFront(in runtime: RuntimeStore, matching original: WineProcess? = nil) -> Bool {
-        guard let host = visibleHost(in: runtime, matching: original) else { return false }
+    static func bringToFront(in runtime: RuntimeStore, matching original: WineProcess? = nil) -> Result {
+        guard let host = visibleHost(in: runtime, matching: original) else { return .windowUnverified }
         return activate(host, in: runtime)
     }
 
@@ -49,12 +63,28 @@ enum SolidWorksActivation {
         _ = activate(host, in: runtime)
     }
 
-    private static func activate(_ host: WineProcess, in runtime: RuntimeStore) -> Bool {
-        guard let app = NSRunningApplication(processIdentifier: host.pid),
-              ProcessInventory.verifiesSolidWorksHost(host, bottle: runtime.paths.bottle)
-        else { return false }
+    private static func activate(_ host: WineProcess, in runtime: RuntimeStore) -> Result {
+        guard ProcessInventory.verifiesSolidWorksHost(host, bottle: runtime.paths.bottle) else {
+            return .windowUnverified
+        }
+        guard let app = NSRunningApplication(processIdentifier: host.pid) else {
+            return .activationRejected
+        }
+        if app.isActive && !app.isHidden { return .requested }
         if app.isHidden { _ = app.unhide() }
-        return app.activate(options: [.activateIgnoringOtherApps])
+        let requested: Bool
+        if #available(macOS 14.0, *) {
+            let caller = NSRunningApplication.current
+            if caller.isActive {
+                NSApp.yieldActivation(to: app)
+                requested = app.activate(from: caller, options: [])
+            } else {
+                requested = app.activate(options: [])
+            }
+        } else {
+            requested = app.activate(options: [.activateIgnoringOtherApps])
+        }
+        return requested ? .requested : .activationRejected
     }
 
     private static func windowOwners(for options: CGWindowListOption) -> Set<Int32> {
