@@ -33,6 +33,7 @@ static BOOL writeResponse(NSString *, NSData *);
 @implementation PanelController
 - (void)selectFormat:(id)sender
 {
+    self.formats.toolTip = self.formats.selectedItem.title;
     NSString *previousName = self.panel.nameFieldStringValue;
     NSArray *extensions = self.extensions.count ? self.extensions[self.formats.indexOfSelectedItem] : @[];
     // NSOpenPanel extension lists cannot express Creo's versioned *.prt.*.
@@ -96,7 +97,9 @@ static BOOL writeResponse(NSString *, NSData *);
 - (void)controlChanged:(NSControl *)control
 {
     if (self.waiting) return;
-    uint32_t value = [control isKindOfClass:NSPopUpButton.class] ? (uint32_t)((NSPopUpButton *)control).indexOfSelectedItem : 0;
+    NSPopUpButton *popup = [control isKindOfClass:NSPopUpButton.class] ? (NSPopUpButton *)control : nil;
+    if (popup) popup.toolTip = popup.selectedItem.title;
+    uint32_t value = popup ? (uint32_t)popup.indexOfSelectedItem : 0;
     for (NSDictionary *item in self.controls)
         if ([item[@"id"] integerValue] == control.tag && [item[@"type"] unsignedIntValue] == 1) {
             self.hiddenForCallback = YES;
@@ -113,12 +116,49 @@ static NSString *cleanLabel(NSString *label)
     return [text stringByReplacingOccurrencesOfString:@"&" withString:@""];
 }
 
+static CGFloat accessoryWidthLimit(CGFloat screenWidth)
+{
+    // Leave space for the system panel's own insets and sidebar.
+    return MIN(720, floor(screenWidth * 0.72));
+}
+
+static CGFloat controlTitleWidth(NSControl *control)
+{
+    if ([control isKindOfClass:NSPopUpButton.class]) {
+        NSPopUpButton *popup = (NSPopUpButton *)control;
+        NSDictionary *attributes = @{NSFontAttributeName: popup.font};
+        CGFloat width = 0;
+        for (NSMenuItem *item in popup.itemArray)
+            width = MAX(width, ceil([item.title sizeWithAttributes:attributes].width));
+        return width + 38; // Space for the bezel and popup chevrons.
+    }
+    return ceil(control.cell.cellSize.width);
+}
+
+static void configurePopupTitle(NSPopUpButton *popup)
+{
+    popup.cell.lineBreakMode = NSLineBreakByTruncatingMiddle;
+    popup.toolTip = popup.selectedItem.title;
+}
+
+static NSTextField *accessoryLabel(NSString *title)
+{
+    NSTextField *label = [NSTextField labelWithString:title];
+    label.lineBreakMode = NSLineBreakByTruncatingMiddle;
+    label.toolTip = title;
+    return label;
+}
+
 - (void)reloadControls
 {
+    NSScreen *screen = self.panel.screen ?: NSScreen.mainScreen;
+    CGFloat widthLimit = accessoryWidthLimit(screen ? NSWidth(screen.visibleFrame) : 800);
+    CGFloat formWidth = widthLimit - 40;
     NSMutableArray<NSArray<NSView *> *> *rows = [NSMutableArray array];
     if (self.formats) {
         self.formats.font = [NSFont systemFontOfSize:NSFont.systemFontSize];
-        [rows addObject:@[[NSTextField labelWithString:@"文件格式："], self.formats]];
+        configurePopupTitle(self.formats);
+        [rows addObject:@[accessoryLabel(@"文件格式："), self.formats]];
     }
     NSString *pendingLabel = nil;
     for (NSDictionary *item in self.controls) {
@@ -142,6 +182,7 @@ static NSString *cleanLabel(NSString *label)
             uint32_t selected = [item[@"selected"] unsignedIntValue];
             if (selected < combo.numberOfItems) [combo selectItemAtIndex:selected];
             combo.target = self; combo.action = @selector(controlChanged:);
+            configurePopupTitle(combo);
             control = combo;
         } else if (type == 5) {
             NSTextField *edit = [NSTextField textFieldWithString:label];
@@ -152,6 +193,10 @@ static NSString *cleanLabel(NSString *label)
         control.tag = [item[@"id"] integerValue];
         control.enabled = [item[@"enabled"] boolValue];
         control.font = [NSFont systemFontOfSize:NSFont.systemFontSize];
+        if (type != 2 && type != 5) {
+            control.cell.lineBreakMode = NSLineBreakByTruncatingMiddle;
+            control.toolTip = label;
+        }
         BOOL field = type == 2 || type == 5;
         NSString *rowLabel = field && pendingLabel.length ? pendingLabel : @"";
         if (type == 2 && [item[@"id"] unsignedIntValue] == 0) rowLabel = label;
@@ -175,27 +220,43 @@ static NSString *cleanLabel(NSString *label)
                 choices.orientation = NSUserInterfaceLayoutOrientationVertical;
                 choices.alignment = NSLayoutAttributeLeading;
                 choices.spacing = 6;
-                [control.widthAnchor constraintEqualToConstant:150].active = YES;
+                // The field takes the remaining width when localized labels are long.
+                [control setContentHuggingPriority:NSLayoutPriorityDefaultLow forOrientation:NSLayoutConstraintOrientationHorizontal];
+                [action setContentHuggingPriority:NSLayoutPriorityDefaultHigh forOrientation:NSLayoutConstraintOrientationHorizontal];
+                [choices.widthAnchor constraintLessThanOrEqualToConstant:floor(formWidth * 0.30)].active = YES;
+                [action.widthAnchor constraintLessThanOrEqualToConstant:floor(formWidth * 0.25)].active = YES;
                 NSStackView *line = [NSStackView stackViewWithViews:@[choices, control, action]];
-                line.spacing = 12;
+                line.spacing = 8;
                 [rows removeObjectsInRange:NSMakeRange(rows.count - 3, 3)];
-                [rows addObject:@[[NSTextField labelWithString:@""], line]];
+                [rows addObject:@[accessoryLabel(@""), line]];
                 continue;
             }
         }
-        if (field) {
-            pendingLabel = nil;
-            [control.widthAnchor constraintEqualToConstant:340].active = YES;
-        }
-        [rows addObject:@[[NSTextField labelWithString:rowLabel], control]];
+        if (field) pendingLabel = nil;
+        [rows addObject:@[accessoryLabel(rowLabel), control]];
     }
+    if (!rows.count) {
+        self.panel.accessoryView = nil;
+        return;
+    }
+    CGFloat labelWidth = 0, controlWidth = 0;
+    for (NSArray<NSView *> *row in rows) {
+        labelWidth = MAX(labelWidth, controlTitleWidth((NSControl *)row[0]));
+        controlWidth = MAX(controlWidth, [row[1] isKindOfClass:NSControl.class]
+            ? controlTitleWidth((NSControl *)row[1]) : row[1].fittingSize.width);
+    }
+    labelWidth = MIN(labelWidth, floor(formWidth / 3));
+    controlWidth = MIN(MAX(340, controlWidth), formWidth - labelWidth - 10);
     NSGridView *grid = [NSGridView gridViewWithViews:rows];
     grid.rowSpacing = 10;
     grid.columnSpacing = 10;
-    if (rows.count) {
-        [grid columnAtIndex:0].xPlacement = NSGridCellPlacementTrailing;
-        [grid columnAtIndex:1].xPlacement = NSGridCellPlacementLeading;
-        for (NSInteger i = 0; i < grid.numberOfRows; ++i) [grid rowAtIndex:i].yPlacement = NSGridCellPlacementCenter;
+    [grid columnAtIndex:0].width = labelWidth;
+    [grid columnAtIndex:0].xPlacement = NSGridCellPlacementFill;
+    [grid columnAtIndex:1].width = controlWidth;
+    [grid columnAtIndex:1].xPlacement = NSGridCellPlacementFill;
+    for (NSInteger i = 0; i < grid.numberOfRows; ++i) {
+        ((NSTextField *)rows[i][0]).alignment = NSTextAlignmentRight;
+        [grid rowAtIndex:i].yPlacement = NSGridCellPlacementCenter;
     }
     NSView *container = [NSView new];
     grid.translatesAutoresizingMaskIntoConstraints = NO;
@@ -207,7 +268,8 @@ static NSString *cleanLabel(NSString *label)
         [grid.bottomAnchor constraintEqualToAnchor:container.bottomAnchor constant:-14]
     ]];
     NSSize size = grid.fittingSize;
-    container.frame = NSMakeRect(0, 0, MAX(480, size.width + 40), size.height + 28);
+    CGFloat accessoryWidth = MIN(widthLimit, MAX(480, labelWidth + controlWidth + grid.columnSpacing + 40));
+    container.frame = NSMakeRect(0, 0, accessoryWidth, size.height + 28);
     self.panel.accessoryView = container;
     if (!self.saving) ((NSOpenPanel *)self.panel).accessoryViewDisclosed = YES;
 }
@@ -468,7 +530,6 @@ int main(int argc, const char **argv)
             [formats selectItemAtIndex:index - 1];
             formats.target = controller; formats.action = @selector(selectFormat:);
             controller.formats = formats;
-            [formats.widthAnchor constraintEqualToConstant:340].active = YES;
         }
         [controller selectFormat:nil];
         [controller reloadControls];
