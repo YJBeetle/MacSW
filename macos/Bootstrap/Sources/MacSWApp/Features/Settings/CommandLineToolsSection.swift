@@ -9,12 +9,12 @@ struct CommandLineToolsSection: View {
     @State private var problem: String?
 
     var body: some View {
-        Section("命令行工具") {
+        Section("终端命令") {
             HStack {
                 Text("swcli").font(.body.monospaced())
                 Spacer()
                 if isOperating { ProgressView().controlSize(.small) }
-                Button(state == .installed ? "卸载命令行工具…" : state == .legacyInstalled ? "更新命令行工具…" : "安装到 PATH…") {
+                Button(state == .installed ? "移除终端命令…" : state == .legacyInstalled ? "更新终端命令…" : "安装到 PATH…") {
                     perform(state == .installed ? .uninstall : .install)
                 }
                 .disabled(isOperating || hasConflict)
@@ -42,11 +42,11 @@ struct CommandLineToolsSection: View {
     private var detail: String {
         switch state {
         case .notInstalled:
-            return "安装后可在终端直接使用 swcli。命令安装到 /usr/local/bin；需要时系统会请求授权。"
+            return "在 /usr/local/bin 创建 swcli 链接，方便从终端使用。"
         case .installed:
-            return "已安装至 /usr/local/bin/swcli。命令调用当前 MacSW 的 SWCLI；卸载仅移除命令入口。"
+            return "/usr/local/bin/swcli 已链接到此 MacSW。"
         case .legacyInstalled:
-            return "检测到本 App 的旧版本命令入口，请更新命令行工具。"
+            return "检测到旧版本链接，请更新终端命令。"
         case let .conflict(detail):
             return detail
         }

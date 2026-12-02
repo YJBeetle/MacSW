@@ -58,12 +58,12 @@ MacSW 并点“全部更改”。App 不主动改写系统默认关联。
 
 ## SWCLI 快速开始
 
-在“设置 → 维护 → 命令行工具”安装 `/usr/local/bin/swcli`。
+在“设置 → 自动化 → 终端命令”安装 `/usr/local/bin/swcli`。
 
 App 内置 `swcli`，用于文档与零件自动化。**先启动 daemon，再执行文档操作**；
 `document` 和 `part` 命令不会隐式拉起 SOLIDWORKS。
 
-菜单栏的“复制 AI 接入信息”位于 SOLIDWORKS 操作和“查看日志”之间。将复制的文字发给
+在“设置 → 自动化 → AI 接入”选择“复制 AI 接入信息”。将复制的文字发给
 具备本地文件读取和终端能力的 agent，即可提供当前 App、CLI、完整 skill、指南、
 容器及端点配置。skill 安装由 agent 按自身机制和用户授权完成；MacSW 不修改其配置。
 复制不会执行检查命令、启动 Wine／SOLIDWORKS 或创建容器，也不代表 daemon 已就绪。

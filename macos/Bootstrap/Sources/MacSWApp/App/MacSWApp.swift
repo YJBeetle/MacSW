@@ -103,7 +103,6 @@ struct MacSWApplication: App {
                 keyboardShortcuts: keyboardShortcuts
             )
             .environmentObject(updater)
-            .disabled(updater.preparingTermination || runtime.isOpeningDocument)
         }
     }
 }

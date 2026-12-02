@@ -5,6 +5,7 @@ import SwiftUI
 struct ContainerOperationsSection: View {
     @ObservedObject var runtime: RuntimeStore
     @Binding var runtimeAction: String?
+    let mutationsBlocked: Bool
 
     var body: some View {
         Section("容器操作") {
@@ -35,10 +36,10 @@ struct ContainerOperationsSection: View {
                 }
                 .disabled(runtime.processes.isEmpty)
             }
-            .disabled(runtime.isMigratingWine || runtime.isPerformingContainerAction)
+            .disabled(mutationsBlocked)
             HStack {
                 Button("安装或重新安装 SOLIDWORKS…") { AppShell.shared.showBootstrapWindow() }
-                    .disabled(runtime.isMigratingWine)
+                    .disabled(mutationsBlocked)
                 Spacer()
                 Button("查看记录与日志") {
                     NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath:
