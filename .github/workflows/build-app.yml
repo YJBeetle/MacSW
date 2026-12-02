@@ -19,9 +19,9 @@ on:
         type: boolean
         default: false
       runtime_profile:
-        description: 'Visible smoke (default), or hidden full diagnostics independent of signing'
+        description: 'Visible smoke (default), both release checks, or hidden diagnostics'
         type: choice
-        options: [visible-smoke, hidden-full]
+        options: [visible-smoke, release-candidate, hidden-release, hidden-full]
         default: visible-smoke
       diagnostic_test_set:
         description: 'Manual hidden-full diagnosis only; selected sets do not count as full acceptance'
@@ -424,7 +424,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        profile: ${{ fromJSON(startsWith(github.ref, 'refs/tags/v') && '["visible-smoke","hidden-full"]' || format('["{0}"]', inputs.runtime_profile || 'visible-smoke')) }}
+        profile: ${{ fromJSON((startsWith(github.ref, 'refs/tags/v') || inputs.runtime_profile == 'release-candidate') && '["visible-smoke","hidden-release"]' || format('["{0}"]', inputs.runtime_profile || 'visible-smoke')) }}
     runs-on: macos-15
     timeout-minutes: 360
     permissions:
@@ -605,7 +605,17 @@ jobs:
             --profile visible-smoke \
             --renderer '${{ inputs.runtime_renderer || 'auto' }}'
 
-      # Hidden full is manual for development and mandatory for version-tag releases.
+      - name: Hidden SOLIDWORKS release smoke
+        id: hidden-release
+        if: env.MACSW_VERIFY_SOLIDWORKS == 'true' && (inputs.runtime_stage || 'full') == 'full' && matrix.profile == 'hidden-release'
+        timeout-minutes: 40
+        run: |
+          .venv/bin/python scripts/ci/verify-runtime.py \
+            --app "$RUNNER_TEMP/MacSW-runtime/MacSW.app" \
+            --evidence "$RUNNER_TEMP/MacSW-runtime/evidence/hidden-release" \
+            --profile hidden-release --renderer software
+
+      # Hidden full remains available for opt-in diagnostics, never a release receipt.
       - name: Hidden SOLIDWORKS verification
         id: hidden-full
         if: env.MACSW_VERIFY_SOLIDWORKS == 'true' && (inputs.runtime_stage || 'full') == 'full' && matrix.profile == 'hidden-full'
@@ -700,6 +710,7 @@ jobs:
             --stage "save-base=${{ steps.save-base.outcome || 'skipped' }}" \
             --stage "prepare-fixtures=${{ steps.prepare-fixtures.outcome || 'skipped' }}" \
             --stage "visible-smoke=${{ steps.visible-smoke.outcome || 'skipped' }}" \
+            --stage "hidden-release=${{ steps.hidden-release.outcome || 'skipped' }}" \
             --stage "hidden-full=${{ steps.hidden-full.outcome || 'skipped' }}" \
             --stage "cleanup=${{ steps.cleanup-runtime.outcome || 'skipped' }}" \
             --stage "redaction=${{ steps.redact-runtime.outcome || 'skipped' }}" \

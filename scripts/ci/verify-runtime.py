@@ -26,6 +26,8 @@ SETS_GATE = "verify-runtime-sets.py"
 VISIBLE_GATE = "verify-visible.py"
 NATIVE_DRAWING_GATE = "diagnose-native-drawing.py"
 VISIBLE_TIMEOUT_SECONDS = 900
+RELEASE_MODEL_GATE = "verify-release-model.py"
+RELEASE_MODEL_TIMEOUT_SECONDS = 1800
 SETS_TIMEOUT_SECONDS = {"core": 13800, "full": 19200}
 # The full native-model set includes 48 polygon save/reopen cases. On hosted
 # Wine, the observed polygon cases took about 1–2.5 minutes each. Use the
@@ -598,12 +600,26 @@ class SharedGateProgress:
             pass
 
 
+def software_renderer_for_host(lines, pid):
+    # Wine +pid logs hexadecimal Windows process and thread IDs, in that order.
+    # Ignore the bitmap probe and any child using a different PID.
+    pattern = re.compile(r"^\s*\d+(?:\.\d+)?:([0-9a-f]+):[0-9a-f]+:trace:wgl:init_gl_info GL renderer\s*:\s*(.*?)\s*$")
+    renderers = set()
+    for line in lines:
+        match = pattern.match(line)
+        if match and int(match[1], 16) == pid:
+            renderers.add(match[2])
+    if renderers != {"Apple Software Renderer"}:
+        raise RuntimeError("Could not prove software OpenGL in the owned SOLIDWORKS process")
+    return {"process_id": pid, "name": "Apple Software Renderer"}
+
+
 class RuntimeGate:
     def __init__(self, app, evidence, suite="full", renderer="auto", mode=None,
                  profile="visible-smoke", diagnostic_set=None, diagnostic_visible=False):
         # Retain the explicit suite/mode library interface for existing callers.
         # CLI/workflows expose only the two named profiles below.
-        if profile not in (None, "visible-smoke", "hidden-full"):
+        if profile not in (None, "visible-smoke", "hidden-release", "hidden-full"):
             raise ValueError("Unknown runtime profile")
         self.profile = profile
         if diagnostic_set and (profile != "hidden-full" or diagnostic_set not in
@@ -613,10 +629,11 @@ class RuntimeGate:
         if diagnostic_visible and not diagnostic_set:
             raise ValueError("Visible diagnostic requires a selected diagnostic set")
         if profile is not None:
-            selected_mode = "hidden" if profile == "hidden-full" and not diagnostic_visible else "visible"
+            selected_mode = ("hidden" if profile in ("hidden-release", "hidden-full")
+                             and not diagnostic_visible else "visible")
             if mode is not None and mode != selected_mode:
                 raise ValueError("Mode is not supported by the selected profile")
-            suite = "full" if profile == "hidden-full" else "core"
+            suite = "full" if profile in ("hidden-full", "hidden-release") else "core"
             mode = selected_mode
         if suite not in ("core", "full"):
             raise ValueError("Unknown runtime suite")
@@ -630,6 +647,8 @@ class RuntimeGate:
                              else SHARED_GATE_TIMEOUT_SECONDS)
         if renderer not in ("auto", "software"):
             raise ValueError("Unknown renderer selection")
+        if profile == "hidden-release" and renderer != "software":
+            raise ValueError("Hidden release smoke requires software OpenGL")
         self.renderer = renderer
         self.root = ci_root()
         # Matrix jobs keep each profile's receipt under a distinct evidence path.
@@ -683,7 +702,8 @@ class RuntimeGate:
                         # Driver-level formats/bindings distinguish hosted
                         # CloseDoc graphics failures from the passing local
                         # host. No per-GL-call trace or behavioral workaround.
-                        WINEDEBUG="-all,err+ole,warn+ole,+seh,+loaddll,+timestamp,+wgl",
+                        WINEDEBUG="-all,err+ole,warn+ole,+seh,+loaddll,+timestamp,+wgl"
+                                  + (",+pid" if profile == "hidden-release" else ""),
                         # Flushed SWCLI call boundaries survive an owned-worker
                         # deadline; no retry or change to shared CAD assertions.
                         SWCLI_TRACE_NATIVE_CALLS="1",
@@ -995,10 +1015,42 @@ class RuntimeGate:
     def run(self):
         if self.profile == "visible-smoke":
             self.run_visible()
+        elif self.profile == "hidden-release":
+            self.run_release_model()
         elif self.diagnostic_set == "drawing-native-reopen":
             self.run_native_drawing()
         else:
             self.run_sets()
+
+    def run_release_model(self):
+        mode = "hidden"
+        self.verify_bitmap_driver()
+        host = self.start(mode)
+        self.record["session_policy"] = "single-hidden-release"
+        self.record["suite"] = "release"
+        self.record["coverage"] = {mode: "native-model-and-one-polygon-save-reopen"}
+        self.record["budgets_seconds"]["release_model"] = RELEASE_MODEL_TIMEOUT_SECONDS
+        self.phase("hidden.release-model")
+        output = self.cwd / mode / "release-model"
+        output.mkdir(parents=True, exist_ok=False)
+        try:
+            with HostMetrics(self, mode):
+                self.command([sys.executable, PROJECT / "scripts/ci" / RELEASE_MODEL_GATE,
+                              "--output-dir", output, "--host-output-dir", self.windows_path(output),
+                              "--cli-command", self.cli, "--endpoint", self.env["SWCLI_ENDPOINT"],
+                              "--request-timeout", str(REQUEST_TIMEOUT_SECONDS)],
+                             timeout=RELEASE_MODEL_TIMEOUT_SECONDS)
+            self.same_host(host)
+            self.record["release_model"] = runtime_record(output / "modeling.json", "Hidden release model")
+            self.command([self.cli, "daemon", "stop", "--json"])
+            self.finish_visible_daemon()
+            log = self.evidence / "hidden-daemon.log"
+            with log.open(encoding="utf-8", errors="replace") as stream:
+                self.record["release_renderer"] = software_renderer_for_host(stream, host["process_id"])
+        finally:
+            self.collect_evidence(mode)
+        self.record["completed"] = True
+        self.phase("completed")
 
     def run_native_drawing(self):
         """CI-only transport for the shared standalone COM control, not full19."""
@@ -1059,7 +1111,7 @@ class RuntimeGate:
         # acknowledgment is not sufficient: require normal launcher exit and
         # disappearance of SW on this isolated hosted VM, before forced cleanup.
         if self.foreground is None or self.foreground.wait(timeout=90) != 0:
-            raise RuntimeError("Visible swclid did not exit normally")
+            raise RuntimeError("swclid did not exit normally")
         self.record["server_exit_code"] = self.foreground.returncode
         self.foreground = None
         if self.log:
@@ -1071,13 +1123,13 @@ class RuntimeGate:
                                     capture_output=True, text=True, timeout=5,
                                     env={"LC_ALL": "C", "LANG": "C"})
             if result.returncode:
-                raise RuntimeError("Cannot verify visible SW process exit")
+                raise RuntimeError("Cannot verify SOLIDWORKS process exit")
             if not any(item["name"] == "sldworks.exe"
                        for item in wine_process_metrics(result.stdout, self.app)):
                 self.record["host_process_exited"] = True
                 return
             if time.monotonic() >= deadline:
-                raise RuntimeError("Visible SW survived daemon shutdown")
+                raise RuntimeError("SOLIDWORKS survived daemon shutdown")
             time.sleep(0.3)
 
     def run_visible(self):
@@ -1237,7 +1289,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--app", type=Path)
     parser.add_argument("--evidence", type=Path)
-    parser.add_argument("--profile", choices=("visible-smoke", "hidden-full"), default="visible-smoke")
+    parser.add_argument("--profile", choices=("visible-smoke", "hidden-release", "hidden-full"), default="visible-smoke")
     parser.add_argument("--renderer", choices=("auto", "software"), default="auto")
     parser.add_argument("--diagnostic-set", choices=("drawing-save", "drawing-save-as", "drawings", "drawing-copy-first", "drawing-copy-reopen", "drawing-reopen-no-inspect", "drawing-native-reopen"),
                         help="Focused manual diagnosis only; never full acceptance")
@@ -1249,6 +1301,12 @@ def main():
     if args.check_shared_gates:
         if args.profile == "visible-smoke":
             shared_visible_gate()
+            return
+        if args.profile == "hidden-release":
+            for path in (PROJECT / "scripts/ci" / RELEASE_MODEL_GATE,
+                         PROJECT / "Dependencies/SWCLI/scripts/ci/verify-modeling.py"):
+                if not path.is_file() or path.is_symlink():
+                    raise RuntimeError("Missing release modeling entrypoint: " + str(path))
             return
         shared_gates()
         shared_sets_gate()

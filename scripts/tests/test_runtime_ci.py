@@ -195,14 +195,17 @@ class RuntimeWorkflowTests(unittest.TestCase):
         self.assertIn("timeout-minutes: 330", diagnostic)
         self.assertNotIn("runtime_suite", self.workflow)
         self.assertNotIn("visible+hidden", self.workflow)
-        self.assertIn("options: [visible-smoke, hidden-full]", self.workflow)
+        self.assertIn("options: [visible-smoke, release-candidate, hidden-release, hidden-full]", self.workflow)
         self.assertIn("default: visible-smoke", self.workflow)
         for selected in (step, diagnostic):
             self.assertIn("--renderer '${{ inputs.runtime_renderer || 'auto' }}'", selected)
         self.assertLess(ci.VISIBLE_TIMEOUT_SECONDS + ci.STARTUP_TIMEOUT_SECONDS + 30 + 120, 30 * 60)
         self.assertLess(ci.SETS_TIMEOUT_SECONDS["full"], 330 * 60)
         self.assertIn("matrix:", self.runtime)
-        self.assertIn('["visible-smoke","hidden-full"]', self.runtime)
+        self.assertIn('["visible-smoke","hidden-release"]', self.runtime)
+        smoke = self.runtime.split("- name: Hidden SOLIDWORKS release smoke", 1)[1].split("- name: Hidden SOLIDWORKS verification", 1)[0]
+        self.assertIn("matrix.profile == 'hidden-release'", smoke)
+        self.assertIn("--profile hidden-release --renderer software", smoke)
         self.assertIn('MacSW-runtime/evidence/${{ matrix.profile }}', step)
         self.assertIn('MacSW-runtime/evidence/${{ matrix.profile }}', diagnostic)
         self.assertNotIn("SIGNING_", self.runtime)
@@ -1945,6 +1948,18 @@ class RuntimeAdapterTests(unittest.TestCase):
         base_cache.export_snapshot("context")
         self.assertEqual((self.root / "base-cache/bottle/user.reg").read_bytes(), hive.read_bytes())
         self.assertEqual((self.root / "base-cache/bottle/installer-state.bin").read_bytes(), binary.read_bytes())
+
+
+class ReleaseRendererTests(unittest.TestCase):
+    def test_only_matching_owned_process_counts(self):
+        software = "2.300:0284:0288:trace:wgl:init_gl_info GL renderer  : Apple Software Renderer"
+        hardware = "2.301:0284:0288:trace:wgl:init_gl_info GL renderer  : Apple M2"
+        self.assertEqual(ci.software_renderer_for_host([software], 0x284),
+                         {"process_id": 0x284, "name": "Apple Software Renderer"})
+        for lines, pid in (([software], 0x288), ([hardware], 0x284),
+                           ([software, hardware], 0x284), ([], 0x284)):
+            with self.subTest(lines=lines, pid=pid), self.assertRaises(RuntimeError):
+                ci.software_renderer_for_host(lines, pid)
 
 
 if __name__ == "__main__":

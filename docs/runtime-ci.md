@@ -5,7 +5,7 @@ Swift/Python/SWCLI 单元测试及包装脚本检查，然后保留 `Build & pac
 日常 push 不安装或运行 SOLIDWORKS，不读取私有安装资源。要执行真实 SOLIDWORKS
 安装/运行，需在手动 master 运行中
 显式设置 `verify_solidworks=true`。未来 `v<APP_VERSION>` tag push 是发布入口：
-先由不接触秘密的 `tag-policy` 检查源码版本及 master 祖先，再自动运行两档完整门禁。
+先由不接触秘密的 `tag-policy` 检查源码版本及 master 祖先，再自动运行两档 MacSW 集成门禁。
 
 使用 GitHub 托管的 Apple Silicon `macos-15` runner、仓库固定版本的
 Wine/Mono/SWCLI，以及同次运行打包后的原始 App。
@@ -22,25 +22,29 @@ gh workflow run build-app.yml --ref master \
   -f runtime_profile=hidden-full -f diagnostic_test_set=all
 ```
 
-`runtime_profile` 有两个互斥入口，替代原来的 `runtime_suite`：
+`runtime_profile` 支持以下入口：
 
 - `visible-smoke`（默认）：独立共享 `verify-visible.py` 入口。新建独占可见
   CLI／SW 会话，只读打开官方 Part、inspect、关闭并确认空文档，正常停止 daemon，
   然后确认 SW 进程消失。不创建模型、不重建、不保存、不导出、不运行尺寸或 Toolbox。
-- `hidden-full`（开发时手动，版本 tag 自动）：共享 `verify-runtime-sets.py --suite full --mode hidden`，
+- `release-candidate`：在同一手动构建上并行验收 `visible-smoke` 和 `hidden-release`，
+  不签名、不发布。命令同上，将 `runtime_profile` 换为 `release-candidate`，无需指定诊断用例。
+- `hidden-release`：用包内 SWCLI 验证原生建模、保存、重开以及一个三角形多边形用例。
+  固定软件 OpenGL，须由 Wine 日志核对同一 SOLIDWORKS 进程的实际 renderer；检查每个
+  用例清场、daemon 正常退出和 SOLIDWORKS 进程结束。
+- `hidden-full`（独立手动诊断）：共享 `verify-runtime-sets.py --suite full --mode hidden`，
   默认跑隐藏完整 19 组。每组启动新的 CLI／SW，会核对归属、进程退出和文档清场，
   组内不重启；失败续用→Front 直径保留同一宿主。
 
 
-版本 tag 的 runtime matrix 固定为 `visible-smoke` 和 `hidden-full`，分别在独立
-runner 运行，不在同一宿主串联或扩长时限。证据分别写入
-`evidence/visible-smoke/`、`evidence/hidden-full/`，上传
-`MacSW-SOLIDWORKS-runtime-evidence-<profile>`；安装证据仍保留在 evidence 根目录。
-脱敏和截图准入检查递归覆盖两个子目录，失败禁止上传。每个 job 仍为 360 分钟，
-可见步骤 30 分钟、隐藏步骤 330 分钟，原生 600 秒和每组 1800 秒不变。
-tag 没有手动输入，固定 `diagnostic_test_set=all`、`diagnostic_visible=false`、
-renderer `auto`。两份原始 runtime.json 的实际完整覆盖、宿主/进程清理与 GitHub
-artifact 摘要由无秘密签名前置 job 再核，不用单个 job 绿灯代替真实回执。
+自 v0.2.3 起，版本 tag 的 runtime matrix 是 `visible-smoke` 和 `hidden-release`，
+分别在独立 runner 上验证同次构建的 App。证据上传为
+`MacSW-SOLIDWORKS-runtime-evidence-<profile>`，需完成脱敏检查。
+可见与隐藏步骤分别最多 30 和 40 分钟；隐藏模型脚本有独立 30 分钟时限。
+签发和发布分别核对同一 SHA、同一构建、两份原始证据摘要、真实 renderer、
+用例覆盖和关闭清场。不能把诊断或局部日志当作放行。
+SWCLI 的 Windows 功能全量不在每次 MacSW 发布时重跑；`hidden-full` 留作独立
+Wine 兼容回归和长时间软件渲染排查，诊断超时不能记为通过。
 
 手动 `hidden-full` 可额外选择 `diagnostic_test_set=drawing-save|drawing-save-as|drawings`，
 仅聚焦一组现有断言，不调整超时或重试原生调用。默认 `all` 保持完整计划。

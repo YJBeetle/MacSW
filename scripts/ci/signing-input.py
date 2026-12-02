@@ -32,6 +32,26 @@ policy = importlib.util.module_from_spec(policy_spec)
 policy_spec.loader.exec_module(policy)
 
 
+RELEASE_STEPS = {
+    "visible-smoke": "Lightweight visible SOLIDWORKS smoke",
+    "hidden-full": "Hidden SOLIDWORKS verification",
+    "hidden-release": "Hidden SOLIDWORKS release smoke",
+}
+
+
+def tag_runtime_profile(values):
+    profile = values.get("MACSW_TAG_RUNTIME_PROFILE", "hidden-full")
+    if profile not in ("hidden-full", "hidden-release"):
+        raise RuntimeError("Unexpected immutable tag runtime profile")
+    return profile
+
+
+def runtime_result(profile):
+    if profile not in ("hidden-full", "hidden-release"):
+        raise RuntimeError("Unknown release runtime profile")
+    return "visible-smoke-and-" + profile + "-passed"
+
+
 def validate_run(run, sha, *, skip_runtime_check=False, release_tag=None):
     if release_tag and skip_runtime_check:
         raise RuntimeError("Version-tag signing cannot skip runtime verification")
@@ -47,7 +67,7 @@ def validate_run(run, sha, *, skip_runtime_check=False, release_tag=None):
         raise RuntimeError("Signing requires a successful trusted build of this exact master commit")
 
 
-def validate_jobs(jobs, *, skip_runtime_check=False, release_tag=None):
+def validate_jobs(jobs, *, skip_runtime_check=False, release_tag=None, hidden_profile="hidden-full"):
     builds = [job for job in jobs if job.get("name") == "Build & package"]
     if len(builds) != 1 or builds[0].get("conclusion") != "success":
         raise RuntimeError("Required build job did not pass")
@@ -57,8 +77,8 @@ def validate_jobs(jobs, *, skip_runtime_check=False, release_tag=None):
         policy_jobs = [j for j in jobs if j.get("name") == "Validate version tag before private runtime"]
         if len(policy_jobs) != 1 or policy_jobs[0].get("conclusion") != "success":
             raise RuntimeError("Version tag trust policy did not pass")
-        for profile, step in (("visible-smoke", "Lightweight visible SOLIDWORKS smoke"),
-                              ("hidden-full", "Hidden SOLIDWORKS verification")):
+        for profile in ("visible-smoke", hidden_profile):
+            step = RELEASE_STEPS[profile]
             matches = [j for j in jobs if j.get("name") == "SOLIDWORKS installation & runtime (" + profile + ")"]
             if len(matches) != 1 or matches[0].get("conclusion") != "success":
                 raise RuntimeError("Version tag requires both runtime profiles")
@@ -159,7 +179,7 @@ def recheck_live_tag(tag, sha):
 def validate_runtime_report(record, profile, plan=None):
     if (record.get("completed") is not True or record.get("phase") != "completed"
             or record.get("profile") != profile or record.get("error") is not None
-            or record.get("renderer_request") != "auto" or record.get("diagnostic_set") is not None
+            or record.get("renderer_request") != ("software" if profile == "hidden-release" else "auto") or record.get("diagnostic_set") is not None
             or record.get("diagnostic_visible") is not False):
         raise RuntimeError("Runtime profile evidence is incomplete or diagnostic-only")
     if profile == "visible-smoke":
@@ -173,6 +193,32 @@ def validate_runtime_report(record, profile, plan=None):
                            and proof[key].get("process_id") == proof.get("host", {}).get("process_id")
                            for key in ("host", "host_after"))):
             raise RuntimeError("Visible runtime evidence did not cleanly complete")
+    elif profile == "hidden-release":
+        proof = record.get("release_model", {})
+        host = proof.get("host", {})
+        pid = host.get("process_id")
+        polygons = proof.get("polygon_cases", [])
+        expected_polygon = {"shape": "triangle", "winding": "ccw", "mode": "boss",
+                            "plane": "front", "reverse": False, "success": True}
+        cleanup = proof.get("case_cleanup", [])
+        if (record.get("suite") != "release" or record.get("full_acceptance_eligible") is not False
+                or record.get("session_policy") != "single-hidden-release"
+                or record.get("coverage") != {"hidden": "native-model-and-one-polygon-save-reopen"}
+                or proof.get("state") != "completed" or proof.get("success") is not True
+                or proof.get("cases") != ["native-model", "polygon-model"]
+                or len(polygons) != 1 or not all(polygons[0].get(k) == v for k, v in expected_polygon.items())
+                or not re.fullmatch(r"[0-9a-f]{64}", str(polygons[0].get("file_sha256", "")))
+                or "reopened_geometry" not in polygons[0]
+                or proof.get("cleanup_errors") != [] or len(cleanup) != 2
+                or [r.get("case") for r in cleanup] != proof["cases"]
+                or any(r.get("empty") is not True or r.get("open_document_count") != 0 for r in cleanup)
+                or type(pid) is not int or pid <= 0
+                or host.get("platform") != "macos-wine" or host.get("visible") is not False
+                or host.get("owned_by_daemon") is not True or host.get("shared_interactive") is not False
+                or proof.get("host_after") != host
+                or record.get("release_renderer") != {"process_id": pid, "name": "Apple Software Renderer"}
+                or record.get("server_exit_code") != 0 or record.get("host_process_exited") is not True):
+            raise RuntimeError("Hidden release modeling, software renderer or cleanup evidence did not pass")
     else:
         proof = record.get("functional_sets", {}).get("hidden", {})
         # Use the exact pinned shared public plan, not counts from an untrusted receipt.
@@ -228,9 +274,9 @@ def source_runtime_plan(sha):
     return scope["runtime_plan"]("full")
 
 
-def runtime_proofs(artifacts, destination, run_id, sha, plan=None):
+def runtime_proofs(artifacts, destination, run_id, sha, plan=None, *, hidden_profile="hidden-full"):
     proofs = {}
-    for profile in ("visible-smoke", "hidden-full"):
+    for profile in ("visible-smoke", hidden_profile):
         selected = [a for a in artifacts if a.get("name") == "MacSW-SOLIDWORKS-runtime-evidence-" + profile]
         if len(selected) != 1:
             raise RuntimeError("Both original runtime profile artifacts are required")
@@ -275,7 +321,9 @@ def fetch(run_id, sha, destination, *, skip_runtime_check=False, release_tag=Non
     job_data = api(f"repos/{REPOSITORY}/actions/runs/{run_id}/jobs?per_page=100")
     if job_data.get("total_count") != len(job_data["jobs"]):
         raise RuntimeError("Unexpected paginated build jobs")
-    validate_jobs(job_data["jobs"], skip_runtime_check=skip_runtime_check, release_tag=release_tag)
+    values = policy.source_versions(sha) if release_tag else {}
+    hidden_profile = tag_runtime_profile(values)
+    validate_jobs(job_data["jobs"], skip_runtime_check=skip_runtime_check, release_tag=release_tag, hidden_profile=hidden_profile)
     data = api(f"repos/{REPOSITORY}/actions/runs/{run_id}/artifacts?per_page=100")
     if data.get("total_count") != len(data["artifacts"]):
         raise RuntimeError("Unexpected paginated build artifacts")
@@ -300,9 +348,8 @@ def fetch(run_id, sha, destination, *, skip_runtime_check=False, release_tag=Non
         with archive.open(item) as source, (destination / "app.zip").open("xb") as target:
             shutil.copyfileobj(source, target)
     validate_app_zip(destination / "app.zip")
-    runtime = runtime_proofs(data["artifacts"], destination, run_id, sha) if release_tag else None
+    runtime = runtime_proofs(data["artifacts"], destination, run_id, sha, hidden_profile=hidden_profile) if release_tag else None
     if release_tag:
-        values = policy.source_versions(sha)
         with zipfile.ZipFile(destination / "app.zip") as archive:
             info = plistlib.loads(archive.read("MacSW.app/Contents/Info.plist"))
             manifest = plistlib.loads(archive.read("MacSW.app/Contents/Resources/BuildManifest.plist"))
@@ -318,7 +365,7 @@ def fetch(run_id, sha, destination, *, skip_runtime_check=False, release_tag=Non
         "app_sha256": sign_app.digest(destination / "app.zip"),
         "runtime_verification": {
             "required": not skip_runtime_check,
-            "result": ("visible-smoke-and-hidden-full-passed" if release_tag else
+            "result": (runtime_result(hidden_profile) if release_tag else
                        "skipped-by-manual-override" if skip_runtime_check else "visible-smoke-passed"),
         },
     }
@@ -328,7 +375,7 @@ def fetch(run_id, sha, destination, *, skip_runtime_check=False, release_tag=Non
     if skip_runtime_check:
         print("Trusted build verified; visible smoke explicitly NOT checked; App artifact digest verified.")
     else:
-        label = "visible smoke and hidden full" if release_tag else "visible smoke"
+        label = "visible smoke and " + hidden_profile if release_tag else "visible smoke"
         print("Trusted build and " + label + " verified; App artifact digest verified.")
 
 

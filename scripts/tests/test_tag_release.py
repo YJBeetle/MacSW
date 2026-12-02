@@ -119,6 +119,43 @@ class VersionTagTests(unittest.TestCase):
 
 
 class RuntimeProofTests(unittest.TestCase):
+    def test_hidden_release_accepts_exact_profile_and_rejects_shortcuts(self):
+        host = {"process_id": 644, "platform": "macos-wine", "owned_by_daemon": True,
+                "visible": False, "shared_interactive": False}
+        rows = jobs()
+        rows[-1]["name"] = "SOLIDWORKS installation & runtime (hidden-release)"
+        rows[-1]["steps"][0]["name"] = "Hidden SOLIDWORKS release smoke"
+        source.validate_jobs(rows, release_tag="v0.2.3", hidden_profile="hidden-release")
+        with self.assertRaises(RuntimeError):
+            source.validate_jobs(jobs(), release_tag="v0.2.3", hidden_profile="hidden-release")
+        with self.assertRaises(RuntimeError):
+            source.validate_jobs(rows, release_tag="v0.2.3", hidden_profile="hidden-release",
+                                 skip_runtime_check=True)
+        cases = ["native-model", "polygon-model"]
+        record = {"completed": True, "phase": "completed", "profile": "hidden-release",
+                  "diagnostic_set": None, "diagnostic_visible": False, "renderer_request": "software",
+                  "suite": "release", "full_acceptance_eligible": False,
+                  "session_policy": "single-hidden-release",
+                  "coverage": {"hidden": "native-model-and-one-polygon-save-reopen"},
+                  "release_renderer": {"process_id": 644, "name": "Apple Software Renderer"},
+                  "server_exit_code": 0, "host_process_exited": True,
+                  "release_model": {"host": host, "host_after": dict(host), "state": "completed",
+                                    "success": True, "cases": cases, "cleanup_errors": [],
+                                    "case_cleanup": [{"case": c, "empty": True, "open_document_count": 0} for c in cases],
+                                    "polygon_cases": [{"shape": "triangle", "winding": "ccw", "mode": "boss",
+                                                       "plane": "front", "reverse": False, "success": True,
+                                                       "file_sha256": "c" * 64, "reopened_geometry": {}}]}}
+        source.validate_runtime_report(record, "hidden-release")
+        for key, value in (("host_process_exited", False), ("release_renderer", {"process_id": 645}),
+                           ("diagnostic_set", "native"), ("full_acceptance_eligible", True),
+                           ("renderer_request", "auto")):
+            with self.subTest(key=key), self.assertRaises(RuntimeError):
+                source.validate_runtime_report(dict(record, **{key: value}), "hidden-release")
+        for key, value in (("case_cleanup", []), ("polygon_cases", []), ("cases", ["native-model"])):
+            changed = dict(record, release_model=dict(record["release_model"], **{key: value}))
+            with self.subTest(key=key), self.assertRaises(RuntimeError):
+                source.validate_runtime_report(changed, "hidden-release")
+
     def visible(self):
         return {"completed": True, "phase": "completed", "profile": "visible-smoke", "diagnostic_set": None,
                 "diagnostic_visible": False, "renderer_request": "auto", "server_exit_code": 0,
