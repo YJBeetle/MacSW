@@ -9,10 +9,10 @@ public final class DocumentOpenQueue {
     private var task: Task<Void, Never>?
     private var ready = false
     private let open: @MainActor (URL) async throws -> Void
-    private let report: @MainActor (URL, Error) -> Void
+    private let report: @MainActor (URL, Error) async -> Void
 
     public init(open: @escaping @MainActor (URL) async throws -> Void,
-                report: @escaping @MainActor (URL, Error) -> Void) {
+                report: @escaping @MainActor (URL, Error) async -> Void) {
         self.open = open
         self.report = report
     }
@@ -42,7 +42,7 @@ public final class DocumentOpenQueue {
                 let file = pending.removeFirst()
                 inFlight = file
                 do { try await open(file) }
-                catch { report(file, error) }
+                catch { await report(file, error) }
             }
         }
     }

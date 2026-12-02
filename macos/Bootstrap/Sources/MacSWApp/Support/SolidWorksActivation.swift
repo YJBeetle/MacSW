@@ -9,10 +9,14 @@ enum SolidWorksActivation {
     /// Only an on-screen window or an explicit interactive Finder result can
     /// establish that a host presents UI. An off-screen window alone may be
     /// ordered out by a hidden COM host.
-    static func visibleHost(in runtime: RuntimeStore) -> WineProcess? {
+    static func visibleHost(in runtime: RuntimeStore, matching original: WineProcess? = nil) -> WineProcess? {
+        func matchesOriginal(_ host: WineProcess) -> Bool {
+            guard let original else { return true }
+            return host.pid == original.pid && host.startIdentity == original.startIdentity
+        }
         let onScreen = windowOwners(for: [.optionOnScreenOnly, .excludeDesktopElements])
         if let host = runtime.processes.first(where: {
-            onScreen.contains($0.pid) && NSRunningApplication(processIdentifier: $0.pid)?.isHidden == false &&
+            matchesOriginal($0) && onScreen.contains($0.pid) && NSRunningApplication(processIdentifier: $0.pid)?.isHidden == false &&
                 ProcessInventory.verifiesSolidWorksHost($0, bottle: runtime.paths.bottle)
         }) {
             lastPresentedHost = host
@@ -21,15 +25,15 @@ enum SolidWorksActivation {
 
         // macOS also lists off-screen windows from other Spaces and hidden
         // applications. Match one only to the same previously presented host.
-        guard let host = lastPresentedHost,
+        guard let host = lastPresentedHost, matchesOriginal(host),
               ProcessInventory.verifiesSolidWorksHost(host, bottle: runtime.paths.bottle),
               windowOwners(for: [.optionAll, .excludeDesktopElements]).contains(host.pid)
         else { return nil }
         return host
     }
 
-    static func bringToFront(in runtime: RuntimeStore) -> Bool {
-        guard let host = visibleHost(in: runtime) else { return false }
+    static func bringToFront(in runtime: RuntimeStore, matching original: WineProcess? = nil) -> Bool {
+        guard let host = visibleHost(in: runtime, matching: original) else { return false }
         return activate(host, in: runtime)
     }
 

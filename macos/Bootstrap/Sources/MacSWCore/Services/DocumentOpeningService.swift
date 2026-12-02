@@ -16,7 +16,7 @@ public struct DocumentOpeningService: Sendable {
             group.addTask { try await openUsingBridge(file, prefix: prefix) }
             group.addTask {
                 try await Task.sleep(nanoseconds: 600_000_000_000)
-                throw SolidWorksDocument.failure("打开文件超时。未终止 SOLIDWORKS，也未自动重试；请先在 SW 中确认文档和对话框状态。")
+                throw SolidWorksDocument.failure("打开文件超时。未终止 SOLIDWORKS，也未自动重试；请先在 SW 中确认文档和对话框状态。", code: 2)
             }
             defer { group.cancelAll() }
             _ = try await group.next()

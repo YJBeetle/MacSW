@@ -7,6 +7,7 @@ public final class RuntimeStore: ObservableObject {
     @Published public private(set) var statusMessage = ""
     @Published public private(set) var processes: [WineProcess] = []
     @Published public private(set) var openingDocumentName: String?
+    @Published public private(set) var documentOpenFailureCode: Int?
     public var isOpeningDocument: Bool { openingDocumentName != nil }
     private var launchTask: Task<Void, Never>?
     @Published public private(set) var isPerformingContainerAction = false
@@ -283,8 +284,15 @@ public final class RuntimeStore: ObservableObject {
     /// Explicit Finder requests may start SW, but never initialize a missing
     /// bottle or fall back to creating another COM host on an attach failure.
     public func openDocument(_ url: URL) async throws {
-        let file = try SolidWorksDocument.validatedURL(url)
-        try checkDocumentOpenAllowed()
+        let file: URL
+        do {
+            file = try SolidWorksDocument.validatedURL(url)
+            try checkDocumentOpenAllowed()
+        } catch {
+            if !isOpeningDocument { documentOpenFailureCode = (error as NSError).code }
+            throw error
+        }
+        documentOpenFailureCode = nil
         openingDocumentName = file.lastPathComponent
         statusMessage = "正在准备打开 \(file.lastPathComponent)…"
         defer { openingDocumentName = nil }
@@ -309,6 +317,7 @@ public final class RuntimeStore: ObservableObject {
             await refreshState()
             statusMessage = "已在 SOLIDWORKS 中打开 \(file.lastPathComponent)。"
         } catch {
+            documentOpenFailureCode = (error as NSError).code
             statusMessage = "打开文件失败：\(error.localizedDescription)"
             throw error
         }

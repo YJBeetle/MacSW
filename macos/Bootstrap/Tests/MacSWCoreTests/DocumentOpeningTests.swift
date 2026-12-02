@@ -64,6 +64,30 @@ final class DocumentOpenQueueTests: XCTestCase {
         XCTAssertEqual(opened, [first, second])
         XCTAssertEqual(failed, [first])
     }
+    func testQueueWaitsForFailureRecoveryBeforeOpeningNextFile() async {
+        let first = URL(fileURLWithPath: "/models/broken.sldprt")
+        let second = URL(fileURLWithPath: "/models/next.sldprt")
+        let reportStarted = expectation(description: "failure recovery shown")
+        var resumeReport: CheckedContinuation<Void, Never>?
+        var opened: [URL] = []
+        let queue = DocumentOpenQueue(open: { file in
+            opened.append(file)
+            if file == first { throw SolidWorksDocument.failure("test error") }
+        }, report: { _, _ in
+            await withCheckedContinuation { continuation in
+                resumeReport = continuation
+                reportStarted.fulfill()
+            }
+        })
+        queue.start()
+        queue.enqueue([first, second])
+        await fulfillment(of: [reportStarted], timeout: 2)
+        XCTAssertEqual(opened, [first])
+        resumeReport?.resume()
+        await queue.waitForPending()
+        XCTAssertEqual(opened, [first, second])
+    }
+
 }
 
 @MainActor
@@ -138,7 +162,9 @@ final class RuntimeDocumentOpeningTests: XCTestCase {
         do { try await store.openDocument(file); XCTFail() }
         catch { XCTAssertTrue(error.localizedDescription.contains("native open failed")) }
         XCTAssertFalse(store.isOpeningDocument)
+        XCTAssertNotNil(store.documentOpenFailureCode)
         try await store.openDocument(file)
+        XCTAssertNil(store.documentOpenFailureCode)
         let count = await calls.files.count
         XCTAssertEqual(count, 2)
     }

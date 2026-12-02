@@ -11,6 +11,7 @@ struct MenuBarPanelView: View {
     @State private var hasVisibleSolidWorks = false
     @State private var activationFailure: String?
     @State private var showsProcesses = false
+    @State private var diagnosticsCopied: Bool?
     @State private var panelWindow: NSWindow?
     @State private var copySucceeded: Bool?
     @State private var copyFailureReason: String?
@@ -28,7 +29,7 @@ struct MenuBarPanelView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             header
-            if let reason = blockingReason ?? activationFailure ?? failureReason {
+            if let reason = blockingReason ?? activationFailure ?? documentFailureReason ?? failureReason {
                 Text(reason)
                     .font(.callout)
                     .foregroundStyle(.secondary)
@@ -47,11 +48,13 @@ struct MenuBarPanelView: View {
         .frame(width: 326, alignment: .leading)
         .background(MenuBarWindowReader { panelWindow = $0 })
         .task { await refresh() }
+        .onChange(of: showsDiagnostics) { _ in diagnosticsCopied = nil }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { notification in
             // MenuBarExtra can retain its view while hidden, so .task alone
             // does not guarantee a fresh observation on every reopening.
             guard let window = notification.object as? NSWindow,
                   window === panelWindow, window.isVisible else { return }
+            diagnosticsCopied = nil
             Task { await refresh() }
         }
         .onReceive(Self.tick) { _ in
@@ -94,15 +97,23 @@ struct MenuBarPanelView: View {
                     .lineLimit(2)
                     .help(reason)
             }
-            if runtime.isOpeningDocument {
-                MenuBarActionRow(title: "查看打开记录", systemImage: "doc.text.magnifyingglass") {
-                    LogReveal.openFile(FileOpenController.recordURL(in: runtime.paths.logs))
+            if !showsLaunchFailure {
+                MenuBarActionRow(title: showsDocumentRecord ? "查看打开记录" : "查看日志",
+                                 systemImage: "doc.text") {
+                    if showsDocumentRecord {
+                        LogReveal.openFile(FileOpenController.recordURL(in: runtime.paths.logs))
+                    } else {
+                        LogReveal.open(runtime.paths.logs)
+                    }
                     dismissPanel()
                 }
             }
-            MenuBarActionRow(title: "查看日志", systemImage: "doc.text") {
-                LogReveal.open(runtime.paths.logs)
-                dismissPanel()
+            if showsDiagnostics {
+                MenuBarActionRow(
+                    title: diagnosticsCopied == true ? "已复制诊断摘要" : diagnosticsCopied == false ? "诊断复制失败，重试" : "复制诊断摘要",
+                    systemImage: diagnosticsCopied == true ? "checkmark" : "stethoscope"
+                ) { copyDiagnostics() }
+                .help("复制版本、运行状态与进程数量。摘要省略文件名、路径和原始错误。")
             }
             MenuBarSettingsButton(beforeOpening: {
                 SettingsNavigation.shared.select(.automation)
@@ -110,18 +121,14 @@ struct MenuBarPanelView: View {
             }) {
                 MenuBarActionLabel(title: "自动化…", systemImage: "terminal")
             }
-            MenuBarSettingsButton(beforeOpening: {
-                SettingsNavigation.shared.select(.maintenance)
-                dismissPanel()
-            }) {
-                MenuBarActionLabel(title: "容器维护…", systemImage: "wrench.and.screwdriver")
+            if needsMaintenanceShortcut {
+                MenuBarSettingsButton(beforeOpening: {
+                    SettingsNavigation.shared.select(.maintenance)
+                    dismissPanel()
+                }) {
+                    MenuBarActionLabel(title: "容器维护…", systemImage: "wrench.and.screwdriver")
+                }
             }
-            MenuBarActionRow(title: "检查更新…", systemImage: "arrow.triangle.2.circlepath") {
-                dismissPanel()
-                updater.check()
-            }
-            .disabled(operationBlock != nil || !updater.canCheck)
-            .help(operationBlock ?? (updater.canCheck ? "检查 MacSW 更新" : "暂时无法检查更新。"))
             if runtime.isRunning {
                 MenuBarActionRow(title: "退出 SOLIDWORKS", systemImage: "rectangle.portrait.and.arrow.right") {
                     runtime.requestQuit()
@@ -154,7 +161,7 @@ struct MenuBarPanelView: View {
             }
             .disabled(!hasVisibleSolidWorks)
             .help(hasVisibleSolidWorks ? "将当前容器的 SOLIDWORKS 窗口带到前台。" : noVisibleWindow)
-        } else if case .failed = runtime.state, operationBlock == nil {
+        } else if showsLaunchFailure {
             MenuBarActionRow(title: "查看 SOLIDWORKS 日志", systemImage: "doc.text", large: true) {
                 LogReveal.open(runtime.paths.logs)
                 dismissPanel()
@@ -202,6 +209,56 @@ struct MenuBarPanelView: View {
         return nil
     }
 
+    private var showsLaunchFailure: Bool {
+        if case .failed = runtime.state { return operationBlock == nil }
+        return false
+    }
+
+    private var showsDocumentRecord: Bool {
+        runtime.isOpeningDocument || runtime.documentOpenFailureCode != nil
+    }
+
+    private var documentFailureReason: String? {
+        runtime.documentOpenFailureCode == nil ? nil : "上一次打开文件失败。可以查看打开记录，或在 SOLIDWORKS 中核对文档状态。"
+    }
+
+    private var showsDiagnostics: Bool {
+        blockingReason != nil || activationFailure != nil || failureReason != nil || showsDocumentRecord
+    }
+
+    private var needsMaintenanceShortcut: Bool {
+        !runtime.wineRuntimeState.allowsLaunch || runtime.isMigratingWine || runtime.isPerformingContainerAction
+    }
+
+    private var diagnosticActivity: String {
+        if runtime.isOpeningDocument { return "Finder 打开文件" }
+        if updater.preparingTermination { return "退出 MacSW" }
+        if runtime.isMigratingWine || runtime.isPerformingContainerAction { return "容器维护" }
+        if swcliDaemon.isOperating { return "启动 SWCLI daemon" }
+        return waitingActionTitle ?? "无"
+    }
+
+    private func copyDiagnostics() {
+        // Only use fixed labels and structured observations in shareable text.
+        // Status/error descriptions and Finder filenames can contain user paths.
+        var lines = [
+            "MacSW \(BuildInfo.appVersion) · Wine \(BuildInfo.wineVersion)",
+            solidWorksStatus,
+            "当前操作：\(diagnosticActivity)",
+            "容器状态：\(runtime.wineRuntimeState.rawValue)",
+            "可返回 SOLIDWORKS 窗口：\(hasVisibleSolidWorks ? "有" : "未确认")",
+            "容器进程：\(runtime.processes.count)"
+        ]
+        if let code = runtime.documentOpenFailureCode {
+            lines.append("最近一次打开文件失败（错误代码 \(code)）")
+        }
+        let summary = lines.joined(separator: "\n")
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        diagnosticsCopied = pasteboard.setString(summary, forType: .string)
+        copySucceeded = nil
+    }
+
     private let noVisibleWindow = "当前容器尚无可返回的 SOLIDWORKS 窗口。可以切换到 SOLIDWORKS 所在桌面，或检查后台运行状态。"
 
     private var processSection: some View {
@@ -237,6 +294,7 @@ struct MenuBarPanelView: View {
 
     @MainActor
     private func copyAIConnectionInfo() {
+        diagnosticsCopied = nil
         do {
             try AIConnectionClipboard.copy(paths: runtime.paths)
             copySucceeded = true

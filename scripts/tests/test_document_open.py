@@ -127,5 +127,24 @@ class DocumentOpenTests(unittest.TestCase):
         self.assertIn("startIdentity(pid: process.pid) == identity", verification)
 
 
+    def test_open_failure_offers_only_the_verified_visible_host(self):
+        controller = (PROJECT / "macos/Bootstrap/Sources/MacSWApp/Support/FileOpenController.swift").read_text()
+        report = controller.split("}, report: {", 1)[1].split("    @discardableResult", 1)[0]
+        self.assertLess(report.index("await runtime.refreshNow()"), report.index("visibleHost(in: runtime)"))
+        self.assertIn('if visibleHost != nil { alert.addButton(withTitle: "前往 SOLIDWORKS") }', report)
+        self.assertIn("bringToFront(in: runtime, matching: visibleHost)", report)
+        self.assertNotIn("openDocument", report)
+        record = next(line for line in report.splitlines() if "Self.record" in line)
+        self.assertNotIn("localizedDescription", record)
+
+    def test_menu_diagnostics_copy_structured_fields_without_paths(self):
+        menu = (PROJECT / "macos/Bootstrap/Sources/MacSWApp/Features/MenuBar/MenuBarPanelView.swift").read_text()
+        copy = menu.split("private func copyDiagnostics()", 1)[1].split("private let noVisibleWindow", 1)[0]
+        self.assertIn("pasteboard.setString(summary, forType: .string)", copy)
+        self.assertIn("documentOpenFailureCode", copy)
+        for full_text in ("runtime.paths", "openingDocumentName", "localizedDescription", "statusMessage", "failureReason"):
+            self.assertNotIn(full_text, copy)
+
+
 if __name__ == "__main__":
     unittest.main()

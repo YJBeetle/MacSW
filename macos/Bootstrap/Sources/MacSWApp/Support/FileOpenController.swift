@@ -25,15 +25,30 @@ final class FileOpenController: ObservableObject {
             Self.record("SOLIDWORKS 已确认打开", for: url, in: log)
             SolidWorksActivation.bringDocumentHostToFront(in: runtime)
         }, report: { url, error in
-            let canShowRecord = Self.record("打开失败：\(error.localizedDescription)", for: url, in: log)
+            let canShowRecord = Self.record("打开失败（错误代码 \((error as NSError).code)）", for: url, in: log)
+            await runtime.refreshNow()
+            let visibleHost = SolidWorksActivation.visibleHost(in: runtime)
             let alert = NSAlert()
             alert.messageText = "无法打开 \(url.lastPathComponent)"
             alert.informativeText = error.localizedDescription
             alert.addButton(withTitle: "好")
             alert.addButton(withTitle: canShowRecord ? "查看打开记录" : "查看日志")
+            if visibleHost != nil { alert.addButton(withTitle: "前往 SOLIDWORKS") }
             NSApp.activate(ignoringOtherApps: true)
-            if alert.runModal() == .alertSecondButtonReturn {
+            switch alert.runModal() {
+            case .alertSecondButtonReturn:
                 LogReveal.openFile(log)
+            case .alertThirdButtonReturn:
+                guard let visibleHost else { break }
+                await runtime.refreshNow()
+                if !SolidWorksActivation.bringToFront(in: runtime, matching: visibleHost) {
+                    let unavailable = NSAlert()
+                    unavailable.messageText = "当前容器没有可前往的 SOLIDWORKS 窗口"
+                    unavailable.addButton(withTitle: "好")
+                    unavailable.runModal()
+                }
+            default:
+                break
             }
         })
     }
