@@ -1,0 +1,143 @@
+diff --git a/dlls/winemac.drv/cocoa_main.m b/dlls/winemac.drv/cocoa_main.m
+--- a/dlls/winemac.drv/cocoa_main.m
++++ b/dlls/winemac.drv/cocoa_main.m
+@@ -39,34 +39,20 @@
+ };
+ 
+ 
+-struct cocoa_app_startup_info {
+-    NSConditionLock*    lock;
+-    unsigned long long  tickcount;
+-    uint64_t            uptime_ns;
+-    BOOL                success;
+-};
+-
+-
+ /***********************************************************************
+  *              run_cocoa_app
+  *
+  * Transforms the main thread from merely idling in its run loop to
+  * being a Cocoa application running its event loop.
+  *
+- * This will be the perform callback of a custom run loop source that
+- * will be scheduled in the main thread's run loop from a secondary
+- * thread by macdrv_start_cocoa_app.  This function communicates that
+- * it has successfully started the application by changing the condition
+- * of a shared NSConditionLock, passed in via the info parameter.
+- *
+- * This function never returns.  It's the new permanent home of the
+- * main thread.
++ * A block submitted by macdrv_start_cocoa_app calls this on the main
++ * thread. Signal startup completion before entering the AppKit event loop.
+  */
+-static void run_cocoa_app(void* info)
++static void run_cocoa_app(NSConditionLock* lock, unsigned long long tickcount,
++                          uint64_t uptime_ns, BOOL* result)
+ {
+-    struct cocoa_app_startup_info* startup_info = info;
+-    NSConditionLock* lock = startup_info->lock;
+     BOOL created_app = FALSE;
++    BOOL success = FALSE;
+ 
+     @autoreleasepool
+     {
+@@ -80,19 +66,16 @@
+         {
+             WineApplicationController* controller = [WineApplicationController sharedController];
+             [NSApp setWineController:controller];
+-            [controller computeEventTimeAdjustmentFromTicks:startup_info->tickcount uptime:startup_info->uptime_ns];
+-            startup_info->success = TRUE;
++            [controller computeEventTimeAdjustmentFromTicks:tickcount uptime:uptime_ns];
++            success = TRUE;
+         }
+ 
+-        /* Retain the lock while we're using it, so macdrv_start_cocoa_app()
+-           doesn't deallocate it in the middle of us unlocking it. */
+-        [lock retain];
+         [lock lock];
++        *result = success;
+         [lock unlockWithCondition:COCOA_APP_RUNNING];
+-        [lock release];
+     }
+ 
+-    if (created_app && startup_info->success)
++    if (created_app && success)
+     {
+         @autoreleasepool
+         {
+@@ -115,12 +98,14 @@
+ @autoreleasepool
+ {
+     int ret = -1;
+-    CFRunLoopSourceRef source;
+-    struct cocoa_app_startup_info startup_info;
++    CFRunLoopRef main_loop = CFRunLoopGetMain();
++    NSConditionLock* lock;
++    __block BOOL cancelled = FALSE;
++    __block BOOL success = FALSE;
+     uint64_t uptime_mach = mach_absolute_time();
+     mach_timebase_info_data_t mach_timebase;
+     NSDate* timeLimit;
+-    CFRunLoopSourceContext source_context = { 0 };
++    uint64_t uptime_ns;
+ 
+     /* Make sure Cocoa is in multi-threading mode by detaching a
+        do-nothing thread. */
+@@ -128,35 +113,36 @@
+                              toTarget:[NSThread class]
+                            withObject:nil];
+ 
+-    startup_info.lock = [[NSConditionLock alloc] initWithCondition:COCOA_APP_NOT_RUNNING];
+-    startup_info.tickcount = tickcount;
+-    startup_info.success = FALSE;
++    lock = [[NSConditionLock alloc] initWithCondition:COCOA_APP_NOT_RUNNING];
++    if (!lock) return -1;
+ 
+     mach_timebase_info(&mach_timebase);
+-    startup_info.uptime_ns = uptime_mach * mach_timebase.numer / mach_timebase.denom;
+-
++    uptime_ns = uptime_mach * mach_timebase.numer / mach_timebase.denom;
+     timeLimit = [NSDate dateWithTimeIntervalSinceNow:5];
+ 
+-    source_context.info = &startup_info;
+-    source_context.perform = run_cocoa_app;
+-    source = CFRunLoopSourceCreate(NULL, 0, &source_context);
++    /* The queued block owns its arguments even if the waiter times out.
++       A callback that has not started by then can skip initialization. */
++    CFRunLoopPerformBlock(main_loop, kCFRunLoopCommonModes, ^{
++        [lock lock];
++        BOOL start = !cancelled;
++        [lock unlock];
++        if (start) run_cocoa_app(lock, tickcount, uptime_ns, &success);
++    });
++    CFRunLoopWakeUp(main_loop);
+ 
+-    if (source && startup_info.lock && timeLimit)
++    if ([lock lockWhenCondition:COCOA_APP_RUNNING beforeDate:timeLimit])
+     {
+-        CFRunLoopAddSource(CFRunLoopGetMain(), source, kCFRunLoopCommonModes);
+-        CFRunLoopSourceSignal(source);
+-        CFRunLoopWakeUp(CFRunLoopGetMain());
+-
+-        if ([startup_info.lock lockWhenCondition:COCOA_APP_RUNNING beforeDate:timeLimit])
+-        {
+-            [startup_info.lock unlock];
+-            ret = !startup_info.success;
+-        }
++        ret = !success;
++        [lock unlock];
+     }
++    else
++    {
++        [lock lock];
++        cancelled = TRUE;
++        [lock unlock];
++    }
+ 
+-    if (source)
+-        CFRelease(source);
+-    [startup_info.lock release];
++    [lock release];
+     return ret;
+ }
+ }
