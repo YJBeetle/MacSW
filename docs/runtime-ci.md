@@ -1,17 +1,13 @@
 # MacSW 真实安装与运行 CI
 
-`Build & Package MacSW.app` 的日常 `master` push 只运行轻量 `checks`：
-Swift/Python/SWCLI 单元测试及包装脚本检查，然后保留 `Build & package` 构建和验证 App。
-日常 push 不安装或运行 SOLIDWORKS，不读取私有安装资源。要执行真实 SOLIDWORKS
-安装/运行，需在手动 master 运行中
-显式设置 `verify_solidworks=true`。未来 `v<APP_VERSION>` tag push 是发布入口：
+`Build & Package MacSW.app` 的日常 `master` push 先运行 Swift/Python/SWCLI 单元测试和包装检查，再构建 App，以该产物执行可见真实 SW 冒烟。手动选择其他运行档时设置 `verify_solidworks=true`。未来 `v<APP_VERSION>` tag push 是发布入口：
 先由不接触秘密的 `tag-policy` 检查源码版本及 master 祖先，再自动运行两档 MacSW 集成门禁。
 
 使用 GitHub 托管的 Apple Silicon `macos-15` runner、仓库固定版本的
 Wine/Mono/SWCLI，以及同次运行打包后的原始 App。
 `runtime_stage=install` 只执行真实安装和私有夹具准备，不等待共享建模入口；
 `runtime_stage=full` 表示执行选定运行测试，并不表示 CAD full 档。
-工作流不响应 PR。私有资源仅允许本仓库 master 的显式手动运行，或通过版本与
+工作流不响应 PR。私有资源仅允许本仓库 master 的相关 push、显式手动运行，或通过版本与
 master 祖先政策检查的本仓库版本 tag 访问；任意 tag、fork、PR 和其他 ref 无法放行。
 
 完整隐藏 CAD 验证的手动示例（不会自动签名或发布）：
