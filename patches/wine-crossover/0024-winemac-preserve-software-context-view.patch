@@ -1,0 +1,71 @@
+--- a/dlls/winemac.drv/cocoa_opengl.h
++++ b/dlls/winemac.drv/cocoa_opengl.h
+@@ -30,6 +30,7 @@
+     GLint backing_size[2];
+ }
+ 
++@property(nonatomic) BOOL softwareRenderer;
+ @property BOOL needsUpdate;
+ @property BOOL needsReattach;
+ 
+--- a/dlls/winemac.drv/cocoa_opengl.m
++++ b/dlls/winemac.drv/cocoa_opengl.m
+@@ -199,11 +199,13 @@
+  * caller is responsible for calling macdrv_dispose_opengl_context()
+  * when done with the context object.
+  */
+-WineOpenGLContext *macdrv_create_opengl_context(void* cglctx)
++WineOpenGLContext *macdrv_create_opengl_context(void* cglctx, bool software)
+ {
+ @autoreleasepool
+ {
+-    return [[WineOpenGLContext alloc] initWithCGLContextObj:cglctx];
++    WineOpenGLContext *context = [[WineOpenGLContext alloc] initWithCGLContextObj:cglctx];
++    context.softwareRenderer = software;
++    return context;
+ }
+ }
+ 
+@@ -276,7 +278,10 @@
+         if ([currentContext isKindOfClass:[WineOpenGLContext class]])
+         {
+             [WineOpenGLContext clearCurrentContext];
+-            if (currentContext != context)
++            /* Selecting a different software context without a drawable only
++             * changes the thread's current context. Keep the outgoing context's
++             * view and its tracking until its own drawable changes or it dies. */
++            if (currentContext != context && !(context.softwareRenderer && currentContext.softwareRenderer))
+                 [currentContext removeFromViews:YES];
+         }
+ 
+@@ -313,6 +318,8 @@
+                 [context clearDrawableLeavingSurfaceOnScreen];
+                 context.view = view;
+             }
++            else if ([NSThread isMainThread])
++                [context update];
+             else OnMainThread(^{
+                 [context update];
+             });
+--- a/dlls/winemac.drv/macdrv_cocoa.h
++++ b/dlls/winemac.drv/macdrv_cocoa.h
+@@ -544,7 +544,7 @@
+ 
+ 
+ /* opengl */
+-extern WineOpenGLContext *macdrv_create_opengl_context(void* cglctx);
++extern WineOpenGLContext *macdrv_create_opengl_context(void* cglctx, bool software);
+ extern void macdrv_dispose_opengl_context(WineOpenGLContext *context);
+ extern void macdrv_make_context_current(WineOpenGLContext *context, WineContentView *view, CGRect r);
+ extern void macdrv_update_opengl_context(WineOpenGLContext *context);
+--- a/dlls/winemac.drv/opengl.c
++++ b/dlls/winemac.drv/opengl.c
+@@ -1883,7 +1883,7 @@
+         if (err) WARN("CGLSetParameter(kCGLCPSurfaceOrder) failed with error %d %s; leaving in front\n", err, CGLErrorString(err));
+     }
+ 
+-    if (!(context->context = macdrv_create_opengl_context(context->base.host_context)))
++    if (!(context->context = macdrv_create_opengl_context(context->base.host_context, !pf->accelerated)))
+     {
+         WARN("macdrv_create_opengl_context() failed\n");
+         RtlSetLastWin32Error(ERROR_INVALID_OPERATION);

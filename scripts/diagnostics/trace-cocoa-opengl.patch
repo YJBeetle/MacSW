@@ -1,0 +1,76 @@
+Diagnostic overlay for the patched Wine source tree. Apply after MacSW 0024,
+rebuild winemac.so and set MACSW_TRACE_COCOA_GL=1 for the test host.
+The normal MacSW build does not apply this overlay.
+
+--- a/dlls/winemac.drv/cocoa_opengl.m
++++ b/dlls/winemac.drv/cocoa_opengl.m
+@@ -28,6 +28,13 @@
+ 
+ #pragma GCC diagnostic ignored "-Wdeclaration-after-statement"
+ 
++
++/* Opt-in lifecycle probe. One line per actual Cocoa surface operation. */
++static void trace_gl(const char *op, WineOpenGLContext *ctx, NSView *old, NSView *next)
++{
++    if (getenv("MACSW_TRACE_COCOA_GL"))
++        fprintf(stderr, "macsw-gl pid=%d %s ctx=%p old=%p next=%p\n", getpid(), op, ctx, old, next);
++}
+ 
+ @interface WineOpenGLContext ()
+ @property (retain, nonatomic) NSView* latentView;
+@@ -83,6 +90,7 @@
+             macdrv_set_view_backing_size((WineContentView *)self.view, view_backing);
+ 
+             NSView* save = self.view;
++            trace_gl("resize-rebind", self, save, save);
+ #pragma clang diagnostic push
+ #pragma clang diagnostic ignored "-Wdeprecated-declarations"
+             if ([NSThread isMainThread])
+@@ -136,6 +144,7 @@
+     - (void) setView:(NSView*)newView
+     {
+         NSView* oldView = [self view];
++        trace_gl("set", self, oldView, newView);
+         if ([NSThread isMainThread])
+             [super setView:newView];
+         else OnMainThread(^{
+@@ -148,6 +157,7 @@
+     - (void) clearDrawable
+     {
+         NSView* oldView = [self view];
++        trace_gl("clear", self, oldView, nil);
+         if ([NSThread isMainThread])
+             [super clearDrawable];
+         else OnMainThread(^{
+@@ -222,6 +232,7 @@
+     /* The Cocoa view can use tracked contexts while drawing. Stop tracking
+      * and detach here on the same thread, before dropping the caller's ref. */
+     dispatch_block_t dispose = ^{
++        trace_gl("dispose", context, context.view, nil);
+         [context removeFromViews:YES];
+         [context release];
+     };
+@@ -237,6 +248,7 @@
+ {
+ @autoreleasepool
+ {
++    trace_gl("current", context, context.view, (NSView *)view);
+     if (context && view)
+     {
+         if (view == (WineContentView *)[context view] || view == (WineContentView *)[context latentView])
+@@ -314,6 +326,7 @@
+         {
+             if (reattach)
+             {
++                trace_gl("reattach", context, context.view, context.view);
+                 NSView* view = [[context.view retain] autorelease];
+                 [context clearDrawableLeavingSurfaceOnScreen];
+                 context.view = view;
+@@ -340,6 +353,7 @@
+ @autoreleasepool
+ {
+     macdrv_update_opengl_context(context);
++    trace_gl("flush", context, context.view, nil);
+     [context flushBuffer];
+ }
+ }
