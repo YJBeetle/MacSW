@@ -1,0 +1,106 @@
+#!/bin/bash
+set -euo pipefail
+
+contents="$(cd "$(dirname "$0")/.." && pwd -P)"
+lab="$(cd "${contents}/../.." && pwd -P)"
+case "$lab" in
+    /private/tmp/macsw-wine-11.23-arm64.*) ;;
+    *) echo "The ARM64 lab must remain in its temporary workspace." >&2; exit 2 ;;
+esac
+[[ -f "$lab/data/.macsw-arm64-lab" ]] || exit 2
+wine="$contents/Resources/wine"
+loader="$wine/lib/wine/aarch64-unix/wine.app"
+logs="$lab/evidence"
+case "${1:-solidworks}" in
+    version) command=(--version); prefix="$lab/data/clean-prefix" ;;
+    probe) command=("$contents/Resources/probe-x64.exe"); prefix="$lab/data/clean-prefix" ;;
+    solidworks)
+        [[ -f "$logs/x64-probe.passed" ]] || {
+            echo "Run the clean x64 probe before opening the cloned bottle." >&2
+            exit 2
+        }
+        prefix="$lab/data/bottle"
+        [[ -d "$prefix" && ! -L "$prefix" ]] || exit 2
+        for install in "SOLIDWORKS" "SOLIDWORKS Corp/SOLIDWORKS"; do
+            exe="$prefix/drive_c/Program Files/$install/SLDWORKS.exe"
+            [[ ! -f "$exe" ]] || break
+        done
+        [[ -f "$exe" ]] || exit 2
+        command=("$exe")
+        ;;
+    model-probe)
+        tag="${2:-}"
+        [[ "$tag" =~ ^fex-cad\.[A-Za-z0-9]+$ ]] || exit 2
+        prefix="$lab/data/bottle"
+        [[ -d "$prefix" && ! -L "$prefix" ]] || exit 2
+        [[ -f "$lab/data/shares/$tag/test-model.py" ]] || exit 2
+        command=("$prefix/drive_c/MacSW/Python311/python.exe" "Z:\\$tag\\test-model.py")
+        ;;
+    cad-probe)
+        prefix="$lab/data/bottle"
+        [[ -d "$prefix" && ! -L "$prefix" ]] || exit 2
+        command=("$prefix/drive_c/MacSW/Python311/python.exe" 'Z:\check-application.py')
+        ;;
+    upgrade)
+        [[ -f "$logs/x64-probe.passed" ]] || exit 2
+        prefix="$lab/data/bottle"
+        [[ -d "$prefix" && ! -L "$prefix" ]] || exit 2
+        command=("$wine/lib/wine/aarch64-windows/wineboot.exe" -u)
+        ;;
+    stop)
+        prefix="$lab/data/bottle"
+        [[ -d "$prefix" && ! -L "$prefix" ]] || exit 2
+        command=(-k)
+        ;;
+    *) echo "Usage: run [version|probe|upgrade|solidworks|cad-probe|model-probe|stop]" >&2; exit 2 ;;
+esac
+[[ ! -L "$prefix" ]] || exit 2
+mode="${1:-solidworks}"
+if [[ "$mode" != version && ! -f "$loader/Contents/embedded.provisionprofile" ]]; then
+    echo "The ARM64 Wine loader needs its macOS provisioning profile." >&2
+    exit 78
+fi
+
+binary="$wine/bin/wine"
+if [[ "$mode" == stop ]]; then binary="$wine/bin/wineserver"; fi
+if [[ "$mode" == probe ]]; then
+    rm -f "$logs/x64-probe.passed"
+    mkdir -p "$prefix/dosdevices" "$prefix/drive_c"
+    ln -sfn ../drive_c "$prefix/dosdevices/c:"
+    # Wine otherwise adds Z: as a mapping to the host root on first boot.
+    ln -sfn ../../shares "$prefix/dosdevices/z:"
+fi
+production_support="$HOME/Library/Application Support/MacSW"
+export HOME="$lab/data/home"
+export WINEPREFIX="$prefix"
+export WINEDEBUG="+loaddll"
+export WINESERVER="$wine/bin/wineserver"
+unset WINELOADER WINEDLLPATH WINEDLLOVERRIDES WINEARCH WINE_D3D_CONFIG
+case "$mode" in
+    probe) export WINEDLLOVERRIDES="mscoree,mshtml=;winemenubuilder.exe=d" ;;
+    upgrade) export WINEDLLOVERRIDES="winemenubuilder.exe=d" ;;
+    solidworks)
+        # Wine's builtin Concurrency runtime lacks GetProcessorCount used by SOLIDWORKS.
+        export WINEDLLOVERRIDES="winemenubuilder.exe=d;concrt140=n,b"
+        ;;
+esac
+profile="${contents}/Resources/isolation.sb"
+log="$logs/$mode.log"
+printf 'prefix=%s\nruntime=%s\n' "$prefix" "$binary" > "$log"
+policy=(/usr/bin/sandbox-exec -D "MACSW_PRODUCTION_SUPPORT=$production_support" -f "$profile")
+if [[ "$mode" == version ]]; then policy=(); fi
+if [[ "$mode" == probe ]]; then
+    "${policy[@]}" "$binary" "${command[@]}" >> "$log" 2>&1 || { tail -40 "$log" >&2; exit 1; }
+    if grep -Fq 'MacSW Windows x64 probe passed' "$log" &&
+        grep -Fiq 'libarm64ecfex.dll' "$log"; then
+        touch "$logs/x64-probe.passed"
+    else
+        echo "The x64 process and FEX load must both be visible in the probe log." >&2
+        exit 1
+    fi
+else
+    if [[ "$mode" == version ]]; then
+        exec "$binary" "${command[@]}"
+    fi
+    "${policy[@]}" "$binary" "${command[@]}" >> "$log" 2>&1 || { tail -40 "$log" >&2; exit 1; }
+fi
