@@ -1,9 +1,8 @@
 diff --git a/dlls/winemac.drv/cocoa_window.m b/dlls/winemac.drv/cocoa_window.m
-index 28bfb8e..96a8488 100644
+index 3f2150b..462ec1c 100644
 --- a/dlls/winemac.drv/cocoa_window.m
 +++ b/dlls/winemac.drv/cocoa_window.m
-@@ -3937,6 +3937,26 @@ uint32_t macdrv_window_background_color(void)
-     return result;
+@@ -3862,4 +3862,24 @@ uint32_t macdrv_window_background_color(void)
  }
 
 +/* If the Cocoa input source has a pending composition, Space belongs to the
@@ -28,13 +27,11 @@ index 28bfb8e..96a8488 100644
 +
  /***********************************************************************
   *              macdrv_send_keydown_to_input_source
-  *
 diff --git a/dlls/winemac.drv/ime.c b/dlls/winemac.drv/ime.c
 index e22f434..dee5005 100644
 --- a/dlls/winemac.drv/ime.c
 +++ b/dlls/winemac.drv/ime.c
-@@ -31,6 +31,46 @@ pthread_mutex_t ime_composition_rect_mutex = PTHREAD_MUTEX_INITIALIZER;
- CGRect ime_composition_rect;
+@@ -32,4 +32,44 @@ CGRect ime_composition_rect;
 
 
 +/* SOLIDWORKS handles Space as a viewport shortcut. macOS Chinese IMEs consume
@@ -79,25 +76,20 @@ index e22f434..dee5005 100644
 +
  /***********************************************************************
   *              ImeToAsciiEx (MACDRV.@)
-  */
-@@ -56,6 +96,8 @@ UINT macdrv_ImeToAsciiEx( UINT vkey, UINT vsc, const BYTE *state, void *update )
-     case VK_KANJI: TRACE( "Skipping metakey\n" ); return STATUS_NOT_IMPLEMENTED;
+@@ -57,4 +97,6 @@ UINT macdrv_ImeToAsciiEx( UINT vkey, UINT vsc, const BYTE *state, void *update )
      }
 
 +    if (idle_solidworks_view_space(vkey, state)) return STATUS_NOT_IMPLEMENTED;
 +
      flags = thread_data->last_modifiers;
      if (state[VK_SHIFT] & 0x80) flags |= NX_SHIFTMASK;
-     else flags &= ~(NX_SHIFTMASK | NX_DEVICELSHIFTKEYMASK | NX_DEVICERSHIFTKEYMASK);
 diff --git a/dlls/winemac.drv/macdrv_cocoa.h b/dlls/winemac.drv/macdrv_cocoa.h
-index 378c22d..a80005c 100644
+index 221b5fb..64f9a4d 100644
 --- a/dlls/winemac.drv/macdrv_cocoa.h
 +++ b/dlls/winemac.drv/macdrv_cocoa.h
-@@ -515,6 +515,7 @@ extern void macdrv_order_cocoa_window(WineWindow *window, WineWindow *prev,
- extern bool macdrv_get_view_backing_size(WineContentView *view, int backing_size[2]);
+@@ -505,4 +505,5 @@ extern bool macdrv_get_view_backing_size(WineContentView *view, int backing_size
  extern void macdrv_set_view_backing_size(WineContentView *view, const int backing_size[2]);
  extern uint32_t macdrv_window_background_color(void);
 +extern bool macdrv_ime_has_marked_text(void);
  extern bool macdrv_send_keydown_to_input_source(int keyc, unsigned int flags, int repeat, void *update);
  extern void macdrv_clear_ime_text(void);
- extern bool macdrv_is_any_wine_window_visible(void);
