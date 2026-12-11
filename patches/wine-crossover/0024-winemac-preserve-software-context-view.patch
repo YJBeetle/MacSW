@@ -10,7 +10,23 @@
  
 --- a/dlls/winemac.drv/cocoa_opengl.m
 +++ b/dlls/winemac.drv/cocoa_opengl.m
-@@ -199,11 +199,13 @@
+@@ -82,6 +82,15 @@
+             view_backing[1] = backing_size[1];
+             macdrv_set_view_backing_size((WineContentView *)self.view, view_backing);
+ 
++            /* The software renderer picks up a new surface backing size on
++             * update. Keep the drawable bound while applying the new size. */
++            if (self.softwareRenderer)
++            {
++                if ([NSThread isMainThread]) [self update];
++                else OnMainThread(^{ [self update]; });
++                return;
++            }
++
+             NSView* save = self.view;
+ #pragma clang diagnostic push
+ #pragma clang diagnostic ignored "-Wdeprecated-declarations"
+@@ -199,11 +208,13 @@
   * caller is responsible for calling macdrv_dispose_opengl_context()
   * when done with the context object.
   */
@@ -26,7 +42,7 @@
  }
  }
  
-@@ -276,7 +278,10 @@
+@@ -276,7 +287,10 @@
          if ([currentContext isKindOfClass:[WineOpenGLContext class]])
          {
              [WineOpenGLContext clearCurrentContext];
@@ -38,7 +54,7 @@
                  [currentContext removeFromViews:YES];
          }
  
-@@ -313,6 +318,8 @@
+@@ -313,6 +327,8 @@
                  [context clearDrawableLeavingSurfaceOnScreen];
                  context.view = view;
              }
