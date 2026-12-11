@@ -46,7 +46,7 @@ done
 unset MACSW_VERSION_KEY MACSW_VERSION_VALUE MACSW_REQUIRED_VERSION_KEYS
 
 WINE_SERIES="${WINE_VERSION%%.*}.x"
-WINE_RUNTIME_ASSET="wine-devel-${WINE_VERSION}-osx64.tar.xz"
+WINE_RUNTIME_ASSET="wine-devel-${WINE_VERSION}-macos-x64.tar.xz"
 WINE_RUNTIME_URL="https://github.com/Gcenx/macOS_Wine_builds/releases/download/${WINE_VERSION}/${WINE_RUNTIME_ASSET}"
 WINE_SOURCE_ASSET="wine-${WINE_VERSION}.tar.xz"
 WINE_SOURCE_URL="https://dl.winehq.org/wine/source/${WINE_SERIES}/${WINE_SOURCE_ASSET}"
