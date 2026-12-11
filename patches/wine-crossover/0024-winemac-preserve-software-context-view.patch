@@ -85,3 +85,49 @@
      {
          WARN("macdrv_create_opengl_context() failed\n");
          RtlSetLastWin32Error(ERROR_INVALID_OPERATION);
+--- a/dlls/winemac.drv/cocoa_window.m
++++ b/dlls/winemac.drv/cocoa_window.m
+@@ -252,6 +252,7 @@
+     NSMutableArray* glContexts;
+     NSMutableArray* pendingGlContexts;
+     BOOL _everHadGLContext;
++    BOOL _hiddenWithGLWindow;
+     BOOL _cachedHasGLDescendant;
+     BOOL _cachedHasGLDescendantValid;
+ 
+@@ -498,7 +499,9 @@
+         for (WineOpenGLContext* context in glContexts)
+         {
+             context.needsUpdate = TRUE;
+-            if (reattach)
++            /* A software drawable hidden and shown in the same window can
++             * update in place while its context is still bound to this view. */
++            if (reattach && !(context.softwareRenderer && _hiddenWithGLWindow && context.view == self))
+                 context.needsReattach = TRUE;
+         }
+     }
+@@ -646,9 +649,16 @@
+         return YES;
+     }
+ 
++    - (void) viewWillMoveToWindow:(NSWindow *)window
++    {
++        if (window != self.window) _hiddenWithGLWindow = NO;
++        [super viewWillMoveToWindow:window];
++    }
++
+     - (void) viewDidHide
+     {
+         [super viewDidHide];
++        _hiddenWithGLWindow = self.window != nil;
+         [self invalidateHasGLDescendant];
+     }
+ 
+@@ -656,6 +666,7 @@
+     {
+         [super viewDidUnhide];
+         [self updateGLContexts:YES];
++        _hiddenWithGLWindow = NO;
+         [self invalidateHasGLDescendant];
+     }
+ 
