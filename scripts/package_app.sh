@@ -289,6 +289,7 @@ WINE_LOADER_SHA256="$(shasum -a 256 "${BRANDED_WINE_LOADER}" | awk '{print $1}')
 /usr/libexec/PlistBuddy -c "Add :WineCocoaStartupPatchSHA256 string $(shasum -a 256 "${WORKSPACE_ROOT}/patches/wine-crossover/0022-winemac-own-cocoa-startup-state.patch" | awk '{print $1}')" "${BUILD_MANIFEST}"
 /usr/libexec/PlistBuddy -c "Add :WineMacOpenGLTeardownPatchSHA256 string $(shasum -a 256 "${WORKSPACE_ROOT}/patches/wine-crossover/0023-winemac-serialize-cocoa-opengl-teardown.patch" | awk '{print $1}')" "${BUILD_MANIFEST}"
 /usr/libexec/PlistBuddy -c "Add :WineMacOpenGLViewPatchSHA256 string $(shasum -a 256 "${WORKSPACE_ROOT}/patches/wine-crossover/0024-winemac-preserve-software-context-view.patch" | awk '{print $1}')" "${BUILD_MANIFEST}"
+/usr/libexec/PlistBuddy -c "Add :WineMacOpenGLRetirePatchSHA256 string $(shasum -a 256 "${WORKSPACE_ROOT}/patches/wine-crossover/0025-winemac-retire-software-drawable.patch" | awk '{print $1}')" "${BUILD_MANIFEST}"
 for SPEC in 'x86_64-windows WineComdlg32X64ModuleSHA256' 'i386-windows WineComdlg32X86ModuleSHA256'; do
     read -r ARCH KEY <<< "$SPEC"
     /usr/libexec/PlistBuddy -c "Add :${KEY} string $(shasum -a 256 "${FRAMEWORKS_DIR}/wine/lib/wine/${ARCH}/comdlg32.dll" | awk '{print $1}')" "${BUILD_MANIFEST}"

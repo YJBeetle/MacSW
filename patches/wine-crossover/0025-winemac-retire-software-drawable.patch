@@ -1,0 +1,123 @@
+--- a/dlls/winemac.drv/cocoa_opengl.h
++++ b/dlls/winemac.drv/cocoa_opengl.h
+@@ -30,8 +30,12 @@
+     GLint backing_size[2];
+ }
+ 
++- (void) retireDrawable;
++- (void) removeFromViews:(BOOL)removeViews;
+ @property(nonatomic) BOOL softwareRenderer;
+ @property BOOL needsUpdate;
+ @property BOOL needsReattach;
+ 
+ @end
++
++extern bool macdrv_defer_retired_context(NSView *view, WineOpenGLContext *context);
+--- a/dlls/winemac.drv/cocoa_opengl.m
++++ b/dlls/winemac.drv/cocoa_opengl.m
+@@ -180,6 +180,22 @@
+         [self clearDrawable];
+     }
+ 
++    - (void) retireDrawable
++    {
++        CGLContextObj previous = CGLGetCurrentContext();
++        /* Present one small backing before detaching the retiring child view.
++         * clearDrawable alone leaves full-size software buffers mapped. */
++        CGSize finalSize = CGSizeMake(32, 32);
++        [self.view setFrameSize:NSMakeSize(16, 16)];
++        [self wine_updateBackingSize:&finalSize];
++        [self update];
++        if (CGLSetCurrentContext(self.CGLContextObj) == kCGLNoError)
++        {
++            [self flushBuffer];
++            CGLSetCurrentContext(previous);
++        }
++    }
++
+     - (void) removeFromViews:(BOOL)removeViews
+     {
+         if ([self view])
+@@ -231,7 +247,8 @@
+     /* The Cocoa view can use tracked contexts while drawing. Stop tracking
+      * and detach here on the same thread, before dropping the caller's ref. */
+     dispatch_block_t dispose = ^{
+-        [context removeFromViews:YES];
++        if (!context.softwareRenderer || !macdrv_defer_retired_context(context.view, context))
++            [context removeFromViews:YES];
+         [context release];
+     };
+     if ([NSThread isMainThread]) dispose();
+--- a/dlls/winemac.drv/cocoa_window.m
++++ b/dlls/winemac.drv/cocoa_window.m
+@@ -252,6 +252,8 @@
+     NSMutableArray* glContexts;
+     NSMutableArray* pendingGlContexts;
+     BOOL _everHadGLContext;
++    BOOL canRetireSoftwareContext;
++    WineOpenGLContext *retiredContext;
+     BOOL _hiddenWithGLWindow;
+     BOOL _cachedHasGLDescendant;
+     BOOL _cachedHasGLDescendantValid;
+@@ -462,9 +464,36 @@
+         [pendingGlContexts removeAllObjects];
+     }
+ 
++    - (void) enableSoftwareRetirement
++    {
++        canRetireSoftwareContext = YES;
++    }
++
++    - (void) finishRetiredContext:(BOOL)retiringView
++    {
++        if (!retiredContext) return;
++        if (retiringView && retiredContext.view == self)
++            [retiredContext retireDrawable];
++        [retiredContext removeFromViews:YES];
++        [retiredContext release];
++        retiredContext = nil;
++    }
++
++    - (BOOL) deferContext:(WineOpenGLContext *)context
++    {
++        if (!canRetireSoftwareContext || glContexts.count != 1 ||
++            glContexts.lastObject != context || pendingGlContexts.count) return NO;
++        [self finishRetiredContext:NO];
++        [context removeFromViews:NO];
++        /* Keep the visible front buffer until the view is removed or reused. */
++        retiredContext = [context retain];
++        return YES;
++    }
++
+     - (void) addGLContext:(WineOpenGLContext*)context
+     {
+         BOOL hadContext = _everHadGLContext;
++        [self finishRetiredContext:NO];
+         if (!glContexts)
+             glContexts = [[NSMutableArray alloc] init];
+         if (!pendingGlContexts)
+@@ -3443,6 +3472,7 @@
+         NSNotificationCenter* nc = [NSNotificationCenter defaultCenter];
+ 
+         view = [[WineContentView alloc] initWithFrame:NSRectFromCGRect(cgrect_mac_from_win(rect))];
++        [view enableSoftwareRetirement];
+         [view setAutoresizingMask:NSViewNotSizable];
+         [view setHidden:YES];
+ #pragma clang diagnostic push
+@@ -3485,6 +3515,7 @@
+         [nc removeObserver:view
+                       name:WineDisplayConfigurationChangedNotification
+                     object:NSApp];
++        [view finishRetiredContext:YES];
+         [view removeFromSuperview];
+         [view release];
+         [window updateForGLSubviews];
+@@ -4024,3 +4055,8 @@
+             [[window contentView] clearMarkedText];
+     });
+ }
++
++bool macdrv_defer_retired_context(NSView *view, WineOpenGLContext *context)
++{
++    return [view isKindOfClass:[WineContentView class]] && [(WineContentView *)view deferContext:context];
++}
