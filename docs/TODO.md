@@ -2,14 +2,13 @@
 
 ## 当前优先级
 
-官方安装已经完成，主界面和新建 Part 已通过。MacSW 日常 CI 改为轻量可见冒烟；
-隐藏完整 CAD 为独立手动诊断，不与签名／公证关联。本机、Windows 或 DockerSW
-通过不替代 MacSW CI，轻量通过也不证明隐藏 CAD 或软件渲染内存问题已修复。
+官方安装、主界面启动和新建 Part 已验证。发布标签要求同一构建的可见 SOLIDWORKS
+冒烟和隐藏软件 OpenGL 冒烟均通过。隐藏完整 CAD 套件用于独立手动诊断。
 失败记录、当前诊断版本和未完成边界见 [原生建模 CI 调查](native-modeling-investigation.md)。
 以下构建系统迁移不阻塞功能验证。
 
 - [ ] 定位隐藏 CAD 诊断中的原生超时/关闭异常与软件渲染内存问题；不作为签名／公证门禁。
-- [ ] 分别验证全新安装与官方基底缓存恢复后的运行结果，不以缓存完整性替代 COM/建模证明。
+- [x] v0.2.4 的全新安装和官方基底缓存恢复都通过了可见和隐藏软件 OpenGL 冒烟。候选 CI 从安装介质全新安装，标签 CI 校验缓存并复制到隔离容器。见 [候选 CI](https://github.com/YJBeetle/MacSW/actions/runs/46870468387) 和 [标签 CI](https://github.com/YJBeetle/MacSW/actions/runs/46890620528)。
 - [x] App 升级时同步既有 bottle 中的 Windows SWCLI backend：App 启动及 Windows CLI 入口共用清单校验、占用保护和可恢复的整体替换；验证不只检查 macOS client 版本。见 [升级记录](native-modeling-investigation.md#既有容器的-swcli-backend-升级2026-10-10)。
 - [x] 独立实现 Wine 运行时升级与既有容器迁移：文件身份预检、用户确认、停容器、旧 App 与完整容器备份、wineboot、Mono/RegAsm 重新绑定、依赖回归、失败恢复及主动回退；不与 SWCLI backend 同步混为一项。见 [升级与恢复](app-wine11-migration.md#既有容器的运行时升级与恢复2026-10-10)。
 - [ ] 使用下一次真实 Wine / Mono 版本升级验证完整安装、COM 激活、连续建模、保存与重开；当前跨补丁和 App 位置迁移验证不替代这一项。
@@ -54,7 +53,7 @@
 - [x] 将官方 `stdole` NuGet 包作为构建时依赖下载、校验并嵌入 App，不在仓库提交 DLL。
 - [x] 将 SwiftUI 重构为菜单栏启动器、独立 Bootstrap 窗口和设置窗口；Core 服务与视图分 target，增加标准本地 Run 动作。
 - [ ] 使用全新容器回归新的可取消 Bootstrap、文本/.reg 序列号预载、安装完成后自动启动，以及托管 FlexNet 的安装/卸载与多服务器合并。
-- [ ] 配置 Developer ID 签名与公证；所需账号及凭据另行确认。
-- [ ] 在 GitHub Actions 新 Builder 首次运行后核对缓存命中、归档和 Release 上传。
+- [x] Developer ID 签名、Apple 公证和签名包在 macOS 15 上初始化全新容器均已通过。见 [v0.2.4 签发 CI](https://github.com/YJBeetle/MacSW/actions/runs/46908433589)。
+- [x] GitHub Actions 已验证缓存命中和构建归档。v0.2.4 已公开发布并设为最新，六个附件均通过匿名下载校验。见 [标签 CI](https://github.com/YJBeetle/MacSW/actions/runs/46890620528) 和 [发布 CI](https://github.com/YJBeetle/MacSW/actions/runs/46916129936)。
 
 最终仍只交付独立 `MacSW.app`，固定使用单容器，不引入用户运行时对源码目录或外部脚本的依赖。
