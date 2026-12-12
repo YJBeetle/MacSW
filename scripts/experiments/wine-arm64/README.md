@@ -2,6 +2,8 @@
 
 实验 App 使用 Wine 11.23、FEX 和官方 Wine Mono 11.3.0。验证目标是现有 x64 SOLIDWORKS 能否在 macOS 原生 ARM64 Wine 中启动。实验包基于预编译的 ARM64 Wine/FEX，并从同版本 Wine 源码重建带 MacSW 补丁的 winemac、win32u 和 ARM64／x86 的 msxml3、user32、comctl32_v6。实验代码位于独立分支，未接入发布构建。
 
+[与正式版 0.2.7 的性能和稳定性对照](benchmark-0.2.7.md)涵盖 192 DPI、中文属性、建模导出和空闲内存采样。
+
 ## 准备
 
 - 把 [wine-darwin-nix 的原始 Wine + FEX 构建](https://github.com/fractuscontext/wine-darwin-nix/releases/tag/wine-11.23) 的 `wine-11.23.zip` 和 [Wine Mono 11.3.0](https://github.com/wine-mono/wine-mono/releases/tag/wine-mono-11.3.0) 的 `wine-mono-11.3.0-arm64.tar.xz`、`wine-mono-11.3.0-arm64.msi` 放到实验目录的 `downloads/`。Wine 和 FEX 的构建源码固定在 `fa1a946a7289ab26e5c5b05f7f36f80c474c2537`。脚本检查三份文件的 SHA‑256。另将主线 `make fetch-wine-source` 下载的 `wine-11.23.tar.xz` 放到 `downloads/`，构建会按 `config/versions.env` 校验源码。
