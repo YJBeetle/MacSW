@@ -1,0 +1,88 @@
+#!/bin/bash
+set -euo pipefail
+
+root="$(cd "$(dirname "$0")/../../.." && pwd -P)"
+source "$root/config/versions.env"
+archive="$1"
+wine="$2"
+
+hash=$(/usr/bin/shasum -a 256 "$archive")
+if [[ "$WINE_VERSION" != 11.23 || "${hash%% *}" != "$WINE_SOURCE_SHA256" ]]; then
+    echo "The ARM64 lab requires the verified Wine 11.23 source archive." >&2
+    exit 1
+fi
+
+for triplet in aarch64 arm64ec i686; do
+    if ! command -v "$triplet-w64-mingw32-clang" >/dev/null; then
+        echo "Put the macOS llvm-mingw UCRT toolchain on PATH." >&2
+        exit 1
+    fi
+done
+
+brew_prefix="${HOMEBREW_PREFIX:-/opt/homebrew}"
+export PATH="$brew_prefix/opt/bison/bin:$PATH"
+freetype="$brew_prefix/opt/freetype/include/freetype2"
+if [[ ! -r "$freetype/ft2build.h" ]]; then
+    echo "FreeType headers are required. Install Homebrew freetype." >&2
+    exit 1
+fi
+
+# Keep intermediate sources and objects inside the disposable staging directory.
+work="$(mktemp -d "$3/.wine-build.XXXXXX")"
+trap 'rm -rf -- "$work"' EXIT
+mkdir "$work/source" "$work/build"
+tar -xf "$archive" -C "$work/source" --strip-components=1
+LC_ALL=C
+export LC_ALL
+for patch in "$root"/patches/wine-crossover/[0-9]*.patch; do
+    git -C "$work/source" apply --check "$patch"
+    git -C "$work/source" apply "$patch"
+done
+
+cd "$work/build"
+export MACOSX_DEPLOYMENT_TARGET=27.0
+FREETYPE_CFLAGS="-I$freetype" \
+FREETYPE_LIBS=" " ac_cv_lib_soname_freetype=libfreetype.6.dylib \
+CC="/usr/bin/clang -arch arm64" CXX="/usr/bin/clang++ -arch arm64" \
+CFLAGS="-O2" LDFLAGS="-Wl,-headerpad_max_install_names" \
+"$work/source/configure" \
+    --enable-archs=arm64ec,aarch64,i386 --with-mingw=llvm-mingw \
+    --disable-tests --disable-winedbg --disable-winebth_sys --disable-win16 \
+    --with-freetype --with-coreaudio --with-pthread --with-vulkan \
+    --without-alsa --without-capi --without-cups --without-dbus \
+    --without-ffmpeg --without-fontconfig --without-gettext --without-gettextpo \
+    --without-gphoto --without-gnutls --without-gssapi --without-gstreamer \
+    --without-inotify --without-krb5 --without-netapi --without-opencl \
+    --without-oss --without-pcap --without-pcsclite --without-pulse \
+    --without-sane --without-sdl --without-udev --without-usb \
+    --without-v4l2 --without-wayland --without-x \
+    ac_cv_lib_soname_vulkan=libvulkan.1.dylib
+
+make -j"${MAKE_JOBS:-3}" \
+    dlls/winemac.drv/winemac.so \
+    dlls/win32u/win32u.so \
+    dlls/msxml3/aarch64-windows/msxml3.dll \
+    dlls/msxml3/i386-windows/msxml3.dll
+
+for source in dlls/winemac.drv/winemac.so dlls/win32u/win32u.so; do
+    name="${source##*/}"
+    target="$wine/lib/wine/aarch64-unix/$name"
+    /usr/bin/file "$source" | grep -q 'dynamically linked shared library arm64'
+    cp "$source" "$target"
+    /usr/bin/install_name_tool -id "@rpath/$name" "$target"
+    if ! /usr/bin/otool -l "$target" | grep -F 'path @loader_path ' >/dev/null; then
+        /usr/bin/install_name_tool -add_rpath '@loader_path' "$target"
+    fi
+    /usr/bin/codesign --force --sign - "$target"
+    /usr/bin/codesign --verify --strict "$target"
+done
+
+for arch in aarch64-windows i386-windows; do
+    source="dlls/msxml3/$arch/msxml3.dll"
+    if [[ "$arch" == aarch64-windows ]]; then
+        /usr/bin/file "$source" | grep -q 'PE32+ executable.*Aarch64'
+    else
+        /usr/bin/file "$source" | grep -q 'PE32 executable.*Intel 80386'
+    fi
+    cp "$source" "$wine/lib/wine/$arch/msxml3.dll"
+done

@@ -1,11 +1,11 @@
 # Wine 11.23 ARM64 本机实验
 
-实验 App 使用 Wine 11.23、FEX 和官方 Wine Mono 11.3.0。验证目标是现有 x64 SOLIDWORKS 能否在 macOS 原生 ARM64 Wine 中启动。首轮使用未移植 MacSW 补丁的 Wine。实验代码位于独立分支，未接入发布构建。
+实验 App 使用 Wine 11.23、FEX 和官方 Wine Mono 11.3.0。验证目标是现有 x64 SOLIDWORKS 能否在 macOS 原生 ARM64 Wine 中启动。实验包基于预编译的 ARM64 Wine/FEX，并从同版本 Wine 源码重建带 MacSW 补丁的 winemac、win32u 和 ARM64／x86 msxml3。实验代码位于独立分支，未接入发布构建。
 
 ## 准备
 
-- 把 [wine-darwin-nix 的原始 Wine + FEX 构建](https://github.com/fractuscontext/wine-darwin-nix/releases/tag/wine-11.23) 的 `wine-11.23.zip` 和 [Wine Mono 11.3.0](https://github.com/wine-mono/wine-mono/releases/tag/wine-mono-11.3.0) 的 `wine-mono-11.3.0-arm64.tar.xz`、`wine-mono-11.3.0-arm64.msi` 放到实验目录的 `downloads/`。Wine 和 FEX 的构建源码固定在 `fa1a946a7289ab26e5c5b05f7f36f80c474c2537`。脚本检查三份文件的 SHA‑256。
-- 用 `mktemp -d /private/tmp/macsw-wine-11.23-arm64.XXXXXX` 创建实验目录。用 `python3 lab.py clone "$lab" --source-bottle "$bottle"` 克隆指定容器，再用 `python3 lab.py stage "$lab"` 构建实验 App。需要 Xcode 工具链和 x86‑64 MinGW GCC。
+- 把 [wine-darwin-nix 的原始 Wine + FEX 构建](https://github.com/fractuscontext/wine-darwin-nix/releases/tag/wine-11.23) 的 `wine-11.23.zip` 和 [Wine Mono 11.3.0](https://github.com/wine-mono/wine-mono/releases/tag/wine-mono-11.3.0) 的 `wine-mono-11.3.0-arm64.tar.xz`、`wine-mono-11.3.0-arm64.msi` 放到实验目录的 `downloads/`。Wine 和 FEX 的构建源码固定在 `fa1a946a7289ab26e5c5b05f7f36f80c474c2537`。脚本检查三份文件的 SHA‑256。另将主线 `make fetch-wine-source` 下载的 `wine-11.23.tar.xz` 放到 `downloads/`，构建会按 `config/versions.env` 校验源码。
+- 用 `mktemp -d /private/tmp/macsw-wine-11.23-arm64.XXXXXX` 创建实验目录。用 `python3 lab.py clone "$lab" --source-bottle "$bottle"` 克隆指定容器，再用 `python3 lab.py stage "$lab"` 构建实验 App。需要 Xcode 工具链、Homebrew 的 Bison、FreeType 和 x86‑64 MinGW GCC，以及加入 `PATH` 的 macOS llvm-mingw UCRT 工具链（aarch64、arm64ec、i686）。编译日志在 `evidence/build-runtime.log`。
 - 克隆后检查三个注册表文件的一致性和独立身份。克隆里指向外部目录的链接重新映射到实验目录。实验运行另设 HOME、Wine 前缀和 wineserver，并用进程沙箱保护正式 App 和默认正式容器。
 
 ## 签名与运行

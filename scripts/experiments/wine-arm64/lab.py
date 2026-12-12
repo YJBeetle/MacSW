@@ -9,6 +9,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 APP_NAME = "MacSW ARM64 Wine Lab.app"
@@ -77,19 +78,42 @@ def stage(root):
     archive = root / "downloads/wine-11.23.zip"
     mono_archive = root / "downloads" / MONO_ARCHIVE
     mono_msi = root / "downloads" / MONO_MSI
+    contents = contents_for(root)
+    if contents.parent.exists() or contents.parent.is_symlink():
+        raise ValueError("The lab app already exists. Use a fresh lab directory.")
     verify_archive(archive, ARCHIVE_SHA)
     verify_archive(mono_archive, MONO_SHA)
     verify_archive(mono_msi, MONO_MSI_SHA)
-    contents = contents_for(root)
+    evidence = root / "evidence"
+    evidence.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".stage-", dir=root) as work:
+        staged_contents = contents_for(Path(work))
+        assemble_app(staged_contents, archive, mono_archive, mono_msi, evidence)
+        shares = root / "data/shares"
+        shares.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(SOURCE / "check-application.py", shares)
+        (evidence / "x64-probe.passed").unlink(missing_ok=True)
+        (root / "data/.macsw-arm64-lab").touch()
+        staged_contents.parent.rename(contents.parent)
+    print(contents.parent)
+
+
+def assemble_app(contents, archive, mono_archive, mono_msi, evidence):
     macos = contents / "MacOS"
     resources = contents / "Resources"
     resources.mkdir(parents=True, exist_ok=False)
     macos.mkdir()
-    extracted = root / "downloads/wine-11.23"
-    if not extracted.is_dir():
-        run("/usr/bin/ditto", "-x", "-k", archive, extracted.parent)
-    run("/bin/cp", "-cRP", extracted, resources / "wine")
-    mono = resources / "wine/share/wine/mono"
+    work = contents.parent.parent
+    run("/usr/bin/ditto", "-x", "-k", archive, work)
+    wine = resources / "wine"
+    (work / "wine-11.23").rename(wine)
+    with (evidence / "build-runtime.log").open("w") as log:
+        try:
+            run("/bin/bash", SOURCE / "build-runtime.sh", archive.with_suffix(".tar.xz"), wine, work,
+                stdout=log, stderr=subprocess.STDOUT)
+        except subprocess.CalledProcessError as exc:
+            raise ValueError(f"Failed to build the ARM64 Wine modules. See {log.name}") from exc
+    mono = wine / "share/wine/mono"
     mono.mkdir(parents=True, exist_ok=True)
     run("/usr/bin/tar", "-xf", mono_archive, "-C", mono)
     shutil.copy2(mono_msi, mono / MONO_MSI)
@@ -107,12 +131,6 @@ def stage(root):
         "CFBundleShortVersionString": "11.23",
         "CFBundleVersion": "1",
     }))
-    shares = root / "data/shares"
-    shares.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(SOURCE / "check-application.py", shares)
-    (root / "evidence").mkdir(exist_ok=True)
-    (root / "data/.macsw-arm64-lab").touch()
-    print(contents.parent)
 
 
 def sign_loader(root, profile_path, identity):
