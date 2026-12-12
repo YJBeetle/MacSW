@@ -19,6 +19,38 @@ final class RuntimeSWCLIPreparationTests: XCTestCase {
         }
     }
 
+    private actor DelayedSnapshot {
+        private var pending: CheckedContinuation<Void, Never>?
+        var waiting: Bool { pending != nil }
+
+        func next() async -> [WineProcess] {
+            if waiting {
+                return [WineProcess(name: "sldworks.exe", pid: 42, residentKB: 10, elapsed: "00:01")]
+            }
+            await withCheckedContinuation { pending = $0 }
+            return []
+        }
+
+        func finishFirst() {
+            pending?.resume()
+            pending = nil
+        }
+    }
+
+    func testLateRefreshCannotReplaceNewerRunningHost() async throws {
+        let paths = try installedPaths()
+        let snapshots = DelayedSnapshot()
+        let store = RuntimeStore(paths: paths, licenseServer: LicenseServerStore(paths: paths),
+                                 processSnapshot: { _, _ in await snapshots.next() })
+        let first = Task { await store.refreshNow() }
+        while !(await snapshots.waiting) { await Task.yield() }
+        await store.refreshNow()
+        await snapshots.finishFirst()
+        await first.value
+        XCTAssertEqual(store.processes.map(\.pid), [42])
+        XCTAssertEqual(store.state, .running)
+    }
+
     private func installedPaths() throws -> AppPaths {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("MacSW-sync-startup-\(UUID().uuidString)")
         addTeardownBlock { try? FileManager.default.removeItem(at: root) }
