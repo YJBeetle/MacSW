@@ -70,6 +70,18 @@ def state_root(prefix):
     return prefix.parent / ("." + prefix.name + ".wine-runtime")
 
 
+def has_wbemprox(values):
+    # Older manifests can contain the MAC compatibility patch without the IP fix.
+    keys = WBEMPROX_IDENTITY_KEYS
+    if "WineWbemproxIPPatchSHA256" in values:
+        keys = (*keys, "WineWbemproxIPPatchSHA256")
+    if not any(key in values for key in keys):
+        return False
+    if not all(values.get(key) for key in keys):
+        raise RuntimeError("App 的 WMI 运行时身份不完整。")
+    return True
+
+
 def identity(contents):
     with (contents / "Resources/BuildManifest.plist").open("rb") as stream:
         manifest = plistlib.load(stream)
@@ -79,8 +91,7 @@ def identity(contents):
         raise RuntimeError("App 的 Wine/Mono 构建身份不完整，请重新下载完整 App。")
     if any(key in values for key in MSXML_IDENTITY_KEYS) and not all(values.get(key) for key in MSXML_IDENTITY_KEYS):
         raise RuntimeError("App 的 MSXML 运行时身份不完整。")
-    if any(key in values for key in WBEMPROX_IDENTITY_KEYS) and not all(values.get(key) for key in WBEMPROX_IDENTITY_KEYS):
-        raise RuntimeError("App 的 WMI 运行时身份不完整。")
+    has_wbemprox(values)
     if any(key in values for key in TOOLBOX_MODULES) and not all(values.get(key) for key in TOOLBOX_MODULES):
         raise RuntimeError("App 的 Toolbox 运行时身份不完整。")
     if any(key in values for key in FILE_MANAGER_IDENTITY_KEYS) and not all(values.get(key) for key in FILE_MANAGER_IDENTITY_KEYS):
@@ -100,9 +111,7 @@ def verify_app(contents, values):
         if not all(values.get(key) for key in MSXML_IDENTITY_KEYS):
             raise RuntimeError("App 的 MSXML 运行时身份不完整。")
         modules.update(MSXML_MODULES)
-    if any(key in values for key in WBEMPROX_IDENTITY_KEYS):
-        if not all(values.get(key) for key in WBEMPROX_IDENTITY_KEYS):
-            raise RuntimeError("App 的 WMI 运行时身份不完整。")
+    if has_wbemprox(values):
         modules.update(WBEMPROX_MODULES)
     if any(key in values for key in TOOLBOX_MODULES):
         if not all(values.get(key) for key in TOOLBOX_MODULES):
