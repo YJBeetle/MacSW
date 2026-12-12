@@ -1,6 +1,6 @@
 --- a/dlls/win32u/defwnd.c
 +++ b/dlls/win32u/defwnd.c
-@@ -1325,7 +1325,71 @@
+@@ -1325,7 +1325,98 @@
      return TRUE;
  }
  
@@ -18,7 +18,11 @@
 +    ULONG data[64];
 +    KEY_VALUE_PARTIAL_INFORMATION *value = (void *)data;
 +
-+    if (!(get_window_long( hwnd, GWL_EXSTYLE ) & WS_EX_MDICHILD)) return FALSE;
++    DWORD style = get_window_long( hwnd, GWL_STYLE );
++    DWORD ex = get_window_long( hwnd, GWL_EXSTYLE );
++
++    if (!(ex & WS_EX_MDICHILD) || (ex & (WS_EX_LAYOUTRTL | WS_EX_TOOLWINDOW)) ||
++        !(style & WS_SYSMENU) || !(style & (WS_MINIMIZEBOX | WS_MAXIMIZEBOX))) return FALSE;
 +    if (NtUserGetClassName( get_parent( hwnd ), FALSE, &name ) != ARRAY_SIZE(mdi) ||
 +        memcmp( buf, mdi, sizeof(mdi) )) return FALSE;
 +
@@ -34,6 +38,24 @@
 +    return active;
 +}
 +
++static int sw_button_width(void)
++{
++    return map_user_dpi( 35, get_system_dpi() );
++}
++
++static BOOL draw_sw_bar( HDC dc, const RECT *r, BOOL active )
++{
++    TRIVERTEX v[2] = {{r->left, r->top}, {r->right, r->bottom}};
++    GRADIENT_RECT mesh = {0,1};
++    v[0].Red = active ? 0x9700 : 0xe700;
++    v[0].Green = active ? 0xb300 : 0xee00;
++    v[0].Blue = active ? 0xce00 : 0xfb00;
++    v[1].Red = active ? 0xba00 : 0xb800;
++    v[1].Green = active ? 0xd100 : 0xc500;
++    v[1].Blue = active ? 0xe900 : 0xd900;
++    return NtGdiGradientFill( dc, v, 2, &mesh, 1, GRADIENT_FILL_RECT_V );
++}
++
 +static BOOL draw_sw_caption_face( HDC dc, const RECT *r, UINT flags, BOOL active )
 +{
 +    int x = r->left, y = r->top, w = r->right - x, h = r->bottom - y;
@@ -46,6 +68,11 @@
 +        RGB(195,212,231), RGB(190,211,232), RGB(152,177,204), RGB(154,178,205),
 +        RGB(154,178,205), RGB(193,215,238)
 +    };
++    static const COLORREF close[] = {
++        RGB(112,59,56), RGB(108,51,46), RGB(255,210,199), RGB(255,183,155),
++        RGB(233,163,146), RGB(224,144,126), RGB(172,60,40), RGB(196,73,46),
++        RGB(196,73,46), RGB(224,124,86)
++    };
 +    int i, edge, shade = flags & DFCS_PUSHED ? 30 : 0;
 +    int fade = !active;
 +
@@ -55,7 +82,7 @@
 +    if (w < 8 || h < 12) return FALSE;
 +    for (i = 0; i < ARRAY_SIZE(v); i++)
 +    {
-+        COLORREF c = colors[i];
++        COLORREF c = (flags & 0xf) == DFCS_CAPTIONCLOSE ? close[i] : colors[i];
 +        edge = min( i / 2, 2 );
 +        v[i].x = (i & 1) ? x + w - edge : x + edge;
 +        v[i].y = (i & 1) ? bottom - edge : top + edge;
@@ -73,16 +100,19 @@
  {
      RECT rect;
      int small_diam = make_square_rect( r, &rect ) - 2;
-@@ -1341,7 +1405,18 @@
+@@ -1341,7 +1432,21 @@
  
      static const WCHAR marlettW[] = {'M','a','r','l','e','t','t',0};
  
 -    draw_push_button( dc, r, flags & 0xff00 );
-+    if (sw_document_caption( hwnd ) &&
-+        draw_sw_caption_face( dc, r, flags, win_get_flags( hwnd ) & WIN_NCACTIVATED ))
++    BOOL themed = sw_document_caption( hwnd ) &&
++        draw_sw_caption_face( dc, r, flags, win_get_flags( hwnd ) & WIN_NCACTIVATED );
++
++    if (themed)
 +    {
 +        small_diam = max( 8, small_diam * 2 / 3 );
 +        yc += (r->bottom - r->top) / 16;
++        if (!(flags & DFCS_INACTIVE)) color_idx = COLOR_BTNHIGHLIGHT;
 +        if (flags & DFCS_PUSHED)
 +        {
 +            xc++;
@@ -93,7 +123,40 @@
  
      switch (flags & 0xf)
      {
-@@ -1503,7 +1578,7 @@
+@@ -1367,6 +1472,14 @@
+     prev_font = NtGdiSelectFont( dc, font );
+     NtGdiGetTextExtentExW( dc, str, 1, 0, NULL, NULL, &size, 0 );
+ 
++    if (themed && !(flags & DFCS_INACTIVE))
++    {
++        int dx, dy;
++        NtGdiGetAndSetDCDword( dc, NtGdiSetTextColor, RGB(55,61,76), NULL );
++        for (dy = -1; dy <= 1; dy++)
++            for (dx = -1; dx <= 1; dx++)
++                if (dx || dy) NtGdiExtTextOutW( dc, xc-size.cx/2+dx, yc-size.cy/2+dy, 0, NULL, str, 1, NULL, 0 );
++    }
+     if (flags & DFCS_INACTIVE)
+     {
+         NtGdiGetAndSetDCDword( dc, NtGdiSetTextColor, get_sys_color(COLOR_BTNHIGHLIGHT), NULL );
+@@ -1473,6 +1586,8 @@
+ static void draw_close_button( HWND hwnd, HDC hdc, BOOL down, BOOL grayed )
+ {
+     RECT rect;
++    BOOL sw = sw_document_caption( hwnd );
++    int width = sw ? sw_button_width() : get_system_metrics( SM_CXSIZE );
+     DWORD style = get_window_long( hwnd, GWL_STYLE );
+     DWORD ex_style = get_window_long( hwnd, GWL_EXSTYLE );
+     UINT flags = DFCS_CAPTIONCLOSE;
+@@ -1495,7 +1610,7 @@
+     }
+     else
+     {
+-        rect.left = rect.right - get_system_metrics( SM_CXSIZE );
++        rect.left = rect.right - width;
+         rect.bottom = rect.top + get_system_metrics( SM_CYSIZE ) - 2;
+         rect.top += 2;
+         rect.right -= 2;
+@@ -1503,12 +1618,14 @@
  
      if (down) flags |= DFCS_PUSHED;
      if (grayed) flags |= DFCS_INACTIVE;
@@ -102,7 +165,23 @@
  }
  
  static void draw_max_button( HWND hwnd, HDC hdc, BOOL down, BOOL grayed )
-@@ -1526,7 +1601,7 @@
+ {
+     RECT rect;
++    BOOL sw = sw_document_caption( hwnd );
++    int width = sw ? sw_button_width() : get_system_metrics( SM_CXSIZE );
+     UINT flags;
+     DWORD style = get_window_long( hwnd, GWL_STYLE );
+     DWORD ex_style = get_window_long( hwnd, GWL_EXSTYLE );
+@@ -1519,19 +1636,21 @@
+     flags = (style & WS_MAXIMIZE) ? DFCS_CAPTIONRESTORE : DFCS_CAPTIONMAX;
+ 
+     get_inside_rect( hwnd, COORDS_WINDOW, &rect, style, ex_style );
+-    if (style & WS_SYSMENU) rect.right -= get_system_metrics( SM_CXSIZE );
+-    rect.left = rect.right - get_system_metrics( SM_CXSIZE );
++    if (style & WS_SYSMENU) rect.right -= width;
++    rect.left = rect.right - width;
+     rect.bottom = rect.top + get_system_metrics( SM_CYSIZE ) - 2;
+     rect.top += 2;
      rect.right -= 2;
      if (down) flags |= DFCS_PUSHED;
      if (grayed) flags |= DFCS_INACTIVE;
@@ -111,7 +190,26 @@
  }
  
  static void draw_min_button( HWND hwnd, HDC hdc, BOOL down, BOOL grayed )
-@@ -1552,7 +1627,7 @@
+ {
+     RECT rect;
++    BOOL sw = sw_document_caption( hwnd );
++    int width = sw ? sw_button_width() : get_system_metrics( SM_CXSIZE );
+     UINT flags;
+     DWORD style = get_window_long( hwnd, GWL_STYLE );
+     DWORD ex_style = get_window_long( hwnd, GWL_EXSTYLE );
+@@ -1543,16 +1662,16 @@
+ 
+     get_inside_rect( hwnd, COORDS_WINDOW, &rect, style, ex_style );
+     if (style & WS_SYSMENU)
+-        rect.right -= get_system_metrics( SM_CXSIZE );
++        rect.right -= width;
+     if (style & (WS_MAXIMIZEBOX|WS_MINIMIZEBOX))
+-        rect.right -= get_system_metrics( SM_CXSIZE ) - 2;
+-    rect.left = rect.right - get_system_metrics( SM_CXSIZE );
++        rect.right -= width - (sw ? 0 : 2);
++    rect.left = rect.right - width;
+     rect.bottom = rect.top + get_system_metrics( SM_CYSIZE ) - 2;
+     rect.top += 2;
      rect.right -= 2;
      if (down) flags |= DFCS_PUSHED;
      if (grayed) flags |= DFCS_INACTIVE;
@@ -120,3 +218,67 @@
  }
  
  static void draw_nc_caption( HDC hdc, RECT *rect, HWND hwnd, DWORD  style,
+@@ -1564,6 +1683,7 @@
+     HMENU sys_menu;
+     BOOL gradient = FALSE;
+     UINT pen_color = COLOR_3DFACE;
++    BOOL sw = sw_document_caption( hwnd );
+     int len;
+ 
+     if ((ex_style & (WS_EX_STATICEDGE|WS_EX_CLIENTEDGE|WS_EX_DLGMODALFRAME)) == WS_EX_STATICEDGE)
+@@ -1575,7 +1695,8 @@
+     r.bottom--;
+ 
+     NtUserSystemParametersInfo( SPI_GETGRADIENTCAPTIONS, 0, &gradient, 0 );
+-    draw_caption_bar( hdc, &r, style, active, gradient );
++    if (!sw || !draw_sw_bar( hdc, &r, active ))
++        draw_caption_bar( hdc, &r, style, active, gradient );
+ 
+     if ((style & WS_SYSMENU) && !(ex_style & WS_EX_TOOLWINDOW))
+     {
+@@ -1594,15 +1715,15 @@
+         /* Draw a grayed close button if disabled or if SC_CLOSE is not there */
+         draw_close_button( hwnd, hdc, FALSE,
+                            (state & (MF_DISABLED | MF_GRAYED)) || (state == 0xFFFFFFFF) );
+-        r.right -= get_system_metrics( SM_CYCAPTION ) - 1;
++        r.right -= sw ? sw_button_width() : get_system_metrics( SM_CYCAPTION ) - 1;
+ 
+         if ((style & WS_MAXIMIZEBOX) || (style & WS_MINIMIZEBOX))
+         {
+             draw_max_button( hwnd, hdc, FALSE, !(style & WS_MAXIMIZEBOX) );
+-            r.right -= get_system_metrics( SM_CXSIZE ) + 1;
++            r.right -= sw ? sw_button_width() : get_system_metrics( SM_CXSIZE ) + 1;
+ 
+             draw_min_button( hwnd, hdc, FALSE, !(style & WS_MINIMIZEBOX) );
+-            r.right -= get_system_metrics( SM_CXSIZE ) + 1;
++            r.right -= sw ? sw_button_width() : get_system_metrics( SM_CXSIZE ) + 1;
+         }
+     }
+ 
+@@ -1618,7 +1739,9 @@
+         else
+             hFont = NtGdiHfontCreate( &nclm.lfCaptionFont, sizeof(nclm.lfCaptionFont), 0, 0, NULL );
+         hOldFont = NtGdiSelectFont( hdc, hFont );
+-        if (active)
++        if (sw)
++            NtGdiGetAndSetDCDword( hdc, NtGdiSetTextColor, active ? RGB(14,24,35) : RGB(53,63,76), NULL );
++        else if (active)
+             NtGdiGetAndSetDCDword( hdc, NtGdiSetTextColor, get_sys_color( COLOR_CAPTIONTEXT ), NULL );
+         else
+             NtGdiGetAndSetDCDword( hdc, NtGdiSetTextColor, get_sys_color( COLOR_INACTIVECAPTIONTEXT ), NULL );
+@@ -2038,6 +2161,15 @@
+                     if (pt.x < rects.window.left) return HTSYSMENU;
+                 }
+ 
++                if (sw_document_caption( hwnd ))
++                {
++                    int pos = rects.window.right - pt.x, width = sw_button_width();
++                    if (pos <= width) return HTCLOSE;
++                    if (pos <= width * 2) return HTMAXBUTTON;
++                    if (pos <= width * 3) return HTMINBUTTON;
++                    return HTCAPTION;
++                }
++
+                 /* Check close button */
+                 if (style & WS_SYSMENU)
+                 {
