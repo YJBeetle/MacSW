@@ -1,0 +1,31 @@
+--- a/dlls/user32/cursoricon.c
++++ b/dlls/user32/cursoricon.c
+@@ -2037,6 +2037,28 @@
+     {
+         WARN("Invalid bitmap format!\n");
+         goto end;
++    }
++
++    /* The sheet navigator has no 200% strip. Scale the 150% resources
++     * before SW measures the buttons, leaving explicit sizes alone. */
++    if (!loadflags && !desiredx && !desiredy && width == 24 && height == 25 &&
++        IS_INTRESOURCE(name) && LOWORD(name) >= 0xd64b && LOWORD(name) <= 0xd656 &&
++        GetDpiForSystem() == 192)
++    {
++        WCHAR path[MAX_PATH], *file;
++        DWORD len = GetModuleFileNameW( NULL, path, ARRAY_SIZE(path) );
++
++        if (len && len < ARRAY_SIZE(path) && (file = wcsrchr( path, '\\' )) &&
++            !wcsicmp( file + 1, L"SLDWORKS.exe" ))
++        {
++            len = GetModuleFileNameW( instance, path, ARRAY_SIZE(path) );
++            if (len && len < ARRAY_SIZE(path) && (file = wcsrchr( path, '\\' )) &&
++                !wcsicmp( file + 1, L"sldres1u.dll" ))
++            {
++                desiredx = 32;
++                desiredy = 34;
++            }
++        }
+     }
+ 
+     size = bitmap_info_size(info, DIB_RGB_COLORS);

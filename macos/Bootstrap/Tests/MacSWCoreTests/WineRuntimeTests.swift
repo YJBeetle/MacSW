@@ -15,7 +15,7 @@ final class WineRuntimeTests: XCTestCase {
         try FileManager.default.createDirectory(at: resources, withIntermediateDirectories: true)
         var identity = ["WineVersion": "11.16", "MonoVersion": "11.3.0"]
         for name in ["WineMacModuleSHA256", "WineInputModuleSHA256", "WineCOMBaseModuleSHA256",
-                     "WineComctl32V6ModuleSHA256", "WineNtdllModuleSHA256", "WineLoaderSHA256",
+                     "WineComctl32V6ModuleSHA256", "WineUser32ModuleSHA256", "WineNtdllModuleSHA256", "WineLoaderSHA256",
                      "MonoPatchSHA256", "MonoMscorlibSHA256", "MonoRegAsmX86SHA256", "MonoRegAsmX64SHA256"] {
             identity[name] = String(repeating: "0", count: 64)
         }

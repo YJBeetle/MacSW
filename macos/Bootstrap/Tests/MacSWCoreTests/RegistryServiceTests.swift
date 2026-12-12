@@ -143,7 +143,7 @@ final class RegistryServiceTests: XCTestCase {
             RegistryAssignment(
                 key: "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\ThemeManager",
                 name: "ThemeActive",
-                value: "0"
+                value: "1"
             ),
             RegistryAssignment(
                 key: "HKCU\\Control Panel\\Desktop",

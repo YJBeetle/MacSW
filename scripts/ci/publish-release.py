@@ -97,11 +97,12 @@ def validate_signing_run(record, jobs):
             record.get('repository', {}).get('full_name') != REPOSITORY or
             record.get('head_repository', {}).get('full_name') != REPOSITORY or
             not re.fullmatch(r'[0-9a-f]{40}', record.get('head_sha', '')) or
-            len(jobs) not in (2, 3) or len({j['name'] for j in jobs}) != len(jobs)
+            len(jobs) not in (2, 3, 4) or len({j['name'] for j in jobs}) != len(jobs)
             or {j['name'] for j in jobs} not in
                 ({'sign-and-notarize', 'verify-signed-bootstrap'},
-                 {'verify-source', 'sign-and-notarize', 'verify-signed-bootstrap'})
-            or (record.get('event') == 'workflow_run' and len(jobs) != 3) or
+                 {'verify-source', 'sign-and-notarize', 'verify-signed-bootstrap'},
+                 {'verify-source', 'sign-and-notarize', 'verify-signed-bootstrap', 'accept-candidate'})
+            or (record.get('event') == 'workflow_run' and len(jobs) < 3) or
             any(j['conclusion'] != 'success' for j in jobs)):
         raise RuntimeError('Both trusted signing and macOS 15 bootstrap jobs must pass')
 
@@ -186,7 +187,7 @@ def validate_candidate(candidate, archive, values, sha, *, source_public_key=Non
             raise RuntimeError('Candidate identity differs from the reviewed source')
     provenance = json.loads((candidate / 'provenance.json').read_text())
     tag_release = provenance.get('release_tag')
-    runtime_result = (signing.runtime_result(signing.tag_runtime_profile(values)) if tag_release else 'visible-smoke-passed')
+    runtime_result = (signing.runtime_result(signing.policy.release_profiles(values, sha)) if tag_release else 'visible-smoke-passed')
     if (provenance.get('repository') != REPOSITORY or provenance.get('source_commit') != sha or
             (tag_release and tag_release != 'v' + version) or
             provenance.get('runtime_verification') != {'required': True, 'result': runtime_result}):
@@ -280,7 +281,7 @@ def candidate_source(record, candidate_zip):
     sha, release_tag = source.get('source_commit', ''), source.get('release_tag')
     if not re.fullmatch(r'[0-9a-f]{40}', sha):
         raise RuntimeError('Invalid signed source SHA')
-    if record['event'] == 'workflow_run':
+    if record['event'] == 'workflow_run' or source.get('recovered_tag') is True:
         if not release_tag:
             raise RuntimeError('Automatic signing must bind a verified version tag')
         signing.policy.validate_tag(release_tag, sha)
@@ -331,14 +332,16 @@ def publish(signing_run_id, output):
     build_id = str(provenance['build_run_id'])
     build = api(f'{ROOT}/actions/runs/{build_id}')
     signing.validate_run(build, sha, release_tag=release_tag)
-    hidden_profile = signing.tag_runtime_profile(values)
+    if release_tag and build.get("event") != "push":
+        raise RuntimeError("Expected an original tag push")
+    profiles = signing.policy.release_profiles(values, sha) if release_tag else ()
     signing.validate_jobs(collection(f'{ROOT}/actions/runs/{build_id}/jobs', 'jobs'),
-                          release_tag=release_tag, hidden_profile=hidden_profile)
+                          release_tag=release_tag, profiles=profiles)
     if release_tag:
         actual_profiles = signing.runtime_proofs(
             collection(f'{ROOT}/actions/runs/{build_id}/artifacts', 'artifacts'), output, build_id, sha,
-            plan=signing.source_runtime_plan(sha) if hidden_profile == "hidden-full" else None,
-            hidden_profile=hidden_profile)
+            plan=signing.source_runtime_plan(sha) if "hidden-full" in profiles else None,
+            profiles=profiles)
         if provenance.get('runtime_profiles') != actual_profiles:
             raise RuntimeError('Runtime profile proofs differ from signing provenance')
     original = select_artifact(collection(f'{ROOT}/actions/runs/{build_id}/artifacts', 'artifacts'),

@@ -32,6 +32,41 @@ def validate_tag(tag, sha):
     return {"source_sha": sha, "release_tag": tag}
 
 
+def needs_hidden(paths, previous, current):
+    keys = set(previous) | set(current)
+    if any(previous.get(key) != current.get(key) for key in keys
+           if key.startswith(("WINE_", "SWCLI_", "MONO_", "STDOLE_"))):
+        return True
+    return any(path.startswith(("Dependencies/SWCLI", "patches/", "native/", "scripts/swcli/",
+                                "scripts/build_wine", "scripts/package_", "scripts/ci/verify-runtime.py",
+                                "scripts/ci/verify-release-model.py", "macos/Bootstrap/Sources/MacSWCore/",
+                                "macos/Bootstrap/Sources/MacSWCIRuntime/"))
+               or re.search(r"renderer|opengl|swclidaemon", path, re.I) for path in paths)
+
+
+def release_profiles(values, sha):
+    policy = values.get("MACSW_TAG_RUNTIME_PROFILE", "hidden-full")
+    if policy in ("hidden-full", "hidden-release"):
+        return ("visible-smoke", policy)
+    if policy != "desktop-auto":
+        raise RuntimeError("Unexpected immutable tag runtime profile")
+    both = ("visible-release", "hidden-release")
+    # Ignore the current tag. Without a trustworthy previous version, test both.
+    try:
+        tag = git("describe", "--tags", "--first-parent", "--abbrev=0",
+                  "--match", "v[0-9]*", sha + "^")
+        if not TAG.fullmatch(tag):
+            return both
+        base = git("rev-parse", "--verify", "refs/tags/" + tag + "^{commit}")
+        previous = source_versions(base)
+        if tag != "v" + previous.get("APP_VERSION", ""):
+            return both
+        paths = git("diff", "--no-renames", "--name-only", "-z", base, sha, "--").split("\0")
+    except (subprocess.CalledProcessError, UnicodeDecodeError):
+        return both
+    return both if needs_hidden(paths, previous, values) else ("visible-release",)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.parse_args()
@@ -39,7 +74,11 @@ def main():
             or os.environ.get("GITHUB_EVENT_NAME") != "push"
             or not os.environ.get("GITHUB_REF", "").startswith("refs/tags/")):
         raise RuntimeError("Tag policy is restricted to upstream version-tag pushes")
-    print(json.dumps(validate_tag(os.environ["GITHUB_REF"][10:], os.environ["GITHUB_SHA"])))
+    sha = os.environ["GITHUB_SHA"]
+    print(json.dumps(validate_tag(os.environ["GITHUB_REF"][10:], sha)))
+    profiles = release_profiles(source_versions(sha), sha)
+    with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+        print("profiles=" + json.dumps(profiles), file=output)
 
 
 if __name__ == "__main__":

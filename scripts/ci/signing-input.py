@@ -1,8 +1,8 @@
 """Verify original build inputs before signing credentials.
 
 Manual master signing keeps its explicit visible-smoke/override policy. Version
-tags require a trusted exact tag, independent visible and hidden-full native
-receipts, and immutable original App identity. No private fixtures are fetched.
+tags require a trusted exact tag, immutable original App identity and
+the required native receipts before publication. No private fixtures are fetched.
 """
 import argparse
 import ast
@@ -20,6 +20,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import time
 import zipfile
 
 PROJECT = Path(__file__).resolve().parents[2]
@@ -33,41 +34,38 @@ policy_spec.loader.exec_module(policy)
 
 
 RELEASE_STEPS = {
+    "visible-release": "Visible SOLIDWORKS release modeling",
     "visible-smoke": "Lightweight visible SOLIDWORKS smoke",
     "hidden-full": "Hidden SOLIDWORKS verification",
     "hidden-release": "Hidden SOLIDWORKS release smoke",
 }
 
 
-def tag_runtime_profile(values):
-    profile = values.get("MACSW_TAG_RUNTIME_PROFILE", "hidden-full")
-    if profile not in ("hidden-full", "hidden-release"):
-        raise RuntimeError("Unexpected immutable tag runtime profile")
-    return profile
+def runtime_result(profiles):
+    return "-and-".join(profiles) + "-passed"
 
 
-def runtime_result(profile):
-    if profile not in ("hidden-full", "hidden-release"):
-        raise RuntimeError("Unknown release runtime profile")
-    return "visible-smoke-and-" + profile + "-passed"
-
-
-def validate_run(run, sha, *, skip_runtime_check=False, release_tag=None):
+def validate_run(run, sha, *, skip_runtime_check=False, release_tag=None, pending=False):
     if release_tag and skip_runtime_check:
         raise RuntimeError("Version-tag signing cannot skip runtime verification")
     required = {"head_sha": sha, "head_branch": release_tag or "master",
                 "path": ".github/workflows/build-app.yml"}
-    if not skip_runtime_check:
+    if pending:
+        if not release_tag or run.get("status") not in ("queued", "pending", "in_progress", "completed"):
+            raise RuntimeError("Expected a live version-tag build")
+        if run["status"] == "completed" and run.get("conclusion") != "success":
+            raise RuntimeError("Version-tag build failed")
+    elif not skip_runtime_check:
         required.update(status="completed", conclusion="success")
     if (any(run.get(key) != value for key, value in required.items())
-            or run.get("status") not in ("in_progress", "completed")
+            or (not pending and run.get("status") not in ("in_progress", "completed"))
             or run.get("event") not in ("push", "workflow_dispatch")
             or run.get("repository", {}).get("full_name") != REPOSITORY
             or run.get("head_repository", {}).get("full_name") != REPOSITORY):
         raise RuntimeError("Signing requires a successful trusted build of this exact master commit")
 
 
-def validate_jobs(jobs, *, skip_runtime_check=False, release_tag=None, hidden_profile="hidden-full"):
+def validate_jobs(jobs, *, skip_runtime_check=False, release_tag=None, profiles=("visible-smoke", "hidden-full"), pending=False):
     builds = [job for job in jobs if job.get("name") == "Build & package"]
     if len(builds) != 1 or builds[0].get("conclusion") != "success":
         raise RuntimeError("Required build job did not pass")
@@ -77,11 +75,13 @@ def validate_jobs(jobs, *, skip_runtime_check=False, release_tag=None, hidden_pr
         policy_jobs = [j for j in jobs if j.get("name") == "Validate version tag before private runtime"]
         if len(policy_jobs) != 1 or policy_jobs[0].get("conclusion") != "success":
             raise RuntimeError("Version tag trust policy did not pass")
-        for profile in ("visible-smoke", hidden_profile):
+        if pending:
+            return
+        for profile in profiles:
             step = RELEASE_STEPS[profile]
             matches = [j for j in jobs if j.get("name") == "SOLIDWORKS installation & runtime (" + profile + ")"]
             if len(matches) != 1 or matches[0].get("conclusion") != "success":
-                raise RuntimeError("Version tag requires both runtime profiles")
+                raise RuntimeError("Missing required tag runtime profile")
             steps = [s for s in matches[0].get("steps", []) if s.get("name") == step]
             if len(steps) != 1 or steps[0].get("conclusion") != "success":
                 raise RuntimeError("Version tag runtime profile was skipped or incomplete")
@@ -142,22 +142,27 @@ def validate_app_zip(path):
                     raise RuntimeError("Unsafe App ZIP symlink")
 
 
+def recovering_tag():
+    return (os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
+            and os.environ.get("MACSW_RECOVER_TAG") == "true")
+
+
 def resolve_source(run_id):
     if (os.environ.get("GITHUB_REPOSITORY") != REPOSITORY
             or os.environ.get("GITHUB_REF") != "refs/heads/master"
             or not re.fullmatch(r"[1-9][0-9]*", run_id)):
         raise RuntimeError("Signing source must be resolved by trusted master CI")
     event = os.environ.get("GITHUB_EVENT_NAME")
-    if event == "workflow_dispatch":
+    if event == "workflow_dispatch" and not recovering_tag():
         sha = os.environ["GITHUB_SHA"]
         if not re.fullmatch(r"[0-9a-f]{40}", sha):
             raise RuntimeError("Invalid manual signing SHA")
         return {"source_sha": sha, "release_tag": ""}
-    if event != "workflow_run":
+    if event != "workflow_run" and not recovering_tag():
         raise RuntimeError("Unsupported signing event")
     record = api(f"repos/{REPOSITORY}/actions/runs/{run_id}")
     tag, sha = record.get("head_branch", ""), record.get("head_sha", "")
-    validate_run(record, sha, release_tag=tag)
+    validate_run(record, sha, release_tag=tag, pending=not recovering_tag())
     if record.get("event") != "push":
         raise RuntimeError("Automatic signing requires an actual version-tag push")
     return policy.validate_tag(tag, sha)
@@ -182,7 +187,7 @@ def validate_runtime_report(record, profile, plan=None):
             or record.get("renderer_request") != ("software" if profile == "hidden-release" else "auto") or record.get("diagnostic_set") is not None
             or record.get("diagnostic_visible") is not False):
         raise RuntimeError("Runtime profile evidence is incomplete or diagnostic-only")
-    if profile == "visible-smoke":
+    if profile in ("visible-smoke", "visible-release"):
         proof = record.get("visible_smoke", {})
         if (proof.get("state") != "completed" or proof.get("success") is not True
                 or proof.get("profile") != "visible-open" or proof.get("cleanup_errors") != []
@@ -193,7 +198,12 @@ def validate_runtime_report(record, profile, plan=None):
                            and proof[key].get("process_id") == proof.get("host", {}).get("process_id")
                            for key in ("host", "host_after"))):
             raise RuntimeError("Visible runtime evidence did not cleanly complete")
-    elif profile == "hidden-release":
+        if profile == "visible-smoke":
+            return
+    if profile in ("visible-release", "hidden-release"):
+        visible = profile == "visible-release"
+        mode = "visible" if visible else "hidden"
+        coverage = "native-model-and-one-polygon-save-reopen" + ("-and-read-only-open" if visible else "")
         proof = record.get("release_model", {})
         host = proof.get("host", {})
         pid = host.get("process_id")
@@ -202,8 +212,8 @@ def validate_runtime_report(record, profile, plan=None):
                             "plane": "front", "reverse": False, "success": True}
         cleanup = proof.get("case_cleanup", [])
         if (record.get("suite") != "release" or record.get("full_acceptance_eligible") is not False
-                or record.get("session_policy") != "single-hidden-release"
-                or record.get("coverage") != {"hidden": "native-model-and-one-polygon-save-reopen"}
+                or record.get("session_policy") != "single-" + profile
+                or record.get("coverage") != {mode: coverage}
                 or proof.get("state") != "completed" or proof.get("success") is not True
                 or proof.get("cases") != ["native-model", "polygon-model"]
                 or len(polygons) != 1 or not all(polygons[0].get(k) == v for k, v in expected_polygon.items())
@@ -213,12 +223,14 @@ def validate_runtime_report(record, profile, plan=None):
                 or [r.get("case") for r in cleanup] != proof["cases"]
                 or any(r.get("empty") is not True or r.get("open_document_count") != 0 for r in cleanup)
                 or type(pid) is not int or pid <= 0
-                or host.get("platform") != "macos-wine" or host.get("visible") is not False
+                or host.get("platform") != "macos-wine" or host.get("visible") is not visible
                 or host.get("owned_by_daemon") is not True or host.get("shared_interactive") is not False
                 or proof.get("host_after") != host
-                or record.get("release_renderer") != {"process_id": pid, "name": "Apple Software Renderer"}
+                or (visible and any(record["visible_smoke"][k] != host for k in ("host", "host_after")))
+                or (not visible and record.get("release_renderer") !=
+                    {"process_id": pid, "name": "Apple Software Renderer"})
                 or record.get("server_exit_code") != 0 or record.get("host_process_exited") is not True):
-            raise RuntimeError("Hidden release modeling, software renderer or cleanup evidence did not pass")
+            raise RuntimeError("Release modeling, renderer or cleanup evidence did not pass")
     else:
         proof = record.get("functional_sets", {}).get("hidden", {})
         # Use the exact pinned shared public plan, not counts from an untrusted receipt.
@@ -274,12 +286,12 @@ def source_runtime_plan(sha):
     return scope["runtime_plan"]("full")
 
 
-def runtime_proofs(artifacts, destination, run_id, sha, plan=None, *, hidden_profile="hidden-full"):
+def runtime_proofs(artifacts, destination, run_id, sha, plan=None, *, profiles=("visible-smoke", "hidden-full")):
     proofs = {}
-    for profile in ("visible-smoke", hidden_profile):
+    for profile in profiles:
         selected = [a for a in artifacts if a.get("name") == "MacSW-SOLIDWORKS-runtime-evidence-" + profile]
         if len(selected) != 1:
-            raise RuntimeError("Both original runtime profile artifacts are required")
+            raise RuntimeError("Missing required original runtime artifact")
         item = selected[0]
         if (item.get("expired") is not False
                 or item.get("workflow_run", {}).get("id") != int(run_id)
@@ -303,27 +315,79 @@ def runtime_proofs(artifacts, destination, run_id, sha, plan=None, *, hidden_pro
     return proofs
 
 
+def poll_api(route):
+    # Retry transport errors only. A negative validation result is final.
+    for delay in (5, 15, 30):
+        try:
+            return api(route)
+        except (RuntimeError, subprocess.TimeoutExpired):
+            time.sleep(delay)
+    return api(route)
+
+
+def wait_for_build(run_id, sha, tag, *, complete):
+    """Wait without credentials for signing. Release still requires full success."""
+    route = f"repos/{REPOSITORY}/actions/runs/{run_id}"
+    while True:
+        run = poll_api(route)
+        validate_run(run, sha, release_tag=tag, pending=True)
+        if run.get("event") != "push":
+            raise RuntimeError("Expected a version-tag push")
+        if run["status"] == "completed" or not complete:
+            data = poll_api(route + "/jobs?per_page=100")
+            rows = data["jobs"]
+            if data["total_count"] != len(rows):
+                raise RuntimeError("Incomplete build jobs")
+            if run["status"] == "completed" or any(
+                    j["name"] == "Build & package" and j.get("conclusion") for j in rows):
+                validate_jobs(rows, release_tag=tag, pending=not complete,
+                              profiles=policy.release_profiles(policy.source_versions(sha), sha))
+                return
+        time.sleep(45)
+
+
+def finish_candidate(directory, run_id, sha, tag):
+    path = directory / "provenance.json"
+    proof = json.loads(path.read_text())
+    if (proof.get("source_commit") != sha or proof.get("release_tag") != tag
+            or proof.get("build_run_id") != run_id
+            or proof.get("runtime_verification") != {"required": True, "result": "pending"}):
+        raise RuntimeError("Unexpected pending candidate identity")
+    wait_for_build(run_id, sha, tag, complete=True)
+    recheck_live_tag(tag, sha)
+    data = api(f"repos/{REPOSITORY}/actions/runs/{run_id}/artifacts?per_page=100")
+    artifacts = data["artifacts"]
+    original = validate_artifact(artifacts)
+    if (data["total_count"] != len(artifacts) or original["id"] != proof["artifact_id"]
+            or original["digest"] != proof["artifact_digest"]):
+        raise RuntimeError("Original App changed during testing")
+    profiles = policy.release_profiles(policy.source_versions(sha), sha)
+    proof["runtime_profiles"] = runtime_proofs(artifacts, directory.parent, run_id, sha,
+                                               profiles=profiles)
+    proof["runtime_verification"]["result"] = runtime_result(profiles)
+    path.write_text(json.dumps(proof, indent=2) + "\n")
+
+
 def fetch(run_id, sha, destination, *, skip_runtime_check=False, release_tag=None):
     if not re.fullmatch(r"[1-9][0-9]*", run_id) or not re.fullmatch(r"[0-9a-f]{40}", sha):
         raise RuntimeError("Invalid build run ID or commit")
     if (os.environ.get("GITHUB_REPOSITORY") != REPOSITORY
             or os.environ.get("GITHUB_REF") != "refs/heads/master"
-            or os.environ.get("GITHUB_EVENT_NAME") not in (("workflow_run",) if release_tag else ("workflow_dispatch",))):
-        raise RuntimeError("Signing input is restricted to manual master CI")
+            or (not recovering_tag() and os.environ.get("GITHUB_EVENT_NAME") !=
+                ("workflow_run" if release_tag else "workflow_dispatch"))):
+        raise RuntimeError("Signing input requires a trusted master workflow")
     if release_tag:
         if skip_runtime_check:
             raise RuntimeError("Version tag cannot skip runtime checks")
         policy.validate_tag(release_tag, sha)
-    run = api(f"repos/{REPOSITORY}/actions/runs/{run_id}")
-    validate_run(run, sha, skip_runtime_check=skip_runtime_check, release_tag=release_tag)
-    # More than 100 jobs is unexpected for this workflow; fail rather than
-    # silently accepting a partial page.
-    job_data = api(f"repos/{REPOSITORY}/actions/runs/{run_id}/jobs?per_page=100")
-    if job_data.get("total_count") != len(job_data["jobs"]):
-        raise RuntimeError("Unexpected paginated build jobs")
-    values = policy.source_versions(sha) if release_tag else {}
-    hidden_profile = tag_runtime_profile(values)
-    validate_jobs(job_data["jobs"], skip_runtime_check=skip_runtime_check, release_tag=release_tag, hidden_profile=hidden_profile)
+        wait_for_build(run_id, sha, release_tag, complete=recovering_tag())
+    else:
+        run = api(f"repos/{REPOSITORY}/actions/runs/{run_id}")
+        validate_run(run, sha, skip_runtime_check=skip_runtime_check)
+        job_data = api(f"repos/{REPOSITORY}/actions/runs/{run_id}/jobs?per_page=100")
+        if job_data.get("total_count") != len(job_data["jobs"]):
+            raise RuntimeError("Unexpected paginated build jobs")
+        validate_jobs(job_data["jobs"], skip_runtime_check=skip_runtime_check)
     data = api(f"repos/{REPOSITORY}/actions/runs/{run_id}/artifacts?per_page=100")
     if data.get("total_count") != len(data["artifacts"]):
         raise RuntimeError("Unexpected paginated build artifacts")
@@ -348,8 +412,8 @@ def fetch(run_id, sha, destination, *, skip_runtime_check=False, release_tag=Non
         with archive.open(item) as source, (destination / "app.zip").open("xb") as target:
             shutil.copyfileobj(source, target)
     validate_app_zip(destination / "app.zip")
-    runtime = runtime_proofs(data["artifacts"], destination, run_id, sha, hidden_profile=hidden_profile) if release_tag else None
     if release_tag:
+        values = policy.source_versions(sha)
         with zipfile.ZipFile(destination / "app.zip") as archive:
             info = plistlib.loads(archive.read("MacSW.app/Contents/Info.plist"))
             manifest = plistlib.loads(archive.read("MacSW.app/Contents/Resources/BuildManifest.plist"))
@@ -365,18 +429,21 @@ def fetch(run_id, sha, destination, *, skip_runtime_check=False, release_tag=Non
         "app_sha256": sign_app.digest(destination / "app.zip"),
         "runtime_verification": {
             "required": not skip_runtime_check,
-            "result": (runtime_result(hidden_profile) if release_tag else
+            "result": ("pending" if release_tag else
                        "skipped-by-manual-override" if skip_runtime_check else "visible-smoke-passed"),
         },
     }
     if release_tag:
-        provenance.update(release_tag=release_tag, runtime_profiles=runtime)
+        provenance.update(release_tag=release_tag)
+        if recovering_tag():
+            provenance["recovered_tag"] = True
     (destination / "provenance.json").write_text(json.dumps(provenance, indent=2) + "\n")
     if skip_runtime_check:
         print("Trusted build verified; visible smoke explicitly NOT checked; App artifact digest verified.")
+    elif release_tag:
+        print("Original tag build verified. Runtime acceptance pending.")
     else:
-        label = "visible smoke and " + hidden_profile if release_tag else "visible smoke"
-        print("Trusted build and " + label + " verified; App artifact digest verified.")
+        print("Trusted build and visible smoke verified. App artifact digest verified.")
 
 
 if __name__ == "__main__":
@@ -384,16 +451,22 @@ if __name__ == "__main__":
     parser.add_argument("--run-id")
     parser.add_argument("--sha")
     parser.add_argument("--release-tag")
+    parser.add_argument("--finish-candidate", action="store_true")
     parser.add_argument("--resolve-source", action="store_true")
     parser.add_argument("--recheck-tag", action="store_true")
     parser.add_argument("--destination", type=Path)
     parser.add_argument("--skip-runtime-check", action="store_true",
                         help="Manual release override: require successful build, but do not wait for CAD runtime")
     args = parser.parse_args()
-    if args.recheck_tag:
+    if args.finish_candidate:
+        if (not args.destination or not args.release_tag or not args.sha
+                or not re.fullmatch(r"[1-9][0-9]*", args.run_id or "")):
+            parser.error("Missing candidate source")
+        finish_candidate(args.destination, args.run_id, args.sha, args.release_tag)
+    elif args.recheck_tag:
         if (os.environ.get("GITHUB_REPOSITORY") != REPOSITORY
                 or os.environ.get("GITHUB_REF") != "refs/heads/master"
-                or os.environ.get("GITHUB_EVENT_NAME") != "workflow_run"
+                or (os.environ.get("GITHUB_EVENT_NAME") != "workflow_run" and not recovering_tag())
                 or not args.sha or not args.release_tag):
             parser.error("Live tag recheck requires the trusted automatic signing workflow")
         recheck_live_tag(args.release_tag, args.sha)

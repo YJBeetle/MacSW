@@ -27,7 +27,7 @@
   - [x] 修复中文输入状态下模型视图空格快捷键失效：`winemac.drv` 仅在 SOLIDWORKS 图形视图空闲且无组合文字时保留原始 `VK_SPACE`，文字框选词仍走输入法。见 [调查记录](solidworks-space-ime.md)。
   - [ ] 继续覆盖 PropertyManager、草图、拉伸、旋转、保存和重开；创建/编辑拉伸的左上角确认按钮及模型保存已经通过本轮回归。
   - [x] 修复鼠标手势轮盘的黑色背景。SW 实际通过屏幕 `BitBlt` 保存背景，而不是分层透明窗口；补齐 Mac 驱动的桌面取图后，隔离实例的圆环外侧与中心已正常。见 [调查与验证](mouse-gesture-background.md)。
-  - [x] 统一 Part 文档窗口的五个标题按钮风格：安装时关闭 Wine ThemeManager 的活动主题，避免 Codejock 绘制的两个按钮与 Wine `DefWindowProc` 绘制的三个按钮混用不同皮肤。见 [调查记录](caption-button-theme.md)。
+  - [x] 统一 Part 文档窗口的五个标题按钮风格：新容器启用 Wine 主题，文档标题按钮使用统一宽度、渐变和命中范围。见 [调查记录](caption-button-theme.md)。
   - [ ] 其他字体兼容性。
   - [x] 修复 Toolbox 标准件部署不完整：MSI 忽略更新工具的 WPF 启动失败；在主题库补齐后独立运行默认 Mono 模式的官方工具，验证索引及所选标准模型。主容器已补齐 19 套标准、1,818 个零件，插件加载与 GB 螺栓实体打开通过。见 [调查记录](toolbox-deployment.md)。
   - [x] Toolbox GUI 配置／保存验收：正式 BTLS-enabled Mono 与 MSXML 已构建、打包并通过全新独立容器三个原生探针，主 App／容器已更新。用户确认正式主实例新规格绿色对勾正常；随后五个组件保存／重开、配置及实体几何核验通过（只读警告码 2），主 Toolbox 路径恢复，原始标准件全库哈希不变。见 [GUI 证据与边界](toolbox-deployment.md#gui-配置确认与-ccw-原型2026-10-10)。

@@ -23,7 +23,9 @@ gh workflow run build-app.yml --ref master \
 - `visible-smoke`（默认）：独立共享 `verify-visible.py` 入口。新建独占可见
   CLI／SW 会话，只读打开官方 Part、inspect、关闭并确认空文档，正常停止 daemon，
   然后确认 SW 进程消失。不创建模型、不重建、不保存、不导出、不运行尺寸或 Toolbox。
-- `release-candidate`：在同一手动构建上并行验收 `visible-smoke` 和 `hidden-release`，
+- `visible-release` 在同一个独占可见进程中先验证原生建模和三角形建模、保存重开及几何，
+  再执行只读样例验证并退出。两个阶段必须使用同一个 SOLIDWORKS 进程。
+- `release-candidate`：在同一手动构建上并行验收 `visible-release` 和 `hidden-release`，
   不签名、不发布。命令同上，将 `runtime_profile` 换为 `release-candidate`，无需指定诊断用例。
 - `hidden-release`：用包内 SWCLI 验证原生建模、保存、重开以及一个三角形多边形用例。
   固定软件 OpenGL，须由 Wine 日志核对同一 SOLIDWORKS 进程的实际 renderer；检查每个
@@ -33,12 +35,13 @@ gh workflow run build-app.yml --ref master \
   组内不重启；失败续用→Front 直径保留同一宿主。
 
 
-自 v0.2.3 起，版本 tag 的 runtime matrix 是 `visible-smoke` 和 `hidden-release`，
-分别在独立 runner 上验证同次构建的 App。证据上传为
-`MacSW-SOLIDWORKS-runtime-evidence-<profile>`，需完成脱敏检查。
-可见与隐藏步骤分别最多 30 和 40 分钟；隐藏模型脚本有独立 30 分钟时限。
-签发和发布分别核对同一 SHA、同一构建、两份原始证据摘要、真实 renderer、
-用例覆盖和关闭清场。不能把诊断或局部日志当作放行。
+`desktop-auto` 标签固定跑 `visible-release`。沿第一父提交历史与上一个版本标签比较，
+Wine、Mono、SWCLI 版本或依赖、补丁、原生代码、MacSWCore、渲染器及运行时脚本有变化，
+或无法确认基线时，额外跑独立的 `hidden-release`。可见发布测试最多 65 分钟，
+隐藏发布测试最多 40 分钟。旧标签沿用各自的配置。
+每个要求的 `MacSW-SOLIDWORKS-runtime-evidence-<profile>` 都须脱敏。
+签发和发布核对同一 SHA、同一构建、各份原始证据摘要、用例覆盖和退出清场。
+隐藏测试还核对软件渲染器。诊断或局部日志不能用作发布凭据。
 SWCLI 的 Windows 功能全量不在每次 MacSW 发布时重跑；`hidden-full` 留作独立
 Wine 兼容回归和长时间软件渲染排查，诊断超时不能记为通过。
 

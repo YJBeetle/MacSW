@@ -312,6 +312,9 @@ struct MenuBarPanelView: View {
         } label: {
             Text("容器进程 \(runtime.processes.count) · RSS \(ProcessInventory.formatMegabytes(ProcessInventory.totalResidentMB(runtime.processes)))")
                 .font(.callout)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+                .onTapGesture { showsProcesses.toggle() }
         }
     }
 
