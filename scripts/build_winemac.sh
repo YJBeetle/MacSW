@@ -17,6 +17,7 @@ TREEVIEW_PATCH="${WORKSPACE_ROOT}/patches/wine-crossover/0010-comctl32-treeview-
 FONTLINK_PATCH="${WORKSPACE_ROOT}/patches/wine-crossover/0012-win32u-preserve-custom-font-links.patch"
 SCREEN_READBACK_PATCH="${WORKSPACE_ROOT}/patches/wine-crossover/0013-winemac-screen-readback.patch"
 MSXML_SCHEMA_PATCH="${WORKSPACE_ROOT}/patches/wine-crossover/0014-msxml-schema-cache-namespace.patch"
+WBEMPROX_PATCH="${WORKSPACE_ROOT}/patches/wine-crossover/0031-wbemprox-sw-empty-mac-address.patch"
 MSXML_SERIALIZATION_PATCH="${WORKSPACE_ROOT}/patches/wine-crossover/0020-msxml-preserve-empty-element-namespace.patch"
 PE_MAPPING_PATCH="${WORKSPACE_ROOT}/patches/wine-crossover/0015-ntdll-probe-executable-file-mappings.patch"
 FILE_MANAGER_PATCH="${WORKSPACE_ROOT}/patches/wine-crossover/0016-shell-native-file-manager.patch"
@@ -42,6 +43,7 @@ COMBASE_OUTPUT="${OUTPUT_DIR}/combase.dll"
 COMCTL32_V6_OUTPUT="${OUTPUT_DIR}/comctl32_v6.dll"
 USER32_OUTPUT="${OUTPUT_DIR}/user32.dll"
 MSXML3_OUTPUT="${OUTPUT_DIR}/msxml3.dll"
+WBEMPROX_OUTPUT="${OUTPUT_DIR}/wbemprox.dll"
 STAMP_FILE="${OUTPUT_DIR}/build-key"
 
 if [ -x /opt/homebrew/opt/bison/bin/bison ]; then
@@ -88,6 +90,7 @@ TREEVIEW_PATCH_SHA256="$(shasum -a 256 "${TREEVIEW_PATCH}" | awk '{print $1}')"
 FONTLINK_PATCH_SHA256="$(shasum -a 256 "${FONTLINK_PATCH}" | awk '{print $1}')"
 SCREEN_READBACK_PATCH_SHA256="$(shasum -a 256 "${SCREEN_READBACK_PATCH}" | awk '{print $1}')"
 MSXML_SCHEMA_PATCH_SHA256="$(shasum -a 256 "${MSXML_SCHEMA_PATCH}" | awk '{print $1}')"
+WBEMPROX_PATCH_SHA256="$(shasum -a 256 "${WBEMPROX_PATCH}" | awk '{print $1}')"
 MSXML_SERIALIZATION_PATCH_SHA256="$(shasum -a 256 "${MSXML_SERIALIZATION_PATCH}" | awk '{print $1}')"
 PE_MAPPING_PATCH_SHA256="$(shasum -a 256 "${PE_MAPPING_PATCH}" | awk '{print $1}')"
 FILE_MANAGER_PATCH_SHA256="$(shasum -a 256 "${FILE_MANAGER_PATCH}" | awk '{print $1}')"
@@ -105,14 +108,14 @@ PROPSHEET_PATCH_SHA256="$(shasum -a 256 "${PROPSHEET_PATCH}" | awk '{print $1}')
 SHEETNAVIGATION_PATCH_SHA256="$(shasum -a 256 "${SHEETNAVIGATION_PATCH}" | awk '{print $1}')"
 DOCUMENTCAPTION_PATCH_SHA256="$(shasum -a 256 "${DOCUMENTCAPTION_PATCH}" | awk '{print $1}')"
 STATUSPANE_PATCH_SHA256="$(shasum -a 256 "${STATUSPANE_PATCH}" | awk '{print $1}')"
-BUILD_KEY="${WINE_VERSION}:${WINE_SOURCE_SHA256}:${WINE_DRIVER_DEPLOYMENT_TARGET}:${BRANDING_PATCH_SHA256}:${DRIVER_PATCH_SHA256}:${INPUT_PATCH_SHA256}:${OPENGL_PATCH_SHA256}:${TOPMOST_PATCH_SHA256}:${SPACE_PATCH_SHA256}:${BITMAP_PATCH_SHA256}:${SOFTWARE_RENDERER_PATCH_SHA256}:${TREEVIEW_PATCH_SHA256}:${FONTLINK_PATCH_SHA256}:${SCREEN_READBACK_PATCH_SHA256}:${MSXML_SCHEMA_PATCH_SHA256}:${MSXML_SERIALIZATION_PATCH_SHA256}:${PE_MAPPING_PATCH_SHA256}:${FILE_MANAGER_PATCH_SHA256}:${FILE_PANEL_PATCH_SHA256}:${MENU_BUILDER_PATCH_SHA256}:${WRITE_BUFFERS_PATCH_SHA256}:${DISPLAY_TOPOLOGY_PATCH_SHA256}:${COCOA_STARTUP_PATCH_SHA256}:${OPENGL_TEARDOWN_PATCH_SHA256}:${OPENGL_VIEW_PATCH_SHA256}:${OPENGL_RETIRE_PATCH_SHA256}:${CHILD_VISIBILITY_PATCH_SHA256}:${SHEETNAVIGATION_PATCH_SHA256}:${PROPSHEET_PATCH_SHA256}:${DOCUMENTCAPTION_PATCH_SHA256}:${STATUSPANE_PATCH_SHA256}:${COM_PATCH_SHA256}:${SCRIPT_SHA256}"
+BUILD_KEY="${WINE_VERSION}:${WINE_SOURCE_SHA256}:${WINE_DRIVER_DEPLOYMENT_TARGET}:${BRANDING_PATCH_SHA256}:${DRIVER_PATCH_SHA256}:${INPUT_PATCH_SHA256}:${OPENGL_PATCH_SHA256}:${TOPMOST_PATCH_SHA256}:${SPACE_PATCH_SHA256}:${BITMAP_PATCH_SHA256}:${SOFTWARE_RENDERER_PATCH_SHA256}:${TREEVIEW_PATCH_SHA256}:${FONTLINK_PATCH_SHA256}:${SCREEN_READBACK_PATCH_SHA256}:${MSXML_SCHEMA_PATCH_SHA256}:${WBEMPROX_PATCH_SHA256}:${MSXML_SERIALIZATION_PATCH_SHA256}:${PE_MAPPING_PATCH_SHA256}:${FILE_MANAGER_PATCH_SHA256}:${FILE_PANEL_PATCH_SHA256}:${MENU_BUILDER_PATCH_SHA256}:${WRITE_BUFFERS_PATCH_SHA256}:${DISPLAY_TOPOLOGY_PATCH_SHA256}:${COCOA_STARTUP_PATCH_SHA256}:${OPENGL_TEARDOWN_PATCH_SHA256}:${OPENGL_VIEW_PATCH_SHA256}:${OPENGL_RETIRE_PATCH_SHA256}:${CHILD_VISIBILITY_PATCH_SHA256}:${SHEETNAVIGATION_PATCH_SHA256}:${PROPSHEET_PATCH_SHA256}:${DOCUMENTCAPTION_PATCH_SHA256}:${STATUSPANE_PATCH_SHA256}:${COM_PATCH_SHA256}:${SCRIPT_SHA256}"
 FILE_MANAGER_READY=true
 for ARCH in x86_64-windows i386-windows; do
     for MODULE in shell32.dll explorer.exe comdlg32.dll; do
         [ -f "${OUTPUT_DIR}/${ARCH}/${MODULE}" ] || FILE_MANAGER_READY=false
     done
 done
-if [ -f "${WINEMAC_OUTPUT}" ] && [ -f "${WIN32U_OUTPUT}" ] && [ -f "${NTDLL_OUTPUT}" ] && [ -f "${WINE_LOADER_OUTPUT}" ] && [ -f "${COMBASE_OUTPUT}" ] && [ -f "${COMCTL32_V6_OUTPUT}" ] && [ -f "${USER32_OUTPUT}" ] && [ -f "${MSXML3_OUTPUT}" ] && [ -f "${STAMP_FILE}" ] &&
+if [ -f "${WINEMAC_OUTPUT}" ] && [ -f "${WIN32U_OUTPUT}" ] && [ -f "${NTDLL_OUTPUT}" ] && [ -f "${WINE_LOADER_OUTPUT}" ] && [ -f "${COMBASE_OUTPUT}" ] && [ -f "${COMCTL32_V6_OUTPUT}" ] && [ -f "${USER32_OUTPUT}" ] && [ -f "${MSXML3_OUTPUT}" ] && [ -f "${WBEMPROX_OUTPUT}" ] && [ -f "${STAMP_FILE}" ] &&
    [ "${FILE_MANAGER_READY}" = true ] && [ "$(<"${STAMP_FILE}")" = "${BUILD_KEY}" ]; then
     echo "==> Patched Wine modules are up to date."
     exit 0
@@ -151,7 +154,9 @@ git -C "${SOURCE_DIR}" apply "${FONTLINK_PATCH}"
 git -C "${SOURCE_DIR}" apply --check "${SCREEN_READBACK_PATCH}"
 git -C "${SOURCE_DIR}" apply "${SCREEN_READBACK_PATCH}"
 git -C "${SOURCE_DIR}" apply --check "${MSXML_SCHEMA_PATCH}"
+git -C "${SOURCE_DIR}" apply --check "${WBEMPROX_PATCH}"
 git -C "${SOURCE_DIR}" apply "${MSXML_SCHEMA_PATCH}"
+git -C "${SOURCE_DIR}" apply "${WBEMPROX_PATCH}"
 git -C "${SOURCE_DIR}" apply --check "${MSXML_SERIALIZATION_PATCH}"
 git -C "${SOURCE_DIR}" apply "${MSXML_SERIALIZATION_PATCH}"
 git -C "${SOURCE_DIR}" apply --check "${PE_MAPPING_PATCH}"
@@ -244,6 +249,7 @@ make -C "${BUILD_DIR}" -j"${MAKE_JOBS}" \
     dlls/comctl32_v6/x86_64-windows/comctl32_v6.dll \
     dlls/user32/x86_64-windows/user32.dll \
     dlls/msxml3/x86_64-windows/msxml3.dll \
+    dlls/wbemprox/x86_64-windows/wbemprox.dll \
     dlls/shell32/x86_64-windows/shell32.dll \
     dlls/shell32/i386-windows/shell32.dll \
     dlls/comdlg32/x86_64-windows/comdlg32.dll \
@@ -261,11 +267,13 @@ cp "${BUILD_DIR}/dlls/combase/x86_64-windows/combase.dll" "${COMBASE_OUTPUT}.new
 cp "${BUILD_DIR}/dlls/comctl32_v6/x86_64-windows/comctl32_v6.dll" "${COMCTL32_V6_OUTPUT}.new"
 cp "${BUILD_DIR}/dlls/user32/x86_64-windows/user32.dll" "${USER32_OUTPUT}.new"
 cp "${BUILD_DIR}/dlls/msxml3/x86_64-windows/msxml3.dll" "${MSXML3_OUTPUT}.new"
+cp "${BUILD_DIR}/dlls/wbemprox/x86_64-windows/wbemprox.dll" "${WBEMPROX_OUTPUT}.new"
 # This is a Wine PE module, not Mach-O: verify architecture, do not codesign it.
 file "${COMBASE_OUTPUT}.new" | grep -q 'PE32+ executable.*x86-64'
 file "${COMCTL32_V6_OUTPUT}.new" | grep -q 'PE32+ executable.*x86-64'
 file "${USER32_OUTPUT}.new" | grep -q 'PE32+ executable.*x86-64'
 file "${MSXML3_OUTPUT}.new" | grep -q 'PE32+ executable.*x86-64'
+file "${WBEMPROX_OUTPUT}.new" | grep -q 'PE32+ executable.*x86-64'
 install_name_tool -id winemac.so "${WINEMAC_OUTPUT}.new"
 install_name_tool -id win32u.so "${WIN32U_OUTPUT}.new"
 install_name_tool -id ntdll.so "${NTDLL_OUTPUT}.new"
@@ -284,6 +292,7 @@ mv "${COMBASE_OUTPUT}.new" "${COMBASE_OUTPUT}"
 mv "${COMCTL32_V6_OUTPUT}.new" "${COMCTL32_V6_OUTPUT}"
 mv "${USER32_OUTPUT}.new" "${USER32_OUTPUT}"
 mv "${MSXML3_OUTPUT}.new" "${MSXML3_OUTPUT}"
+mv "${WBEMPROX_OUTPUT}.new" "${WBEMPROX_OUTPUT}"
 for ARCH in x86_64-windows i386-windows; do
     mkdir -p "${OUTPUT_DIR}/${ARCH}"
     for MODULE in shell32.dll explorer.exe comdlg32.dll; do
@@ -299,4 +308,4 @@ for ARCH in x86_64-windows i386-windows; do
 done
 printf '%s' "${BUILD_KEY}" > "${STAMP_FILE}"
 
-echo "==> Patched Wine components built: ${WINEMAC_OUTPUT}, ${WIN32U_OUTPUT}, ${NTDLL_OUTPUT}, ${WINE_LOADER_OUTPUT}, ${COMBASE_OUTPUT}, ${COMCTL32_V6_OUTPUT}, ${USER32_OUTPUT}, ${MSXML3_OUTPUT}"
+echo "==> Patched Wine components built: ${WINEMAC_OUTPUT}, ${WIN32U_OUTPUT}, ${NTDLL_OUTPUT}, ${WINE_LOADER_OUTPUT}, ${COMBASE_OUTPUT}, ${COMCTL32_V6_OUTPUT}, ${USER32_OUTPUT}, ${MSXML3_OUTPUT}, ${WBEMPROX_OUTPUT}"

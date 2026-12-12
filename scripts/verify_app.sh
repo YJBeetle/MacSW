@@ -20,6 +20,7 @@ COMBASE_MODULE="${RUNTIME_DIR}/lib/wine/x86_64-windows/combase.dll"
 COMCTL32_V6_MODULE="${RUNTIME_DIR}/lib/wine/x86_64-windows/comctl32_v6.dll"
 USER32_MODULE="${RUNTIME_DIR}/lib/wine/x86_64-windows/user32.dll"
 MSXML3_MODULE="${RUNTIME_DIR}/lib/wine/x86_64-windows/msxml3.dll"
+WBEMPROX_MODULE="${RUNTIME_DIR}/lib/wine/x86_64-windows/wbemprox.dll"
 NTDLL_UNIX="${RUNTIME_DIR}/lib/wine/x86_64-unix/ntdll.so"
 BRANDED_WINE_LOADER="${RUNTIME_DIR}/lib/wine/x86_64-unix/MacSW"
 WINE_LOADER_COMPAT="${RUNTIME_DIR}/lib/wine/x86_64-unix/wine"
@@ -153,6 +154,7 @@ test "$(/usr/libexec/PlistBuddy -c 'Print :WinePrintWindowImplementation' "${BUI
 test "$(/usr/libexec/PlistBuddy -c 'Print :WineFontLinkPatchSHA256' "${BUILD_MANIFEST}")" = "$(shasum -a 256 "${WORKSPACE_ROOT}/patches/wine-crossover/0012-win32u-preserve-custom-font-links.patch" | awk '{print $1}')"
 test "$(/usr/libexec/PlistBuddy -c 'Print :WineScreenReadbackPatchSHA256' "${BUILD_MANIFEST}")" = "$(shasum -a 256 "${WORKSPACE_ROOT}/patches/wine-crossover/0013-winemac-screen-readback.patch" | awk '{print $1}')"
 test "$(/usr/libexec/PlistBuddy -c 'Print :WineMSXMLSchemaPatchSHA256' "${BUILD_MANIFEST}")" = "$(shasum -a 256 "${WORKSPACE_ROOT}/patches/wine-crossover/0014-msxml-schema-cache-namespace.patch" | awk '{print $1}')"
+test "$(/usr/libexec/PlistBuddy -c 'Print :WineWbemproxPatchSHA256' "${BUILD_MANIFEST}")" = "$(shasum -a 256 "${WORKSPACE_ROOT}/patches/wine-crossover/0031-wbemprox-sw-empty-mac-address.patch" | awk '{print $1}')"
 test "$(/usr/libexec/PlistBuddy -c 'Print :WineMSXMLSerializationPatchSHA256' "${BUILD_MANIFEST}")" = "$(shasum -a 256 "${WORKSPACE_ROOT}/patches/wine-crossover/0020-msxml-preserve-empty-element-namespace.patch" | awk '{print $1}')"
 test "$(/usr/libexec/PlistBuddy -c 'Print :WinePEMappingPatchSHA256' "${BUILD_MANIFEST}")" = "$(shasum -a 256 "${WORKSPACE_ROOT}/patches/wine-crossover/0015-ntdll-probe-executable-file-mappings.patch" | awk '{print $1}')"
 test "$(/usr/libexec/PlistBuddy -c 'Print :WineWriteBuffersPatchSHA256' "${BUILD_MANIFEST}")" = "$(shasum -a 256 "${WORKSPACE_ROOT}/patches/wine-crossover/0019-ntdll-serialize-process-write-buffer-flush.patch" | awk '{print $1}')"
@@ -185,8 +187,11 @@ for SPEC in 'x86_64-windows shell32.dll WineShell32X64ModuleSHA256' \
     cmp "${WORKSPACE_ROOT}/dist/${WINEMAC_OUTPUT_NAME}/${ARCH}/${MODULE}" "${RUNTIME_DIR}/lib/wine/${ARCH}/${MODULE}"
 done
 test "$(/usr/libexec/PlistBuddy -c 'Print :WineMSXML3ModuleSHA256' "${BUILD_MANIFEST}")" = "$(shasum -a 256 "${MSXML3_MODULE}" | awk '{print $1}')"
+test "$(/usr/libexec/PlistBuddy -c 'Print :WineWbemproxModuleSHA256' "${BUILD_MANIFEST}")" = "$(shasum -a 256 "${WBEMPROX_MODULE}" | awk '{print $1}')"
 cmp "${WORKSPACE_ROOT}/dist/${WINEMAC_OUTPUT_NAME}/msxml3.dll" "${MSXML3_MODULE}"
+cmp "${WORKSPACE_ROOT}/dist/${WINEMAC_OUTPUT_NAME}/wbemprox.dll" "${WBEMPROX_MODULE}"
 file "${MSXML3_MODULE}" | grep -q 'PE32+ executable.*x86-64'
+file "${WBEMPROX_MODULE}" | grep -q 'PE32+ executable.*x86-64'
 test "$(/usr/libexec/PlistBuddy -c 'Print :WineMacOpenGLPatchSHA256' "${BUILD_MANIFEST}")" = "$(shasum -a 256 "${WORKSPACE_ROOT}/patches/wine-crossover/0004-winemac-preserve-front-buffer-flush.patch" | awk '{print $1}')"
 test "$(/usr/libexec/PlistBuddy -c 'Print :WineChildTopmostPatchSHA256' "${BUILD_MANIFEST}")" = "$(shasum -a 256 "${WORKSPACE_ROOT}/patches/wine-crossover/0005-win32u-ignore-child-topmost.patch" | awk '{print $1}')"
 test "$(/usr/libexec/PlistBuddy -c 'Print :WineMacSpacePatchSHA256' "${BUILD_MANIFEST}")" = "$(shasum -a 256 "${WORKSPACE_ROOT}/patches/wine-crossover/0006-winemac-preserve-solidworks-view-space.patch" | awk '{print $1}')"

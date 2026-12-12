@@ -102,15 +102,22 @@ struct MenuBarPanelView: View {
         HStack {
             MenuBarSettingsButton(beforeOpening: dismissPanel) {
                 Label("设置…", systemImage: "gearshape")
+                    .modifier(MenuBarFooterLabel())
             }
             Spacer()
-            Button("退出 MacSW") { NSApplication.shared.terminate(nil) }
-                .disabled(operationBlock != nil)
-                .help(operationBlock ?? "正常退出 MacSW。")
+            Button {
+                NSApplication.shared.terminate(nil)
+            } label: {
+                Text("退出 MacSW")
+                    .modifier(MenuBarFooterLabel())
+            }
+            .disabled(operationBlock != nil)
+            .help(operationBlock ?? "正常退出 MacSW。")
         }
-        .buttonStyle(.borderless)
-        .foregroundStyle(.secondary)
-        .padding(.top, 3)
+        .buttonStyle(.plain)
+        .padding(.horizontal, -6)
+        .padding(.top, -1)
+        .padding(.bottom, -4)
     }
 
     private var actions: some View {
@@ -459,10 +466,8 @@ private struct MenuBarActionRow: View {
 }
 
 private struct MenuBarActionLabel: View {
-    @Environment(\.isEnabled) private var isEnabled
     @ScaledMetric(relativeTo: .body) private var symbolWidth = 18.0
     @ScaledMetric(relativeTo: .body) private var columnSpacing = 7.0
-    @State private var isHovering = false
 
     let title: String
     let systemImage: String
@@ -480,17 +485,37 @@ private struct MenuBarActionLabel: View {
         .padding(.horizontal, 8)
         .padding(.vertical, large ? 9 : 5)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .foregroundStyle(tint)
-        .background(RoundedRectangle(cornerRadius: 6).fill(background))
-        .contentShape(Rectangle())
-        .onHover { isHovering = $0 }
+        .modifier(MenuBarHighlight())
         .accessibilityElement(children: .combine)
+    }
+}
+
+private struct MenuBarFooterLabel: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+            .padding(.horizontal, 6)
+            .padding(.vertical, 4)
+            .modifier(MenuBarHighlight(normalTint: .secondary))
+    }
+}
+
+private struct MenuBarHighlight: ViewModifier {
+    @Environment(\.isEnabled) private var isEnabled
+    @State private var isHovering = false
+    var normalTint: Color = .primary
+
+    func body(content: Content) -> some View {
+        content
+            .foregroundStyle(tint)
+            .background(RoundedRectangle(cornerRadius: 6).fill(background))
+            .contentShape(Rectangle())
+            .onHover { isHovering = $0 }
     }
 
     private var highlighted: Bool { isEnabled && isHovering }
     private var tint: Color {
         if highlighted { return Color(nsColor: .selectedTextColor) }
-        return isEnabled ? .primary : Color(nsColor: .disabledControlTextColor)
+        return isEnabled ? normalTint : Color(nsColor: .disabledControlTextColor)
     }
     private var background: Color {
         highlighted ? Color(nsColor: .selectedTextBackgroundColor) : .clear
