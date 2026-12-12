@@ -1,0 +1,6 @@
+(version 1)
+(allow default)
+; These parameters are supplied by the lab builder.
+(deny file-write*
+    (subpath (param "MACSW_PRODUCTION_SUPPORT"))
+    (subpath "/Applications/MacSW.app"))
