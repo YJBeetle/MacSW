@@ -3,6 +3,7 @@ import MacSWCore
 import SwiftUI
 
 struct MenuBarPanelView: View {
+    let closePopover: () -> Void
     @ObservedObject var runtime: RuntimeStore
     @ObservedObject var licenseServer: LicenseServerStore
     @ObservedObject var updater: AppUpdater
@@ -20,7 +21,8 @@ struct MenuBarPanelView: View {
 
     private static let tick = Timer.publish(every: 2, on: .main, in: .common).autoconnect()
 
-    init(runtime: RuntimeStore, licenseServer: LicenseServerStore, updater: AppUpdater) {
+    init(runtime: RuntimeStore, licenseServer: LicenseServerStore, updater: AppUpdater, closePopover: @escaping () -> Void) {
+        self.closePopover = closePopover
         self.runtime = runtime
         self.licenseServer = licenseServer
         self.updater = updater
@@ -35,21 +37,23 @@ struct MenuBarPanelView: View {
             } else if let failureNotice {
                 statusNotice(failureNotice.summary, detail: failureNotice.detail)
             }
-            Text(solidWorksStatus)
-                .font(.callout)
-                .foregroundStyle(.secondary)
             Divider()
             actions
             Divider()
             processSection
+            Divider()
+            footer
         }
-        .padding(12)
+        .padding(14)
         .frame(width: 326, alignment: .leading)
+        .fixedSize(horizontal: false, vertical: true)
+        // AppKit resizes the popover. Animating the stack as well moves the header.
+        .animation(nil, value: showsProcesses)
         .background(MenuBarWindowReader { panelWindow = $0 })
         .task { await refresh() }
         .onChange(of: showsDiagnostics) { _ in diagnosticsCopied = nil }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { notification in
-            // MenuBarExtra can retain its view while hidden, so .task alone
+            // NSPopover can retain its view while hidden, so .task alone
             // does not guarantee a fresh observation on every reopening.
             guard let window = notification.object as? NSWindow,
                   window === panelWindow, window.isVisible else { return }
@@ -58,7 +62,7 @@ struct MenuBarPanelView: View {
         }
         .onReceive(Self.tick) { _ in
             // 面板收起即停止轮询：直接看承载窗口的可见性，
-            // MenuBarExtra 的窗口关闭不保证会触发 onDisappear。
+            // NSPopover 的窗口关闭不保证会触发 onDisappear。
             guard panelWindow?.isVisible == true, !isRefreshing else { return }
             Task { await refresh() }
         }
@@ -73,18 +77,34 @@ struct MenuBarPanelView: View {
     }
 
     private var header: some View {
-        HStack(spacing: 8) {
-            Text("MacSW").font(.system(size: 13, weight: .semibold))
-            Text(BuildInfo.appVersion)
-                .font(.caption)
-                .foregroundStyle(.tertiary)
-            Spacer()
-            MenuBarSettingsButton(beforeOpening: dismissPanel) {
-                Image(systemName: "gearshape").font(.body)
-                    .accessibilityLabel("设置")
+        HStack(spacing: 10) {
+            Image(nsImage: NSApplication.shared.applicationIconImage)
+                .resizable().frame(width: 38, height: 38)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text("MacSW").font(.headline)
+                    Text(BuildInfo.appVersion).font(.caption).foregroundStyle(.secondary)
+                }
+                Text(solidWorksStatus).font(.callout).foregroundStyle(.secondary)
             }
-            .help("设置")
         }
+        .padding(.vertical, 2)
+    }
+
+    private var footer: some View {
+        HStack {
+            MenuBarSettingsButton(beforeOpening: dismissPanel) {
+                Label("设置…", systemImage: "gearshape")
+            }
+            Spacer()
+            Button("退出 MacSW") { NSApplication.shared.terminate(nil) }
+                .disabled(operationBlock != nil)
+                .help(operationBlock ?? "正常退出 MacSW。")
+        }
+        .buttonStyle(.borderless)
+        .foregroundStyle(.secondary)
+        .padding(.top, 3)
     }
 
     private var actions: some View {
@@ -143,11 +163,6 @@ struct MenuBarPanelView: View {
                 .disabled(operationBlock != nil)
                 .help(operationBlock ?? "请求 SOLIDWORKS 正常退出。")
             }
-            MenuBarActionRow(title: "退出 MacSW", systemImage: "power") {
-                NSApplication.shared.terminate(nil)
-            }
-            .disabled(operationBlock != nil)
-            .help(operationBlock ?? "正常退出 MacSW。")
         }
     }
 
@@ -327,13 +342,8 @@ struct MenuBarPanelView: View {
         RunLoop.main.add(timer, forMode: .common)
     }
 
-    /// 面板由系统托管，先按 Escape 的语义让它自己收起；仍可见时再隐藏。
     private func dismissPanel() {
-        guard let panel = panelWindow else { return }
-        panel.cancelOperation(nil)
-        DispatchQueue.main.async {
-            if panel.isVisible { panel.orderOut(nil) }
-        }
+        closePopover()
     }
 
     /// 面板可见时每两秒刷新；只用 ps、端口及原生 health 请求，不启动 Wine。

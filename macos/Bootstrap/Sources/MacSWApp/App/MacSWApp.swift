@@ -4,9 +4,11 @@ import MacSWCore
 import SwiftUI
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    var statusController: MenuBarController?
     static weak var updater: AppUpdater?
     static weak var fileOpener: FileOpenController?
     func applicationDidFinishLaunching(_ notification: Notification) {
+        statusController?.install()
         Self.updater?.start()
         let shell = AppShell.shared
         NSApp.setActivationPolicy(shell.activationPolicyAtLaunch)
@@ -77,6 +79,7 @@ struct MacSWApplication: App {
         let fileOpener = FileOpenController(runtime: runtime, bootstrap: bootstrap, updater: updater)
         _fileOpener = StateObject(wrappedValue: fileOpener)
         AppDelegate.fileOpener = fileOpener
+        appDelegate.statusController = MenuBarController(runtime: runtime, licenseServer: licenseServer, updater: updater)
         AppShell.shared.configure {
             AnyView(UpdateGuardedBootstrap(store: bootstrap, runtime: runtime, updater: updater))
         }
@@ -89,10 +92,11 @@ struct MacSWApplication: App {
     }
 
     var body: some Scene {
-        MenuBarExtra("MacSW", systemImage: "cube.fill") {
-            MenuBarPanelView(runtime: runtime, licenseServer: licenseServer, updater: updater)
+        // Keep Settings from becoming the launch scene on macOS 13 and 14.
+        // MenuBarController owns the only visible status item.
+        MenuBarExtra("MacSW", systemImage: "cube.fill", isInserted: .constant(false)) {
+            EmptyView()
         }
-        .menuBarExtraStyle(.window)
 
         Settings {
             SettingsView(
