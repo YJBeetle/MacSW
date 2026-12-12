@@ -32,7 +32,15 @@ public final class RegistryService: @unchecked Sendable {
     /// 只在安装环境准备阶段写入。这些设置属于同一套 SOLIDWORKS/Wine 兼容配置，
     /// 合并成一次导入，避免为每个值单独启动 Wine，也不在日常启动时重复迁移已有容器。
     public func configureSolidWorksCompatibility(prefix: URL) async throws {
-        try await write(Self.solidWorksCompatibilityAssignments, prefix: prefix)
+        try await write(Self.installationAssignments, prefix: prefix)
+    }
+
+    static func displayAssignments(retina: Bool) -> [RegistryAssignment] {
+        [
+            RegistryAssignment(key: macShortcutKey, name: "RetinaMode", value: retina ? "Y" : "N"),
+            RegistryAssignment(key: #"HKCU\Control Panel\Desktop"#, name: "LogPixels",
+                               dwordValue: retina ? 192 : 96)
+        ]
     }
 
     public func macShortcutsEnabled(prefix: URL) async throws -> Bool {
@@ -94,7 +102,7 @@ public final class RegistryService: @unchecked Sendable {
         }
         var assignments = Self.appleFontAssignments(existingTahomaLinks: existingLinks)
         assignments += try await missingHanFallbacks(prefix: prefix)
-        try await write(assignments + Self.solidWorksCompatibilityAssignments, prefix: prefix)
+        try await write(assignments + Self.installationAssignments, prefix: prefix)
         return .enabled
     }
 
@@ -342,6 +350,10 @@ public final class RegistryService: @unchecked Sendable {
     }
 
     static let serviceKey = "HKLM\\SOFTWARE\\WOW6432Node\\FLEXlm License Manager"
+
+    private static var installationAssignments: [RegistryAssignment] {
+        solidWorksCompatibilityAssignments + displayAssignments(retina: AppPreferences.retinaEnabled())
+    }
 
     static let solidWorksCompatibilityAssignments = [
         RegistryAssignment(

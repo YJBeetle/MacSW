@@ -3,6 +3,16 @@ import XCTest
 @testable import MacSWCore
 
 final class RegistryServiceTests: XCTestCase {
+    func testDisplayModePairsMacDriverWithDesktopDPI() throws {
+        for (enabled, mode, dpi) in [(true, "Y", "000000c0"), (false, "N", "00000060")] {
+            let values = RegistryService.displayAssignments(retina: enabled)
+            XCTAssertEqual(values.count, 2)
+            let text = try RegistryService.registryFileText(values)
+            XCTAssertTrue(text.contains("[HKEY_CURRENT_USER\\Software\\Wine\\Mac Driver]\r\n\"RetinaMode\"=\"\(mode)\""))
+            XCTAssertTrue(text.contains("[HKEY_CURRENT_USER\\Control Panel\\Desktop]\r\n\"LogPixels\"=dword:\(dpi)"))
+        }
+    }
+
     func testDirectWriteFallbackOnlyFillsMissingUIFamily() throws {
         let fallbacks = RegistryService.directWriteHanFallbacks
         XCTAssertEqual(fallbacks.map(\.name), ["Microsoft YaHei UI", "MS Gothic"])

@@ -29,9 +29,18 @@ NSUnbufferedIO=YES swift test \
     --config-path "${SWIFT_CONFIG_DIR}" \
     --security-path "${SWIFT_SECURITY_DIR}"
 
-# Match the shared CLI's own test entry point: its smoke suites import
-# helpers through the repository's tests namespace.
+# Local and release checks default to full discovery. Daily builds exercise
+# the installed launcher, CLI transports, daemon lifecycle and runtime plan.
 (
     cd "${WORKSPACE_ROOT}/Dependencies/SWCLI"
-    PYTHONPATH="${PWD}/src" python3 -m unittest discover -s tests -p 'test_*.py'
+    case "${MACSW_SWCLI_TESTS:-full}" in
+        full) PYTHONPATH="$PWD/src" python3 -m unittest discover -s tests -p 'test_*.py' ;;
+        host)
+            PYTHONPATH="$PWD/src:$PWD/tests" python3 -m unittest \
+                test_installed_command test_cli test_protocol test_secure_transport \
+                test_daemon test_daemon_manager test_background_runtime test_host_processes \
+                test_runtime_state test_export_validation test_runtime_sets test_mcp
+            ;;
+        *) echo "Unknown MACSW_SWCLI_TESTS mode" >&2; exit 2 ;;
+    esac
 )

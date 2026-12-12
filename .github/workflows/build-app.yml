@@ -3,6 +3,10 @@ name: Build & Package MacSW.app
 on:
   workflow_dispatch:
     inputs:
+      full_swcli_tests:
+        description: 'Run all pinned SWCLI tests in addition to MacSW checks'
+        type: boolean
+        default: false
       verify_solidworks:
         description: 'Install/restore SOLIDWORKS and run the selected runtime tests'
         type: boolean
@@ -115,11 +119,13 @@ jobs:
         id: test-dependencies
         run: |
           python3 -m venv .venv
-          .venv/bin/python -m pip install './Dependencies/SWCLI[mcp]' 'cryptography==50.0.2' 'PyYAML>=6,<7'
+          .venv/bin/python -m pip install --editable './Dependencies/SWCLI[mcp]' 'cryptography==50.0.2' 'PyYAML>=6,<7'
           echo "${GITHUB_WORKSPACE}/.venv/bin" >> "$GITHUB_PATH"
 
       - name: Run unit tests
         id: unit-tests
+        env:
+          MACSW_SWCLI_TESTS: ${{ (startsWith(github.ref, 'refs/tags/') || inputs.full_swcli_tests || inputs.runtime_profile == 'release-candidate' || inputs.runtime_profile == 'hidden-release' || inputs.runtime_profile == 'hidden-full') && 'full' || 'host' }}
         run: make test
 
       - name: Summarize unit check results

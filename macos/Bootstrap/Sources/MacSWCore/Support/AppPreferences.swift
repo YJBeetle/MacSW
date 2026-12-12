@@ -2,6 +2,13 @@ import Foundation
 
 /// 应用级偏好的单一来源：键名与默认值只在这里定义一次。
 public enum AppPreferences {
+    public static let retinaKey = "MacSW.retinaEnabled"
+    public static let retinaDefault = true
+
+    public static func retinaEnabled(defaults: UserDefaults = .standard) -> Bool {
+        defaults.object(forKey: retinaKey) as? Bool ?? retinaDefault
+    }
+
     public static let autoLaunchSolidWorksKey = "MacSW.autoLaunchSolidWorks"
 
     /// 打开 MacSW 只为了看状态和改设置，因此默认不自动拉起 SOLIDWORKS。

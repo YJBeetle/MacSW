@@ -6,6 +6,14 @@ final class AppPreferencesTests: XCTestCase {
     private var suiteName: String!
     private var suite: UserDefaults!
 
+    func testRetinaDefaultsOnAndRespectsExplicitOptOut() {
+        XCTAssertTrue(AppPreferences.retinaEnabled(defaults: suite))
+        suite.set(false, forKey: AppPreferences.retinaKey)
+        XCTAssertFalse(AppPreferences.retinaEnabled(defaults: suite))
+        suite.set(true, forKey: AppPreferences.retinaKey)
+        XCTAssertTrue(AppPreferences.retinaEnabled(defaults: suite))
+    }
+
     override func setUpWithError() throws {
         suiteName = "MacSW-Preferences-\(UUID().uuidString)"
         suite = UserDefaults(suiteName: suiteName)

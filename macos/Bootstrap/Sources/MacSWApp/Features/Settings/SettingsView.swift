@@ -24,6 +24,7 @@ struct SettingsView: View {
     @ObservedObject var resourceMonitor: SolidWorksResourceMonitorStore
     @ObservedObject var keyboardShortcuts: WineKeyboardShortcutStore
     @AppStorage(AppPreferences.autoLaunchSolidWorksKey) private var autoLaunchSolidWorks = AppPreferences.autoLaunchSolidWorksDefault
+    @AppStorage(AppPreferences.retinaKey) private var retinaEnabled = AppPreferences.retinaDefault
     @ObservedObject private var navigation = SettingsNavigation.shared
     @State private var runtimeAction: String?
 
@@ -88,6 +89,10 @@ struct SettingsView: View {
     private var personalizationSection: some View {
         Section("个性化") {
             Toggle("启动 MacSW 时自动启动 SOLIDWORKS", isOn: $autoLaunchSolidWorks)
+            Toggle("高清显示（Retina）", isOn: $retinaEnabled)
+                .disabled(mutationsBlocked)
+            Text("重新启动 MacSW 后生效。开启使用 192 DPI，关闭恢复 96 DPI。首次切换后可能需要调整窗口大小。")
+                .font(.caption).foregroundStyle(.secondary)
             Toggle(isOn: macShortcutMapping) {
                 HStack(spacing: 8) {
                     Text("在 Wine 中使用 Mac 风格快捷键")

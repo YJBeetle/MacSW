@@ -69,7 +69,7 @@ final class RuntimeFontPreparationTests: XCTestCase {
         )
 
         await runtime.startup(autoLaunch: false)
-        XCTAssertTrue(runtime.statusMessage.contains("检查苹方字体链接失败"))
+        XCTAssertTrue(runtime.statusMessage.contains("准备显示和字体设置失败"))
         try await runtime.ensureFontLinkPrepared()
         let count = await calls.count
         XCTAssertEqual(count, 2)
