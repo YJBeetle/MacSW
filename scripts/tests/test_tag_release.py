@@ -89,6 +89,58 @@ class VersionTagTests(unittest.TestCase):
                 self.assertRaisesRegex(RuntimeError, "actual version-tag push"):
             source.resolve_source("123")
 
+    def test_preview_waits_for_build_and_acceptance_waits_for_both_profiles(self):
+        sha, tag = "a" * 40, "v1.2.3"
+        run = {"path": ".github/workflows/build-app.yml", "head_sha": sha, "head_branch": tag,
+               "status": "pending", "event": "push", "repository": {"full_name": source.REPOSITORY},
+               "head_repository": {"full_name": source.REPOSITORY}}
+        done = dict(run, status="completed", conclusion="success")
+        built = {"total_count": 2, "jobs": jobs()[:2]}
+        with patch.object(source.policy, "source_versions", return_value={}), \
+                patch.object(source.time, "sleep") as sleep, patch.object(source, "api", side_effect=[
+                    subprocess.TimeoutExpired("gh", 60), run, {"total_count": 0, "jobs": []}, run, built,
+                    run, done, {"total_count": 4, "jobs": jobs()}]):
+            source.wait_for_build("123", sha, tag, complete=False)
+            source.wait_for_build("123", sha, tag, complete=True)
+            self.assertEqual(sleep.call_count, 3)
+        with self.assertRaises(RuntimeError):
+            source.validate_run(run, sha, release_tag=tag)
+        for responses, complete in [([done, built], True), ([dict(done, conclusion="failure")], False),
+                                    ([run, {"total_count": 1, "jobs": jobs()[:1]}], False),
+                                    ([dict(run, head_sha="b" * 40)], False)]:
+            with patch.object(source.policy, "source_versions", return_value={}), \
+                    patch.object(source, "api", side_effect=responses), self.assertRaises(RuntimeError):
+                source.wait_for_build("123", sha, tag, complete=complete)
+
+    def test_finalize_preserves_zip_and_rejects_changed_build_or_missing_receipts(self):
+        sha, tag = "a" * 40, "v1.2.3"
+        original = {"name": "MacSW-macOS-App", "expired": False, "id": 8, "digest": "sha256:" + "a" * 64}
+        data = {"total_count": 1, "artifacts": [original]}
+        proof = {"source_commit": sha, "release_tag": tag, "build_run_id": "123",
+                 "artifact_id": 8, "artifact_digest": original["digest"],
+                 "runtime_verification": {"required": True, "result": "pending"}}
+        with tempfile.TemporaryDirectory() as directory, patch.object(source, "wait_for_build") as wait, \
+                patch.object(source, "recheck_live_tag"), patch.object(source, "api", return_value=data), \
+                patch.object(source.policy, "source_versions", return_value={"MACSW_TAG_RUNTIME_PROFILE": "hidden-release"}):
+            root = Path(directory)
+            path = root / "provenance.json"
+            path.write_text(json.dumps(proof))
+            archive = root / "MacSW-1.2.3-macOS-signed.zip"
+            archive.write_bytes(b"original")
+            original["id"] = 9
+            with self.assertRaisesRegex(RuntimeError, "changed"):
+                source.finish_candidate(root, "123", sha, tag)
+            original["id"] = 8
+            with self.assertRaisesRegex(RuntimeError, "Both original"):
+                source.finish_candidate(root, "123", sha, tag)
+            self.assertEqual(json.loads(path.read_text()), proof)
+            with patch.object(source, "runtime_proofs", return_value={"verified": True}):
+                source.finish_candidate(root, "123", sha, tag)
+            wait.assert_called_with("123", sha, tag, complete=True)
+            self.assertEqual(json.loads(path.read_text())["runtime_verification"]["result"],
+                             "visible-smoke-and-hidden-release-passed")
+            self.assertEqual(archive.read_bytes(), b"original")
+
     def test_live_tag_rechecked_after_approval_including_annotated_tags(self):
         target = {"object": {"type": "commit", "sha": "a" * 40}}
         with patch.object(source.policy, "validate_tag"), patch.object(source, "api", side_effect=[
@@ -243,6 +295,10 @@ class PublisherBindingTests(unittest.TestCase):
         rows = [{"name": name, "conclusion": "success"} for name in
                 ("verify-source", "sign-and-notarize", "verify-signed-bootstrap")]
         publisher.validate_signing_run(record, rows)
+        publisher.validate_signing_run(record, rows + [{"name": "accept-candidate", "conclusion": "success"}])
+        for result in ("failure", "skipped", "cancelled", None):
+            with self.assertRaises(RuntimeError):
+                publisher.validate_signing_run(record, rows + [{"name": "accept-candidate", "conclusion": result}])
         with self.assertRaises(RuntimeError):
             publisher.validate_signing_run(record, rows[1:])
         with self.assertRaises(RuntimeError):
@@ -283,6 +339,12 @@ class PublisherBindingTests(unittest.TestCase):
     def test_daily_master_build_does_not_enter_signing_or_publication_chain(self):
         text = (PROJECT / ".github/workflows/sign-app.yml").read_text()
         trigger = text.split("  workflow_run:", 1)[1].split("\npermissions:", 1)[0]
+        self.assertIn("types: [in_progress]", trigger)
+        self.assertLess(text.index("id: preview"), text.index("  verify-signed-bootstrap:"))
+        acceptance = text.split("  accept-candidate:", 1)[1]
+        self.assertIn("needs: [verify-source, verify-signed-bootstrap]", acceptance)
+        self.assertLess(acceptance.index("--finish-candidate"), acceptance.index("uses: actions/upload-artifact"))
+        self.assertNotIn("secrets.", acceptance)
         self.assertIn("branches: ['v*']", trigger)
         self.assertNotIn("master", trigger.split("branches:", 1)[1])
         self.assertIn("github.event.workflow_run.event == 'push'", text)

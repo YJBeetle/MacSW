@@ -97,11 +97,12 @@ def validate_signing_run(record, jobs):
             record.get('repository', {}).get('full_name') != REPOSITORY or
             record.get('head_repository', {}).get('full_name') != REPOSITORY or
             not re.fullmatch(r'[0-9a-f]{40}', record.get('head_sha', '')) or
-            len(jobs) not in (2, 3) or len({j['name'] for j in jobs}) != len(jobs)
+            len(jobs) not in (2, 3, 4) or len({j['name'] for j in jobs}) != len(jobs)
             or {j['name'] for j in jobs} not in
                 ({'sign-and-notarize', 'verify-signed-bootstrap'},
-                 {'verify-source', 'sign-and-notarize', 'verify-signed-bootstrap'})
-            or (record.get('event') == 'workflow_run' and len(jobs) != 3) or
+                 {'verify-source', 'sign-and-notarize', 'verify-signed-bootstrap'},
+                 {'verify-source', 'sign-and-notarize', 'verify-signed-bootstrap', 'accept-candidate'})
+            or (record.get('event') == 'workflow_run' and len(jobs) < 3) or
             any(j['conclusion'] != 'success' for j in jobs)):
         raise RuntimeError('Both trusted signing and macOS 15 bootstrap jobs must pass')
 

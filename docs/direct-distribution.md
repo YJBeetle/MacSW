@@ -87,7 +87,7 @@ GitHub artifact 摘要、最终包 SHA-256、版本和 Ed25519 更新签名。�
 重启及迁移端到端验收通过。发布前仍需该项验证，不以单测或公证替代。
 
 目标是 Mac App Store 之外的直接分发，而非 App Store 沙盒或商店上传。
-`sign-app.yml` 可手动签发，或在版本 tag 完整构建／双档验收后自动签发；它本身
+`sign-app.yml` 可手动签发，或在版本 tag 构建通过后与双档实测并行签发；它本身
 生成 CI candidate，由后续发布工作流消费。不修改本机主 App 或主容器。
 
 ## 签发前的保护
@@ -147,14 +147,15 @@ ad-hoc 签名，不跳过公证。
 1. 无秘密政策 job 从可信 master 运行，检查仓库、tag／源码版本、精确 SHA 和
    master 可达祖先；未经验证的任意 tag 不得读取安装凭据。
 2. 保留日常单元测试与 Build & package，并使用同轮原始 App，在独立 runner 上
-   跑可见冒烟、隐藏 full/all。两档证据路径与 artifact 按 profile 区分，不相互覆盖。
-3. Build workflow 完成后触发签名 workflow。先由无秘密 `verify-source` 从 master
-   校验源 run，再 checkout 精确 tag SHA 及其固定 SWCLI 子模块，核 App 身份、
-   原 artifact 摘要和两份 runtime 回执。不能使用 `workflow_run` 默认分支的
-   `GITHUB_SHA` 代替被验收的 tag SHA。tag 路径禁止 `skip_runtime_check`。
-4. 进入 `macsw-release` environment 后再次核对 live tag，防止审批等待期间移动；
-   之后执行原有 Developer ID、原语、公证、staple、Sparkle 签名与独立 bootstrap。
-   environment 若配置人工审批，仍按 GitHub 的保护要求等待，自动化不会绕过。
+   跑可见冒烟和 tag 配置指定的隐藏测试。
+3. Build workflow 开始时触发签发工作流。无签名凭据的 `verify-source` 等待 tag
+   政策和构建通过，核对精确 tag SHA、App 身份及原 artifact 摘要。日常 master
+   构建不触发签发。tag 路径禁止 `skip_runtime_check`。
+4. 在 `macsw-release` 环境中复核 live tag，执行 Developer ID 签名、公证、staple
+   和 Sparkle 签名。可从 Actions 下载 `MacSW-Developer-ID-candidate-preview`。
+   此时验收可能失败，预览包不进入 Releases 或自动更新。macOS 15 新容器验证
+   通过后，`accept-candidate` 等待同一次构建成功，复核双档测试步骤和报告，
+   补全 provenance.json，保留已公证 ZIP 的原始字节。
 5. 原发布器消费此签名 run 的原包，分别绑定 workflow 自身 SHA 与 payload 源 SHA，
    再核双档原始证据、tag 和 artifact 摘要。tag 路径读取源 tag 的配置、公钥、说明
    和 SWCLI gitlink 对应计划，允许 master 在耗时验收期间继续推进；不会读取

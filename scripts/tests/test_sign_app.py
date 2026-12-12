@@ -997,7 +997,7 @@ class CredentialTests(unittest.TestCase):
         self.assertIn("NOTARY_KEY_ID: ${{ vars.NOTARY_KEY_ID }}", workflow)
         self.assertIn("NOTARY_ISSUER_ID: ${{ vars.NOTARY_ISSUER_ID }}", workflow)
         signing_job = workflow.split("  verify-signed-bootstrap:", 1)[0]
-        self.assertEqual(workflow.count("uses: actions/upload-artifact@v7"), 4)
+        self.assertEqual(workflow.count("uses: actions/upload-artifact@v7"), 5)
         uploads = signing_job.split("uses: actions/upload-artifact@v7")[1:]
         self.assertEqual(len(uploads), 3)
         for upload in uploads:
