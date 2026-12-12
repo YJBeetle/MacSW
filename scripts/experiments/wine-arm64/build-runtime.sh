@@ -58,11 +58,15 @@ CFLAGS="-O2" LDFLAGS="-Wl,-headerpad_max_install_names" \
     --without-v4l2 --without-wayland --without-x \
     ac_cv_lib_soname_vulkan=libvulkan.1.dylib
 
-make -j"${MAKE_JOBS:-3}" \
-    dlls/winemac.drv/winemac.so \
-    dlls/win32u/win32u.so \
-    dlls/msxml3/aarch64-windows/msxml3.dll \
-    dlls/msxml3/i386-windows/msxml3.dll
+# Match the mainline SW UI modules as well as the XML save path.
+pe_modules=(msxml3 user32 comctl32_v6)
+targets=(dlls/winemac.drv/winemac.so dlls/win32u/win32u.so)
+for arch in aarch64-windows i386-windows; do
+    for module in "${pe_modules[@]}"; do
+        targets+=("dlls/$module/$arch/$module.dll")
+    done
+done
+make -j"${MAKE_JOBS:-3}" "${targets[@]}"
 
 for source in dlls/winemac.drv/winemac.so dlls/win32u/win32u.so; do
     name="${source##*/}"
@@ -78,11 +82,13 @@ for source in dlls/winemac.drv/winemac.so dlls/win32u/win32u.so; do
 done
 
 for arch in aarch64-windows i386-windows; do
-    source="dlls/msxml3/$arch/msxml3.dll"
-    if [[ "$arch" == aarch64-windows ]]; then
-        /usr/bin/file "$source" | grep -q 'PE32+ executable.*Aarch64'
-    else
-        /usr/bin/file "$source" | grep -q 'PE32 executable.*Intel 80386'
-    fi
-    cp "$source" "$wine/lib/wine/$arch/msxml3.dll"
+    for module in "${pe_modules[@]}"; do
+        source="dlls/$module/$arch/$module.dll"
+        if [[ "$arch" == aarch64-windows ]]; then
+            /usr/bin/file "$source" | grep -q 'PE32+ executable.*Aarch64'
+        else
+            /usr/bin/file "$source" | grep -q 'PE32 executable.*Intel 80386'
+        fi
+        cp "$source" "$wine/lib/wine/$arch/$module.dll"
+    done
 done

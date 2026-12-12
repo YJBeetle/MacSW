@@ -1,6 +1,6 @@
 # Wine 11.23 ARM64 本机实验
 
-实验 App 使用 Wine 11.23、FEX 和官方 Wine Mono 11.3.0。验证目标是现有 x64 SOLIDWORKS 能否在 macOS 原生 ARM64 Wine 中启动。实验包基于预编译的 ARM64 Wine/FEX，并从同版本 Wine 源码重建带 MacSW 补丁的 winemac、win32u 和 ARM64／x86 msxml3。实验代码位于独立分支，未接入发布构建。
+实验 App 使用 Wine 11.23、FEX 和官方 Wine Mono 11.3.0。验证目标是现有 x64 SOLIDWORKS 能否在 macOS 原生 ARM64 Wine 中启动。实验包基于预编译的 ARM64 Wine/FEX，并从同版本 Wine 源码重建带 MacSW 补丁的 winemac、win32u 和 ARM64／x86 的 msxml3、user32、comctl32_v6。实验代码位于独立分支，未接入发布构建。
 
 ## 准备
 
@@ -13,6 +13,12 @@
 用 App ID `com.yjbeetle.macsw.winearm64lab.loader` 的 macOS 开发描述文件签名。该文件必须授权 Cross-architecture Compatibility Framework 并覆盖本机。用 `python3 lab.py sign-loader "$lab" --profile "$profile"` 签名。当本机有多个证书都与描述文件匹配时，用 `--identity` 指定 Xcode 为实验描述文件选择的证书 SHA‑1。
 
 在宿主终端调用实验 App 的 `Contents/Resources/run version` 和 `run probe`，分别核对 Wine 版本、x64 探针结果和 FEX 加载。探针通过后，先确认克隆已退出，再用 `python3 lab.py prepare-clone "$lab"` 只在克隆注册表中设置 AMD64 与 x86 的 FEX 加载器并拷贝相应 DLL。执行 `run upgrade` 更新克隆的 Wine 内置组件和 Mono。运行 `run solidworks` 或打开实验 App 启动克隆中的 SOLIDWORKS。若要复测打开和重开，把独立样件副本存为 `data/shares/Wine1123Probe.SLDPRT`，等主窗口出现后执行 `run cad-probe`。以 `evidence/` 中的日志为准。用 `run stop` 或只针对实验前缀的 wineserver 停止克隆进程。
+
+## 与主线对齐显示设置
+
+v0.2.7 的 Wine 补丁 0027 至 0030 涉及主题状态栏、文档标题按钮、工作表导航和属性页。更新实验 App 后应先在停用的克隆中执行 `run upgrade`，再核对 `system32` 的 user32、msxml3 和 WinSxS 中 ARM64 的 comctl32 与实验包的对应模块一致。WinSxS 中的文件名为 `comctl32.dll`，包内对应 `comctl32_v6.dll`。检查运行中 SOLIDWORKS 的实际加载路径，避免只检查构建目录。
+
+对比高清显示时，从同一份正式容器继承 `RetinaMode=Y`、`LogPixels=192` 和 `ThemeActive=1`。实验入口不经过 MacSW 设置页。开始计时前检查窗口 DPI、视口大小和实际 OpenGL 渲染器，记录 SWCLI 版本与样件哈希。
 
 ## 本机结果
 
