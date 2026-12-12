@@ -187,7 +187,7 @@ def validate_candidate(candidate, archive, values, sha, *, source_public_key=Non
             raise RuntimeError('Candidate identity differs from the reviewed source')
     provenance = json.loads((candidate / 'provenance.json').read_text())
     tag_release = provenance.get('release_tag')
-    runtime_result = (signing.runtime_result(signing.tag_runtime_profile(values)) if tag_release else 'visible-smoke-passed')
+    runtime_result = (signing.runtime_result(signing.policy.release_profiles(values, sha)) if tag_release else 'visible-smoke-passed')
     if (provenance.get('repository') != REPOSITORY or provenance.get('source_commit') != sha or
             (tag_release and tag_release != 'v' + version) or
             provenance.get('runtime_verification') != {'required': True, 'result': runtime_result}):
@@ -332,14 +332,14 @@ def publish(signing_run_id, output):
     build_id = str(provenance['build_run_id'])
     build = api(f'{ROOT}/actions/runs/{build_id}')
     signing.validate_run(build, sha, release_tag=release_tag)
-    hidden_profile = signing.tag_runtime_profile(values)
+    profiles = signing.policy.release_profiles(values, sha) if release_tag else ()
     signing.validate_jobs(collection(f'{ROOT}/actions/runs/{build_id}/jobs', 'jobs'),
-                          release_tag=release_tag, hidden_profile=hidden_profile)
+                          release_tag=release_tag, profiles=profiles)
     if release_tag:
         actual_profiles = signing.runtime_proofs(
             collection(f'{ROOT}/actions/runs/{build_id}/artifacts', 'artifacts'), output, build_id, sha,
-            plan=signing.source_runtime_plan(sha) if hidden_profile == "hidden-full" else None,
-            hidden_profile=hidden_profile)
+            plan=signing.source_runtime_plan(sha) if "hidden-full" in profiles else None,
+            profiles=profiles)
         if provenance.get('runtime_profiles') != actual_profiles:
             raise RuntimeError('Runtime profile proofs differ from signing provenance')
     original = select_artifact(collection(f'{ROOT}/actions/runs/{build_id}/artifacts', 'artifacts'),

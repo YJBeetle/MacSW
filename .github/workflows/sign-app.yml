@@ -260,7 +260,7 @@ jobs:
           name: MacSW-Developer-ID-candidate-preview
           path: ${{ runner.temp }}/candidate
           digest-mismatch: error
-      - name: Require both original runtime reports for the same tag build
+      - name: Require all selected runtime reports for the same tag build
         if: needs.verify-source.outputs.release_tag != ''
         env:
           GH_TOKEN: ${{ github.token }}

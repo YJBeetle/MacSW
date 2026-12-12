@@ -131,7 +131,7 @@ class VersionTagTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "changed"):
                 source.finish_candidate(root, "123", sha, tag)
             original["id"] = 8
-            with self.assertRaisesRegex(RuntimeError, "Both original"):
+            with self.assertRaisesRegex(RuntimeError, "Missing required original"):
                 source.finish_candidate(root, "123", sha, tag)
             self.assertEqual(json.loads(path.read_text()), proof)
             with patch.object(source, "runtime_proofs", return_value={"verified": True}):
@@ -149,6 +149,32 @@ class VersionTagTests(unittest.TestCase):
         with patch.object(source.policy, "validate_tag"), patch.object(source, "api", return_value=target), \
                 self.assertRaisesRegex(RuntimeError, "moved"):
             source.recheck_live_tag("v1.2.3", "b" * 40)
+
+    def test_desktop_release_selects_hidden_only_for_runtime_changes(self):
+        previous = {"APP_VERSION": "1.2.3", "SWCLI_SOURCE_COMMIT": "c" * 40}
+        values = dict(previous, APP_VERSION="1.2.4", MACSW_TAG_RUNTIME_PROFILE="desktop-auto")
+        for path, extra, hidden in [
+                ("docs/test.md", {}, False), ("macos/Bootstrap/Sources/MacSWApp/Menu.swift", {}, False),
+                ("patches/wine-crossover/test.patch", {}, True), ("native/renderer.c", {}, True),
+                ("scripts/swcli/swcli", {}, True), ("Dependencies/SWCLI", {}, True),
+                ("config/versions.env", {"WINE_VERSION": "12.0"}, True),
+                ("config/versions.env", {"SWCLI_SOURCE_COMMIT": "d" * 40}, True)]:
+            with self.subTest(path=path, extra=extra), patch.object(policy, "source_versions", return_value=previous), \
+                    patch.object(policy, "git", side_effect=["v1.2.3", "a"*40, path]):
+                expected = ("visible-release", "hidden-release") if hidden else ("visible-release",)
+                self.assertEqual(policy.release_profiles(dict(values, **extra), "b"*40), expected)
+        with patch.object(policy, "git", side_effect=subprocess.CalledProcessError(1, "git")):
+            self.assertEqual(policy.release_profiles(values, "b"*40), ("visible-release", "hidden-release"))
+
+    def test_visible_release_cannot_be_replaced_by_visible_smoke(self):
+        rows = jobs()[:3]
+        with self.assertRaises(RuntimeError):
+            source.validate_jobs(rows, release_tag="v1.2.3", profiles=("visible-release",))
+        rows[2]["name"] = "SOLIDWORKS installation & runtime (visible-release)"
+        rows[2]["steps"][0]["name"] = "Visible SOLIDWORKS release modeling"
+        source.validate_jobs(rows, release_tag="v1.2.3", profiles=("visible-release",))
+        with self.assertRaises(RuntimeError):
+            source.validate_jobs(rows, release_tag="v1.2.3", profiles=("visible-release", "hidden-release"))
 
     def test_both_profiles_and_secret_free_policy_are_mandatory_for_tag_signing(self):
         source.validate_jobs(jobs(), release_tag="v1.2.3")
@@ -177,11 +203,11 @@ class RuntimeProofTests(unittest.TestCase):
         rows = jobs()
         rows[-1]["name"] = "SOLIDWORKS installation & runtime (hidden-release)"
         rows[-1]["steps"][0]["name"] = "Hidden SOLIDWORKS release smoke"
-        source.validate_jobs(rows, release_tag="v0.2.3", hidden_profile="hidden-release")
+        source.validate_jobs(rows, release_tag="v0.2.3", profiles=("visible-smoke", "hidden-release"))
         with self.assertRaises(RuntimeError):
-            source.validate_jobs(jobs(), release_tag="v0.2.3", hidden_profile="hidden-release")
+            source.validate_jobs(jobs(), release_tag="v0.2.3", profiles=("visible-smoke", "hidden-release"))
         with self.assertRaises(RuntimeError):
-            source.validate_jobs(rows, release_tag="v0.2.3", hidden_profile="hidden-release",
+            source.validate_jobs(rows, release_tag="v0.2.3", profiles=("visible-smoke", "hidden-release"),
                                  skip_runtime_check=True)
         cases = ["native-model", "polygon-model"]
         record = {"completed": True, "phase": "completed", "profile": "hidden-release",
@@ -198,6 +224,22 @@ class RuntimeProofTests(unittest.TestCase):
                                                        "plane": "front", "reverse": False, "success": True,
                                                        "file_sha256": "c" * 64, "reopened_geometry": {}}]}}
         source.validate_runtime_report(record, "hidden-release")
+        desktop = copy.deepcopy(record)
+        desktop.update(profile="visible-release", session_policy="single-visible-release",
+                       coverage={"visible": "native-model-and-one-polygon-save-reopen-and-read-only-open"},
+                       renderer_request="auto", visible_smoke=self.visible()["visible_smoke"])
+        del desktop["release_renderer"]
+        for key in ("host", "host_after"):
+            desktop["release_model"][key]["visible"] = True
+            desktop["visible_smoke"][key] = dict(desktop["release_model"][key])
+        source.validate_runtime_report(desktop, "visible-release")
+        for field in ("visible_smoke", "release_model"):
+            with self.assertRaises(RuntimeError):
+                source.validate_runtime_report(dict(desktop, **{field: {}}), "visible-release")
+        for key in ("host", "host_after"):
+            desktop["visible_smoke"][key]["process_id"] += 1
+        with self.assertRaises(RuntimeError):
+            source.validate_runtime_report(desktop, "visible-release")
         for key, value in (("host_process_exited", False), ("release_renderer", {"process_id": 645}),
                            ("diagnostic_set", "native"), ("full_acceptance_eligible", True),
                            ("renderer_request", "auto")):

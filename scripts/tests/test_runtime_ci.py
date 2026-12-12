@@ -212,14 +212,14 @@ class RuntimeWorkflowTests(unittest.TestCase):
         self.assertIn("timeout-minutes: 330", diagnostic)
         self.assertNotIn("runtime_suite", self.workflow)
         self.assertNotIn("visible+hidden", self.workflow)
-        self.assertIn("options: [visible-smoke, release-candidate, hidden-release, hidden-full]", self.workflow)
+        self.assertIn("options: [visible-smoke, visible-release, release-candidate, hidden-release, hidden-full]", self.workflow)
         self.assertIn("default: visible-smoke", self.workflow)
         for selected in (step, diagnostic):
             self.assertIn("--renderer '${{ inputs.runtime_renderer || 'auto' }}'", selected)
         self.assertLess(ci.VISIBLE_TIMEOUT_SECONDS + ci.STARTUP_TIMEOUT_SECONDS + 30 + 120, 30 * 60)
         self.assertLess(ci.SETS_TIMEOUT_SECONDS["full"], 330 * 60)
         self.assertIn("matrix:", self.runtime)
-        self.assertIn('["visible-smoke","hidden-release"]', self.runtime)
+        self.assertIn('["visible-release","hidden-release"]', self.runtime)
         smoke = self.runtime.split("- name: Hidden SOLIDWORKS release smoke", 1)[1].split("- name: Hidden SOLIDWORKS verification", 1)[0]
         self.assertIn("matrix.profile == 'hidden-release'", smoke)
         self.assertIn("--profile hidden-release --renderer software", smoke)
@@ -1255,6 +1255,36 @@ class RuntimeAdapterTests(unittest.TestCase):
         self.assertEqual(gate.record["session_policy"], "fresh-per-test-set")
         self.assertEqual(gate.record["full_acceptance_eligible"], diagnostic_set is None)
         self.assertEqual(gate.record["budgets_seconds"]["test_set"], ci.SET_TIMEOUT_SECONDS["full"])
+
+    def test_visible_release_models_before_smoke_stops_same_daemon(self):
+        gate = ci.RuntimeGate(self.app, self.root / "evidence", profile="visible-release")
+        self.install_modeling_samples(gate.prefix)
+        host = {"process_id": 123, "platform": "macos-wine", "visible": True,
+                "owned_by_daemon": True, "shared_interactive": False}
+        scripts = []
+
+        def command(args, **kwargs):
+            scripts.append(Path(args[1]).name)
+            output = Path(args[args.index("--output-dir") + 1])
+            proof = {"host": host, "host_after": host, "state": "completed", "success": True,
+                     "request_timeout_seconds": ci.REQUEST_TIMEOUT_SECONDS, "cleanup_errors": []}
+            if scripts[-1] == ci.RELEASE_MODEL_GATE:
+                (output / "modeling.json").write_text(json.dumps(proof))
+            else:
+                (output / "visible.json").write_text(json.dumps(dict(proof, profile="visible-open")))
+
+        with patch.object(gate, "verify_bitmap_driver"), patch.object(gate, "start", return_value=host) as start, \
+                patch.object(ci, "HostMetrics"), patch.object(gate, "command", side_effect=command), \
+                patch.object(gate, "windows_path", return_value="Q:\\part"), patch.object(gate, "host", return_value=host), \
+                patch.object(gate, "capture_sw_window"), patch.object(gate, "collect_evidence"), \
+                patch.object(gate, "finish_visible_daemon") as finish:
+            gate.run()
+        start.assert_called_once_with("visible")
+        finish.assert_called_once_with()
+        self.assertEqual(scripts, [ci.RELEASE_MODEL_GATE, ci.VISIBLE_GATE])
+        self.assertEqual(gate.record["session_policy"], "single-visible-release")
+        self.assertEqual(gate.record["release_model"]["host"], gate.record["visible_smoke"]["host"])
+        self.assertTrue(gate.record["completed"])
 
     def test_visible_smoke_is_the_default_and_needs_only_a_part(self):
         gate = ci.RuntimeGate(self.app, self.root / "evidence")

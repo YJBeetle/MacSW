@@ -23,9 +23,9 @@ on:
         type: boolean
         default: false
       runtime_profile:
-        description: 'Visible smoke (default), both release checks, or hidden diagnostics'
+        description: 'Visible smoke (default), desktop modeling, both release checks or hidden diagnostics'
         type: choice
-        options: [visible-smoke, release-candidate, hidden-release, hidden-full]
+        options: [visible-smoke, visible-release, release-candidate, hidden-release, hidden-full]
         default: visible-smoke
       diagnostic_test_set:
         description: 'Manual hidden-full diagnosis only; selected sets do not count as full acceptance'
@@ -84,13 +84,16 @@ jobs:
     if: ${{ github.repository == 'YJBeetle/MacSW' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && !github.event.deleted }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    outputs:
+      profiles: ${{ steps.policy.outputs.profiles }}
     steps:
       - uses: actions/checkout@v7
         with:
           ref: master
           fetch-depth: 0
           persist-credentials: false
-      - run: python3 scripts/ci/tag-policy.py
+      - id: policy
+        run: python3 scripts/ci/tag-policy.py
 
   checks:
     name: Lightweight checks
@@ -125,7 +128,7 @@ jobs:
       - name: Run unit tests
         id: unit-tests
         env:
-          MACSW_SWCLI_TESTS: ${{ (startsWith(github.ref, 'refs/tags/') || inputs.full_swcli_tests || inputs.runtime_profile == 'release-candidate' || inputs.runtime_profile == 'hidden-release' || inputs.runtime_profile == 'hidden-full') && 'full' || 'host' }}
+          MACSW_SWCLI_TESTS: ${{ (startsWith(github.ref, 'refs/tags/') || inputs.full_swcli_tests || inputs.runtime_profile == 'visible-release' || inputs.runtime_profile == 'release-candidate' || inputs.runtime_profile == 'hidden-release' || inputs.runtime_profile == 'hidden-full') && 'full' || 'host' }}
         run: make test
 
       - name: Summarize unit check results
@@ -418,7 +421,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        profile: ${{ fromJSON((startsWith(github.ref, 'refs/tags/v') || inputs.runtime_profile == 'release-candidate') && '["visible-smoke","hidden-release"]' || format('["{0}"]', inputs.runtime_profile || 'visible-smoke')) }}
+        profile: ${{ fromJSON(startsWith(github.ref, 'refs/tags/v') && needs.tag-policy.outputs.profiles || inputs.runtime_profile == 'release-candidate' && '["visible-release","hidden-release"]' || format('["{0}"]', inputs.runtime_profile || 'visible-smoke')) }}
     runs-on: macos-15
     timeout-minutes: 360
     permissions:
@@ -599,6 +602,17 @@ jobs:
             --profile visible-smoke \
             --renderer '${{ inputs.runtime_renderer || 'auto' }}'
 
+      - name: Visible SOLIDWORKS release modeling
+        id: visible-release
+        if: env.MACSW_VERIFY_SOLIDWORKS == 'true' && (inputs.runtime_stage || 'full') == 'full' && matrix.profile == 'visible-release'
+        timeout-minutes: 65
+        run: |
+          .venv/bin/python scripts/ci/verify-runtime.py \
+            --app "$RUNNER_TEMP/MacSW-runtime/MacSW.app" \
+            --evidence "$RUNNER_TEMP/MacSW-runtime/evidence/${{ matrix.profile }}" \
+            --profile visible-release \
+            --renderer '${{ inputs.runtime_renderer || 'auto' }}'
+
       - name: Hidden SOLIDWORKS release smoke
         id: hidden-release
         if: env.MACSW_VERIFY_SOLIDWORKS == 'true' && (inputs.runtime_stage || 'full') == 'full' && matrix.profile == 'hidden-release'
@@ -704,6 +718,7 @@ jobs:
             --stage "save-base=${{ steps.save-base.outcome || 'skipped' }}" \
             --stage "prepare-fixtures=${{ steps.prepare-fixtures.outcome || 'skipped' }}" \
             --stage "visible-smoke=${{ steps.visible-smoke.outcome || 'skipped' }}" \
+            --stage "visible-release=${{ steps.visible-release.outcome || 'skipped' }}" \
             --stage "hidden-release=${{ steps.hidden-release.outcome || 'skipped' }}" \
             --stage "hidden-full=${{ steps.hidden-full.outcome || 'skipped' }}" \
             --stage "cleanup=${{ steps.cleanup-runtime.outcome || 'skipped' }}" \

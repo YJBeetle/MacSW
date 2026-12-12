@@ -1,4 +1,4 @@
-"""Run lightweight visible smoke, or opt-in hidden CAD diagnostics.
+"""Run desktop release checks, visible smoke or hidden CAD verification.
 
 No CAD test operations or geometry assertions belong here. Shared gate scripts
 and assertions live in the pinned SWCLI submodule. Paths are converted by the
@@ -618,8 +618,7 @@ class RuntimeGate:
     def __init__(self, app, evidence, suite="full", renderer="auto", mode=None,
                  profile="visible-smoke", diagnostic_set=None, diagnostic_visible=False):
         # Retain the explicit suite/mode library interface for existing callers.
-        # CLI/workflows expose only the two named profiles below.
-        if profile not in (None, "visible-smoke", "hidden-release", "hidden-full"):
+        if profile not in (None, "visible-smoke", "visible-release", "hidden-release", "hidden-full"):
             raise ValueError("Unknown runtime profile")
         self.profile = profile
         if diagnostic_set and (profile != "hidden-full" or diagnostic_set not in
@@ -1013,7 +1012,7 @@ class RuntimeGate:
         self.phase("completed")
 
     def run(self):
-        if self.profile == "visible-smoke":
+        if self.profile in ("visible-smoke", "visible-release"):
             self.run_visible()
         elif self.profile == "hidden-release":
             self.run_release_model()
@@ -1022,26 +1021,33 @@ class RuntimeGate:
         else:
             self.run_sets()
 
+    def check_release_model(self, mode, host):
+        self.record["session_policy"] = f"single-{mode}-release"
+        self.record["suite"] = "release"
+        self.record["coverage"] = {mode: "native-model-and-one-polygon-save-reopen"}
+        self.record["budgets_seconds"]["release_model"] = RELEASE_MODEL_TIMEOUT_SECONDS
+        self.phase(mode + ".release-model")
+        output = self.cwd / mode / "release-model"
+        output.mkdir(parents=True, exist_ok=False)
+        with HostMetrics(self, mode):
+            self.command([sys.executable, PROJECT / "scripts/ci" / RELEASE_MODEL_GATE,
+                          "--output-dir", output, "--host-output-dir", self.windows_path(output),
+                          "--cli-command", self.cli, "--endpoint", self.env["SWCLI_ENDPOINT"],
+                          "--request-timeout", str(REQUEST_TIMEOUT_SECONDS)],
+                         timeout=RELEASE_MODEL_TIMEOUT_SECONDS)
+        self.same_host(host)
+        proof = runtime_record(output / "modeling.json", mode + " release model")
+        if (proof.get("state") != "completed" or proof.get("success") is not True
+                or proof.get("host") != host or proof.get("host_after") != host):
+            raise RuntimeError("Release model failed or changed host")
+        self.record["release_model"] = proof
+
     def run_release_model(self):
         mode = "hidden"
         self.verify_bitmap_driver()
         host = self.start(mode)
-        self.record["session_policy"] = "single-hidden-release"
-        self.record["suite"] = "release"
-        self.record["coverage"] = {mode: "native-model-and-one-polygon-save-reopen"}
-        self.record["budgets_seconds"]["release_model"] = RELEASE_MODEL_TIMEOUT_SECONDS
-        self.phase("hidden.release-model")
-        output = self.cwd / mode / "release-model"
-        output.mkdir(parents=True, exist_ok=False)
         try:
-            with HostMetrics(self, mode):
-                self.command([sys.executable, PROJECT / "scripts/ci" / RELEASE_MODEL_GATE,
-                              "--output-dir", output, "--host-output-dir", self.windows_path(output),
-                              "--cli-command", self.cli, "--endpoint", self.env["SWCLI_ENDPOINT"],
-                              "--request-timeout", str(REQUEST_TIMEOUT_SECONDS)],
-                             timeout=RELEASE_MODEL_TIMEOUT_SECONDS)
-            self.same_host(host)
-            self.record["release_model"] = runtime_record(output / "modeling.json", "Hidden release model")
+            self.check_release_model(mode, host)
             self.command([self.cli, "daemon", "stop", "--json"])
             self.finish_visible_daemon()
             log = self.evidence / "hidden-daemon.log"
@@ -1140,10 +1146,13 @@ class RuntimeGate:
         self.record["session_policy"] = "single-visible-smoke"
         self.record["coverage"] = {"visible": "read-only-open-inspect-close"}
         self.record["budgets_seconds"]["visible_smoke"] = VISIBLE_TIMEOUT_SECONDS
-        self.phase("visible.visible-smoke")
         output = self.cwd / "visible/visible-smoke"
         output.mkdir(parents=True, exist_ok=True)
         try:
+            if self.profile == "visible-release":
+                self.check_release_model("visible", host)
+                self.record["coverage"]["visible"] += "-and-read-only-open"
+            self.phase("visible.visible-smoke")
             with HostMetrics(self, "visible"):
                 self.capture_sw_window("visible", "start")
                 self.command([sys.executable, script, "--output-dir", output,
@@ -1289,7 +1298,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--app", type=Path)
     parser.add_argument("--evidence", type=Path)
-    parser.add_argument("--profile", choices=("visible-smoke", "hidden-release", "hidden-full"), default="visible-smoke")
+    parser.add_argument("--profile", choices=("visible-smoke", "visible-release", "hidden-release", "hidden-full"), default="visible-smoke")
     parser.add_argument("--renderer", choices=("auto", "software"), default="auto")
     parser.add_argument("--diagnostic-set", choices=("drawing-save", "drawing-save-as", "drawings", "drawing-copy-first", "drawing-copy-reopen", "drawing-reopen-no-inspect", "drawing-native-reopen"),
                         help="Focused manual diagnosis only; never full acceptance")
@@ -1299,10 +1308,11 @@ def main():
     parser.add_argument("--check-shared-gates", action="store_true")
     args = parser.parse_args()
     if args.check_shared_gates:
-        if args.profile == "visible-smoke":
+        if args.profile in ("visible-smoke", "visible-release"):
             shared_visible_gate()
+        if args.profile == "visible-smoke":
             return
-        if args.profile == "hidden-release":
+        if args.profile in ("visible-release", "hidden-release"):
             for path in (PROJECT / "scripts/ci" / RELEASE_MODEL_GATE,
                          PROJECT / "Dependencies/SWCLI/scripts/ci/verify-modeling.py"):
                 if not path.is_file() or path.is_symlink():
