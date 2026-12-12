@@ -16,11 +16,127 @@ index 102a5b7..d039c54 100644
      - (void)applicationDidFinishLaunching:(NSNotification *)notification
      {
          CGDisplayRegisterReconfigurationCallback(DisplayReconfigCallback, NULL);
+diff --git a/dlls/win32u/font.c b/dlls/win32u/font.c
+index 933901d..55b06ee 100644
+--- a/dlls/win32u/font.c
++++ b/dlls/win32u/font.c
+@@ -539,7 +539,9 @@ HKEY reg_create_key( HKEY root, const WCHAR *name, ULONG name_len,
+     attr.Length = sizeof(attr);
+     attr.RootDirectory = root;
+     attr.ObjectName = &nameW;
+-    attr.Attributes = 0;
++    /* Rebinding a display slot must open its link, not the previous source.
++     * NtCreateKey passes OPEN_LINK through to the server as an option only. */
++    attr.Attributes = (options & REG_OPTION_OPEN_LINK) ? OBJ_OPENLINK : 0;
+     attr.SecurityDescriptor = NULL;
+     attr.SecurityQualityOfService = NULL;
+
+@@ -560,6 +562,7 @@ HKEY reg_create_key( HKEY root, const WCHAR *name, ULONG name_len,
+         {
+             unsigned int subkey_options = options;
+             if (i < len) subkey_options &= ~(REG_OPTION_CREATE_LINK | REG_OPTION_OPEN_LINK);
++            attr.Attributes = (subkey_options & REG_OPTION_OPEN_LINK) ? OBJ_OPENLINK : 0;
+             nameW.Buffer = (WCHAR *)name + pos;
+             nameW.Length = (i - pos) * sizeof(WCHAR);
+             status = NtCreateKey( &ret, MAXIMUM_ALLOWED, &attr, 0, NULL, subkey_options, disposition );
 diff --git a/dlls/winemac.drv/display.c b/dlls/winemac.drv/display.c
-index 2b2c55d..c66d2e3 100644
 --- a/dlls/winemac.drv/display.c
 +++ b/dlls/winemac.drv/display.c
-@@ -1039,7 +1039,23 @@ void macdrv_displays_changed(const macdrv_event *event)
+@@ -280,7 +280,7 @@
+ }
+
+
+-static struct display_mode_descriptor* create_original_display_mode_descriptor(CGDirectDisplayID displayID)
++static struct display_mode_descriptor* read_original_display_mode_descriptor(CGDirectDisplayID displayID)
+ {
+     static const char display_key_format[] =
+         "\\Registry\\Machine\\Software\\Wine\\Mac Driver\\Initial Display Mode\\Display 0x%08x";
+@@ -341,7 +341,7 @@
+     double mode_refresh;
+     CFStringRef mode_pixel_encoding;
+
+-    if (!desc)
++    if (!mode || !desc)
+         return FALSE;
+
+     if (CGDisplayModeGetWidth(mode) != desc->width ||
+@@ -364,6 +364,7 @@
+         return FALSE;
+
+     mode_pixel_encoding = CGDisplayModeCopyPixelEncoding(mode);
++    if (!mode_pixel_encoding) return FALSE;
+     if (!CFEqual(mode_pixel_encoding, desc->pixel_encoding))
+     {
+         CFRelease(mode_pixel_encoding);
+@@ -374,7 +375,49 @@
+     return TRUE;
+ }
+
++
++/* The volatile initial-mode key covers only displays present at server
++ * startup. A newly connected Retina display can become primary, and the
++ * built-in panel may gain or lose the menu-bar strip at the same time.
++ * Use the current 2x desktop mode consistently for enumeration and DCs.
++ * Keep the saved mode for non-HiDPI mode switches and leave it untouched. */
++static struct display_mode_descriptor *create_original_display_mode_descriptor(CGDirectDisplayID id)
++{
++    struct display_mode_descriptor *desc;
++    CGDisplayModeRef mode;
++    CFStringRef encoding;
+
++    init_original_display_mode();
++    if (!retina_enabled || !(mode = CGDisplayCopyDisplayMode(id)))
++        return read_original_display_mode_descriptor(id);
++
++    if (!CGDisplayModeIsUsableForDesktopGUI(mode) ||
++        CGDisplayModeGetPixelWidth(mode) != 2 * CGDisplayModeGetWidth(mode) ||
++        CGDisplayModeGetPixelHeight(mode) != 2 * CGDisplayModeGetHeight(mode) ||
++        !(encoding = CGDisplayModeCopyPixelEncoding(mode)))
++    {
++        CGDisplayModeRelease(mode);
++        return read_original_display_mode_descriptor(id);
++    }
++
++    desc = malloc(sizeof(*desc));
++    if (desc)
++    {
++        desc->width = CGDisplayModeGetWidth(mode);
++        desc->height = CGDisplayModeGetHeight(mode);
++        desc->pixel_width = CGDisplayModeGetPixelWidth(mode);
++        desc->pixel_height = CGDisplayModeGetPixelHeight(mode);
++        desc->io_flags = CGDisplayModeGetIOFlags(mode);
++        desc->refresh = CGDisplayModeGetRefreshRate(mode);
++        if (!desc->refresh) desc->refresh = 60;
++        desc->pixel_encoding = encoding;
++    }
++    else CFRelease(encoding);
++    CGDisplayModeRelease(mode);
++    return desc;
++}
++
++
+ static int get_default_bpp(void)
+ {
+     static int cached;
+@@ -662,7 +705,7 @@
+     {
+         struct display_mode_descriptor* desc = create_original_display_mode_descriptor(kCGDirectMainDisplay);
+         CGDisplayModeRef mode = CGDisplayCopyDisplayMode(kCGDirectMainDisplay);
+-        BOOL new_value = display_mode_matches_descriptor(mode, desc);
++        BOOL new_value = mode ? display_mode_matches_descriptor(mode, desc) : retina_on;
+
+         CGDisplayModeRelease(mode);
+         free_display_mode_descriptor(desc);
+@@ -1027,6 +1070,8 @@
+ {
+     HWND hwnd = NtUserGetDesktopWindow();
+
++    if (!event->displays_changed.activating) macdrv_reset_device_metrics();
++
+     /* A system display change will get delivered to all GUI-attached threads,
+        so the desktop-window-owning thread will get it and all others should
+        ignore it.  A synthesized display change event due to activation
+@@ -1034,7 +1079,23 @@
         process it (by sending it to the desktop window). */
      if (event->displays_changed.activating ||
          NtUserGetWindowThread(hwnd, NULL) == GetCurrentThreadId())

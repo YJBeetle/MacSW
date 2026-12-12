@@ -1,6 +1,7 @@
 /* Manual hotplug regression. Move the window to an external display,
  * maximize it, unplug/reconnect that display, then close the window.
  * --maximize-secondary places this window on the rightmost non-primary display.
+ * --round-trip waits for removal then three stable samples at the original geometry.
  * Exit 0 requires a topology change and WM_DISPLAYCHANGE.
  */
 #define UNICODE
@@ -13,6 +14,10 @@ static unsigned int notifications, topology_changes;
 static int previous_count;
 static RECT previous_virtual;
 static HWND probe_window;
+static BOOL round_trip, primary_ok, saw_removal, saw_return;
+static int initial_count, initial_width, initial_height;
+static RECT initial_virtual;
+static unsigned int stable_samples;
 
 static BOOL CALLBACK monitor(HMONITOR mon, HDC dc, LPRECT rect, LPARAM unused)
 {
@@ -20,7 +25,17 @@ static BOOL CALLBACK monitor(HMONITOR mon, HDC dc, LPRECT rect, LPARAM unused)
     (void)rect;
     (void)unused;
     MONITORINFOEXW info = { .cbSize = sizeof(info) };
-    GetMonitorInfoW(mon, (MONITORINFO *)&info);
+    if (!GetMonitorInfoW(mon, (MONITORINFO *)&info)) return FALSE;
+    if (info.dwFlags & MONITORINFOF_PRIMARY)
+    {
+        DEVMODEW current = { .dmSize = sizeof(current) };
+        primary_ok = wcscmp(info.szDevice, L"WinDisc") &&
+                     EnumDisplaySettingsW(info.szDevice, ENUM_CURRENT_SETTINGS, &current) &&
+                     current.dmPelsWidth == (DWORD)GetSystemMetrics(SM_CXSCREEN) &&
+                     current.dmPelsHeight == (DWORD)GetSystemMetrics(SM_CYSCREEN);
+        printf("primary-device=%ls valid=%d mode=%lux%lu\n", info.szDevice, primary_ok,
+               current.dmPelsWidth, current.dmPelsHeight);
+    }
     printf("monitor=%lx rect=%ld,%ld,%ld,%ld work=%ld,%ld,%ld,%ld\n",
            info.dwFlags, info.rcMonitor.left, info.rcMonitor.top, info.rcMonitor.right, info.rcMonitor.bottom,
            info.rcWork.left, info.rcWork.top, info.rcWork.right, info.rcWork.bottom);
@@ -73,14 +88,32 @@ static void snapshot(const char *reason)
         printf("window=%ld,%ld,%ld,%ld maximized=%d\n",
                window.left, window.top, window.right, window.bottom, IsZoomed(probe_window));
     }
-    EnumDisplayMonitors(NULL, NULL, monitor, 0);
+    primary_ok = FALSE;
+    if (!EnumDisplayMonitors(NULL, NULL, monitor, 0)) primary_ok = FALSE;
+    if (round_trip)
+    {
+        int width = GetSystemMetrics(SM_CXSCREEN), height = GetSystemMetrics(SM_CYSCREEN);
+        if (!initial_count)
+        {
+            initial_count = count;
+            initial_width = width;
+            initial_height = height;
+            initial_virtual = current;
+        }
+        if (count < initial_count && primary_ok) saw_removal = TRUE;
+        saw_return = saw_removal && primary_ok && count == initial_count &&
+                     width == initial_width && height == initial_height && EqualRect(&current, &initial_virtual);
+        if (!saw_return) stable_samples = 0;
+        else if (!strcmp(reason, "timer") && ++stable_samples == 3 && notifications)
+            PostMessageW(probe_window, WM_CLOSE, 0, 0);
+    }
     fflush(stdout);
 }
 static LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM w, LPARAM l)
 {
     switch (msg) {
     case WM_CREATE:
-        SetTimer(hwnd, 1, 5000, NULL);
+        SetTimer(hwnd, 1, round_trip ? 1000 : 5000, NULL);
         snapshot("create");
         break;
     case WM_TIMER:
@@ -96,7 +129,8 @@ static LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM w, LPARAM l)
     case WM_DESTROY:
         printf("result topology_changes=%u notifications=%u\n", topology_changes, notifications);
         fflush(stdout);
-        PostQuitMessage(topology_changes && notifications ? 0 : 1);
+        PostQuitMessage(topology_changes && notifications &&
+                        (!round_trip || (saw_return && stable_samples >= 3)) ? 0 : 1);
         break;
     }
     return DefWindowProcW(hwnd, msg, w, l);
@@ -105,9 +139,10 @@ int main(int argc, char **argv)
 {
     BOOL maximize_secondary = argc == 2 && !strcmp(argv[1], "--maximize-secondary");
     struct secondary_display selected = {0};
-    if (argc > 2 || (argc == 2 && !maximize_secondary))
+    round_trip = argc == 2 && !strcmp(argv[1], "--round-trip");
+    if (argc > 2 || (argc == 2 && !maximize_secondary && !round_trip))
     {
-        fprintf(stderr, "Usage: %s [--maximize-secondary]\n", argv[0]);
+        fprintf(stderr, "Usage: %s [--maximize-secondary|--round-trip]\n", argv[0]);
         return 2;
     }
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
