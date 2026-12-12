@@ -1,0 +1,11 @@
+--- a/dlls/comctl32/status.c
++++ b/dlls/comctl32/status.c
+@@ -151,6 +151,8 @@
+     {
+         int themePart = SP_PANE;
+ 
++        if (part->style & SBT_NOBORDERS) return;
++
+         if ((GetWindowLongW(infoPtr->Self, GWL_STYLE) & SBARS_SIZEGRIP)
+             && (infoPtr->simple || (itemID == (infoPtr->numParts - 1))))
+             themePart = SP_GRIPPERPANE;
