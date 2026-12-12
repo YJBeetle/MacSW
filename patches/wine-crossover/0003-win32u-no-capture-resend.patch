@@ -36,3 +36,78 @@ index d2ddf12..7eac954 100644
 +extern BOOL compat_no_capture_resend;
  extern BOOL decorated_mode;
  extern BOOL use_egl;
+diff --git a/dlls/win32u/defwnd.c b/dlls/win32u/defwnd.c
+--- a/dlls/win32u/defwnd.c
++++ b/dlls/win32u/defwnd.c
+@@ -682,7 +682,7 @@
+ static void sys_command_size_move( HWND hwnd, WPARAM wparam )
+ {
+     DWORD msg_pos = NtUserGetMessagePos();
+-    BOOL thickframe, drag_full_windows = TRUE, moved = FALSE;
++    BOOL thickframe, drag_full_windows = TRUE, moved = FALSE, track_sizing;
+     RECT sizing_rect, mouse_rect, orig_rect;
+     UINT hittest = wparam & 0x0f;
+     UINT syscommand = wparam & 0xfff0;
+@@ -783,22 +783,28 @@
+     /* repaint the window before moving it around */
+     NtUserRedrawWindow( hwnd, NULL, 0, RDW_UPDATENOW | RDW_ALLCHILDREN );
+
++    track_sizing = compat_no_capture_resend && !parent && syscommand == SC_SIZE &&
++                   drag_full_windows && (wparam & 0x0f);
+     send_message( hwnd, WM_ENTERSIZEMOVE, 0, 0 );
+     set_capture_window( hwnd, GUI_INMOVESIZE, NULL );
+
+     for (;;)
+     {
++        BOOL track_capture;
+         int dx = 0, dy = 0;
+
+         if (!NtUserGetMessage( &msg, 0, 0, 0 )) break;
+         if (NtUserCallMsgFilter( &msg, MSGF_SIZE )) continue;
+
+-        /* Exit on button-up, Return, or Esc */
+-        if (msg.message == WM_LBUTTONUP ||
+-            (msg.message == WM_KEYDOWN && (msg.wParam == VK_RETURN || msg.wParam == VK_ESCAPE)))
++        /* A move can be lost while the frame is releasing capture. Finish
++         * an active mouse resize at the actual button-up coordinates. */
++        if (msg.message == WM_LBUTTONUP)
++        {
++            if (!track_sizing || !moved || msg.hwnd != hwnd || get_capture() != hwnd) break;
++        }
++        else if (msg.message == WM_KEYDOWN && (msg.wParam == VK_RETURN || msg.wParam == VK_ESCAPE))
+             break;
+-
+-        if (msg.message != WM_KEYDOWN && msg.message != WM_MOUSEMOVE)
++        else if (msg.message != WM_KEYDOWN && msg.message != WM_MOUSEMOVE)
+         {
+             NtUserTranslateMessage( &msg, 0 );
+             NtUserDispatchMessage( &msg );
+@@ -870,6 +876,9 @@
+                 else if (on_bottom_border( hittest )) sizing_rect.bottom += dy;
+                 capture_point = pt;
+
++                track_capture = track_sizing && msg.message == WM_MOUSEMOVE &&
++                                (msg.wParam & MK_LBUTTON) && get_capture() == hwnd;
++
+                 /* determine the hit location */
+                 if (syscommand == SC_SIZE && hittest != HTBORDER)
+                 {
+@@ -891,9 +900,18 @@
+                     NtUserSetWindowPos( hwnd, 0, rect.left, rect.top,
+                                         rect.right - rect.left, rect.bottom - rect.top,
+                                         hittest == HTCAPTION ? SWP_NOSIZE : 0 );
++
++                    /* SOLIDWORKS can release capture during synchronous frame layout.
++                     * Keep tracking outside the old frame only while the original
++                     * drag is live. Never take capture from a new owner. */
++                    if (track_capture && !get_capture() && get_active_window() == hwnd &&
++                        NtUserGetForegroundWindow() == hwnd && is_window_visible( hwnd ) &&
++                        (NtUserGetAsyncKeyState( VK_LBUTTON ) & 0x8000))
++                        set_capture_window( hwnd, GUI_INMOVESIZE, NULL );
+                 }
+             }
+         }
++        if (msg.message == WM_LBUTTONUP) break;
+     }
+
+     if (moved && !drag_full_windows)
