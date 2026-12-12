@@ -152,6 +152,8 @@ class WineUpgradeTests(unittest.TestCase):
         for modules, extra, label in (
             (RUNTIME.MSXML_MODULES, {"WineMSXMLSchemaPatchSHA256": "1" * 64}, "MSXML"),
             (RUNTIME.WBEMPROX_MODULES, {"WineWbemproxPatchSHA256": "1" * 64}, "WMI"),
+            (RUNTIME.WBEMPROX_MODULES, {"WineWbemproxPatchSHA256": "1" * 64,
+                                        "WineWbemproxIPPatchSHA256": "2" * 64}, "WMI"),
             (RUNTIME.TOOLBOX_MODULES, {}, "Toolbox"),
             (RUNTIME.FILE_MANAGER_MODULES, {"WineNativeFileManagerPatchSHA256": "2" * 64}, "Finder"),
         ):

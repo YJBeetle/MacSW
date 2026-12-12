@@ -108,6 +108,16 @@ final class WineRuntimeTests: XCTestCase {
         try PropertyListSerialization.data(fromPropertyList: manifest, format: .xml, options: 0).write(to: url)
         XCTAssertEqual(try WineRuntimeService.identity(contents: bundle.appendingPathComponent("Contents")), manifest)
         XCTAssertEqual(WineRuntimeService.status(prefix: prefix, bundle: bundle), .upgrade)
+
+        try record(prefix: prefix, identity: manifest)
+        manifest["WineWbemproxIPPatchSHA256"] = String(repeating: "3", count: 64)
+        try PropertyListSerialization.data(fromPropertyList: manifest, format: .xml, options: 0).write(to: url)
+        XCTAssertEqual(try WineRuntimeService.identity(contents: bundle.appendingPathComponent("Contents")), manifest)
+        XCTAssertEqual(WineRuntimeService.status(prefix: prefix, bundle: bundle), .upgrade)
+        manifest.removeValue(forKey: "WineWbemproxPatchSHA256")
+        manifest.removeValue(forKey: "WineWbemproxModuleSHA256")
+        try PropertyListSerialization.data(fromPropertyList: manifest, format: .xml, options: 0).write(to: url)
+        XCTAssertThrowsError(try WineRuntimeService.identity(contents: bundle.appendingPathComponent("Contents")))
     }
 
     func testFinderManifestRequiresTheWholeModuleGroup() throws {

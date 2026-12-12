@@ -1,0 +1,12 @@
+diff --git a/dlls/wbemprox/builtin.c b/dlls/wbemprox/builtin.c
+--- a/dlls/wbemprox/builtin.c
++++ b/dlls/wbemprox/builtin.c
+@@ -3525,7 +3525,7 @@ static enum fill_status fill_networkadapterconfig( struct table *table, const struct expr *cond )
+         rec->index                = aa->IfIndex;
+         rec->ipaddress            = get_ipaddress( aa->FirstUnicastAddress );
+         rec->ipconnectionmetric   = 20;
+-        rec->ipenabled            = -1;
++        rec->ipenabled            = (aa->Ipv4Enabled || aa->Ipv6Enabled) ? VARIANT_TRUE : VARIANT_FALSE;
+         rec->ipsubnet             = get_ipsubnet( aa->FirstUnicastAddress );
+         /* SOLIDWORKS 2025 retries Get on the same row forever for a VT_NULL
+          * MACAddress. Keep the adapter and return an empty string only for
