@@ -142,22 +142,27 @@ def validate_app_zip(path):
                     raise RuntimeError("Unsafe App ZIP symlink")
 
 
+def recovering_tag():
+    return (os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
+            and os.environ.get("MACSW_RECOVER_TAG") == "true")
+
+
 def resolve_source(run_id):
     if (os.environ.get("GITHUB_REPOSITORY") != REPOSITORY
             or os.environ.get("GITHUB_REF") != "refs/heads/master"
             or not re.fullmatch(r"[1-9][0-9]*", run_id)):
         raise RuntimeError("Signing source must be resolved by trusted master CI")
     event = os.environ.get("GITHUB_EVENT_NAME")
-    if event == "workflow_dispatch":
+    if event == "workflow_dispatch" and not recovering_tag():
         sha = os.environ["GITHUB_SHA"]
         if not re.fullmatch(r"[0-9a-f]{40}", sha):
             raise RuntimeError("Invalid manual signing SHA")
         return {"source_sha": sha, "release_tag": ""}
-    if event != "workflow_run":
+    if event != "workflow_run" and not recovering_tag():
         raise RuntimeError("Unsupported signing event")
     record = api(f"repos/{REPOSITORY}/actions/runs/{run_id}")
     tag, sha = record.get("head_branch", ""), record.get("head_sha", "")
-    validate_run(record, sha, release_tag=tag, pending=True)
+    validate_run(record, sha, release_tag=tag, pending=not recovering_tag())
     if record.get("event") != "push":
         raise RuntimeError("Automatic signing requires an actual version-tag push")
     return policy.validate_tag(tag, sha)
@@ -368,13 +373,14 @@ def fetch(run_id, sha, destination, *, skip_runtime_check=False, release_tag=Non
         raise RuntimeError("Invalid build run ID or commit")
     if (os.environ.get("GITHUB_REPOSITORY") != REPOSITORY
             or os.environ.get("GITHUB_REF") != "refs/heads/master"
-            or os.environ.get("GITHUB_EVENT_NAME") not in (("workflow_run",) if release_tag else ("workflow_dispatch",))):
+            or (not recovering_tag() and os.environ.get("GITHUB_EVENT_NAME") !=
+                ("workflow_run" if release_tag else "workflow_dispatch"))):
         raise RuntimeError("Signing input requires a trusted master workflow")
     if release_tag:
         if skip_runtime_check:
             raise RuntimeError("Version tag cannot skip runtime checks")
         policy.validate_tag(release_tag, sha)
-        wait_for_build(run_id, sha, release_tag, complete=False)
+        wait_for_build(run_id, sha, release_tag, complete=recovering_tag())
     else:
         run = api(f"repos/{REPOSITORY}/actions/runs/{run_id}")
         validate_run(run, sha, skip_runtime_check=skip_runtime_check)
@@ -429,6 +435,8 @@ def fetch(run_id, sha, destination, *, skip_runtime_check=False, release_tag=Non
     }
     if release_tag:
         provenance.update(release_tag=release_tag)
+        if recovering_tag():
+            provenance["recovered_tag"] = True
     (destination / "provenance.json").write_text(json.dumps(provenance, indent=2) + "\n")
     if skip_runtime_check:
         print("Trusted build verified; visible smoke explicitly NOT checked; App artifact digest verified.")
@@ -458,7 +466,7 @@ if __name__ == "__main__":
     elif args.recheck_tag:
         if (os.environ.get("GITHUB_REPOSITORY") != REPOSITORY
                 or os.environ.get("GITHUB_REF") != "refs/heads/master"
-                or os.environ.get("GITHUB_EVENT_NAME") != "workflow_run"
+                or (os.environ.get("GITHUB_EVENT_NAME") != "workflow_run" and not recovering_tag())
                 or not args.sha or not args.release_tag):
             parser.error("Live tag recheck requires the trusted automatic signing workflow")
         recheck_live_tag(args.release_tag, args.sha)

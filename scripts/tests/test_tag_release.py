@@ -84,6 +84,13 @@ class VersionTagTests(unittest.TestCase):
             check.assert_called_once_with("v1.2.3", sha)
         with self.assertRaises(RuntimeError):
             source.validate_run(record, sha, release_tag="v1.2.3", skip_runtime_check=True)
+        recovery = dict(env, GITHUB_EVENT_NAME="workflow_dispatch", MACSW_RECOVER_TAG="true")
+        with patch.dict(os.environ, recovery, clear=True), patch.object(source.policy, "validate_tag", return_value=expected):
+            with patch.object(source, "api", return_value=record):
+                self.assertEqual(source.resolve_source("123"), expected)
+            for status in ("in_progress", "failure"):
+                with patch.object(source, "api", return_value=dict(record, status=status)), self.assertRaises(RuntimeError):
+                    source.resolve_source("123")
         bad = dict(record, event="workflow_dispatch")
         with patch.dict(os.environ, env, clear=True), patch.object(source, "api", return_value=bad), \
                 self.assertRaisesRegex(RuntimeError, "actual version-tag push"):
@@ -325,6 +332,12 @@ class PublisherBindingTests(unittest.TestCase):
                 check.assert_called_once_with("v1.2.3", "a" * 40)
             with self.assertRaises(RuntimeError):
                 publisher.candidate_source(dict(record, event="workflow_dispatch"), path)
+            with zipfile.ZipFile(path, "w") as archive:
+                archive.writestr("provenance.json", json.dumps({"source_commit": "a" * 40,
+                                 "release_tag": "v1.2.3", "recovered_tag": True}))
+            with patch.object(publisher.signing.policy, "validate_tag") as check:
+                publisher.candidate_source(dict(record, event="workflow_dispatch"), path)
+                check.assert_called_once_with("v1.2.3", "a" * 40)
             with zipfile.ZipFile(path, "w") as archive:
                 archive.writestr("provenance.json", json.dumps({"source_commit": "a" * 40}))
             with self.assertRaisesRegex(RuntimeError, "verified version tag"):
