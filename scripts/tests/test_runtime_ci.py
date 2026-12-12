@@ -87,7 +87,7 @@ class RuntimeWorkflowTests(unittest.TestCase):
         self.assertNotIn("swift build", self.runtime)
         self.assertNotIn("make archive", self.runtime)
 
-    def test_push_builds_app_but_sw_runtime_requires_manual_opt_in(self):
+    def test_master_push_builds_app_and_prepares_runtime_helpers(self):
         self.assertIn("github.event_name == 'push'", self.checks)
         self.assertIn("run: make test", self.checks)
         self.assertIn("./Dependencies/SWCLI[mcp]", self.checks)
@@ -109,6 +109,9 @@ class RuntimeWorkflowTests(unittest.TestCase):
         self.assertIn("startsWith(github.ref, 'refs/tags/v')", guard)
         self.assertIn("needs.tag-policy.result == 'success'", guard)
         self.assertIn("github.event_name == 'workflow_dispatch' && inputs.verify_solidworks", guard)
+        master_push = "github.ref == 'refs/heads/master' && (github.event_name == 'push' ||"
+        self.assertIn(master_push, guard)
+        self.assertIn(master_push, self.build.split("    steps:", 1)[0])
         self.assertNotIn("pull_request", self.workflow)
         self.assertIn("contents: read", guard)
         self.assertNotIn("contents: write", guard)

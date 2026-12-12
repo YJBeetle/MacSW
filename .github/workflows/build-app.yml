@@ -159,8 +159,7 @@ jobs:
   build:
     name: Build & package
     needs: [checks, tag-policy]
-    # Ordinary pushes keep App build/package checks. Private SW inputs require
-    # the opt-in runtime job below; PRs never execute it.
+    # The runtime job consumes this build and its verified helpers.
     if: >-
       always() && github.repository == 'YJBeetle/MacSW' &&
       needs.checks.result == 'success' &&
@@ -178,7 +177,7 @@ jobs:
       cancel-in-progress: false
     env:
       DEVELOPER_DIR: /Applications/Xcode_16.2.app/Contents/Developer
-      MACSW_VERIFY_SOLIDWORKS: ${{ ((github.ref == 'refs/heads/master' && github.event_name == 'workflow_dispatch' && inputs.verify_solidworks) || needs.tag-policy.result == 'success') && 'true' || 'false' }}
+      MACSW_VERIFY_SOLIDWORKS: ${{ ((github.ref == 'refs/heads/master' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.verify_solidworks))) || needs.tag-policy.result == 'success') && 'true' || 'false' }}
 
     steps:
       - name: Checkout MacSW Repository
@@ -405,10 +404,10 @@ jobs:
   runtime-test:
     name: SOLIDWORKS installation & runtime (${{ matrix.profile }})
     needs: [build, tag-policy]
-    # Only explicit master dispatch or a secret-free validated upstream version tag.
+    # Upstream master pushes, explicit master dispatches, and validated release tags.
     if: >-
       always() && github.repository == 'YJBeetle/MacSW' && needs.build.result == 'success' &&
-      ((github.ref == 'refs/heads/master' && github.event_name == 'workflow_dispatch' && inputs.verify_solidworks) ||
+      ((github.ref == 'refs/heads/master' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.verify_solidworks))) ||
        (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && needs.tag-policy.result == 'success'))
     strategy:
       fail-fast: false
