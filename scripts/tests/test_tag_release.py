@@ -82,6 +82,14 @@ class VersionTagTests(unittest.TestCase):
                 patch.object(source.policy, "validate_tag", return_value=expected) as check:
             self.assertEqual(source.resolve_source("123"), expected)
             check.assert_called_once_with("v1.2.3", sha)
+        # The initial request can arrive before the first runner is assigned.
+        queued = dict(record, status="queued", conclusion=None)
+        with patch.dict(os.environ, env, clear=True), patch.object(source, "api", return_value=queued), \
+                patch.object(source.policy, "validate_tag", return_value=expected) as check:
+            self.assertEqual(source.resolve_source("123"), expected)
+            check.assert_called_once_with("v1.2.3", sha)
+        with self.assertRaises(RuntimeError):
+            source.validate_run(queued, sha, release_tag="v1.2.3")
         with self.assertRaises(RuntimeError):
             source.validate_run(record, sha, release_tag="v1.2.3", skip_runtime_check=True)
         recovery = dict(env, GITHUB_EVENT_NAME="workflow_dispatch", MACSW_RECOVER_TAG="true")
@@ -394,7 +402,10 @@ class PublisherBindingTests(unittest.TestCase):
     def test_daily_master_build_does_not_enter_signing_or_publication_chain(self):
         text = (PROJECT / ".github/workflows/sign-app.yml").read_text()
         trigger = text.split("  workflow_run:", 1)[1].split("\npermissions:", 1)[0]
-        self.assertIn("types: [in_progress]", trigger)
+        self.assertIn("types: [requested]", trigger)
+        self.assertNotIn("in_progress", trigger.split("types:", 1)[1])
+        self.assertIn("github.event.action == 'requested'", text)
+        self.assertNotIn("github.event.action == 'in_progress'", text)
         self.assertLess(text.index("id: preview"), text.index("  verify-signed-bootstrap:"))
         acceptance = text.split("  accept-candidate:", 1)[1]
         self.assertIn("needs: [verify-source, verify-signed-bootstrap]", acceptance)

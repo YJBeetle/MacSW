@@ -148,7 +148,7 @@ ad-hoc 签名，不跳过公证。
    master 可达祖先；未经验证的任意 tag 不得读取安装凭据。
 2. 保留日常单元测试与 Build & package，并使用同轮原始 App，在独立 runner 上
    跑可见建模和样例打开验证，按 [运行时策略](runtime-ci.md) 加跑隐藏测试。
-3. Build workflow 开始时触发签发工作流。无签名凭据的 `verify-source` 等待 tag
+3. 首次请求标签构建时触发签发工作流。无签名凭据的 `verify-source` 等待 tag
    政策和构建通过，核对精确 tag SHA、App 身份及原 artifact 摘要。日常 master
    构建不触发签发。tag 路径禁止 `skip_runtime_check`。
 4. 在 `macsw-release` 环境中复核 live tag，执行 Developer ID 签名、公证、staple
@@ -166,8 +166,12 @@ ad-hoc 签名，不跳过公证。
 `workflow_run` 后续流程只在默认分支存在这些工作流后生效；由另一个工作流的
 `GITHUB_TOKEN` 创建的 tag 不会再触发 push 流程，自动创建 tag 的发布机器人需使用
 合适的 GitHub App 身份。参见 [GitHub 触发规则](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/trigger-a-workflow)。
-本次接线不创建真实 tag／Release，不改变历史版本资产，也不宣称尚未运行的新 tag
-发布链路已经通过实际 Apple 或 SOLIDWORKS 验收。
+签发只监听 `workflow_run.requested`。v0.2.9 的一次构建触发了三次 `in_progress`，
+其中两次完成签名，晚到的发布因更新源摘要不一致被拒绝。
+[GitHub 不会为重跑发送 requested](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#workflow_run)。
+如果原标签构建重跑通过，先核对该版本尚未发布且没有进行中的签发，再手动运行
+Developer ID Direct Distribution，填写原 `build_run_id`、启用 `recover_tag`，
+并保持 `skip_runtime_check=false`。不要移动或重推标签。
 
 ## 嵌套代码和签名顺序
 
