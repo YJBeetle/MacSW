@@ -81,6 +81,10 @@ public enum ProcessInventory {
                                           processPrefix: String?) -> Bool {
         // 我们自己起的 wine 命令行（reg import、taskkill 等）是宿主侧的临时工具，
         // 不是容器里的程序；wineserver 例外，它代表容器还活着。
+        // A host shell script may mention both the bottle and SLDWORKS.exe
+        // in its arguments. Only its Wine children belong in the inventory.
+        if let executable = command.split(separator: " ", maxSplits: 1).first,
+           ["/bin/zsh", "/bin/bash", "/bin/sh"].contains(executable) { return false }
         if isWineLauncher(command: command, wineRuntimePath: wineRuntimePath) { return false }
         if let processPrefix {
             guard !bottlePath.isEmpty else { return false }

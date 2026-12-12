@@ -4,6 +4,11 @@ public final class RegistryService: @unchecked Sendable {
     private let wine: WineService
     private static let pingFangFileName = "PingFang.ttc"
     private static let pingFangFaceName = "PingFang SC"
+    // WPF resolves its composite UI font via DirectWrite, bypassing GDI FontLink.
+    // WPF uses the language-neutral MS Gothic fallback for fullwidth punctuation.
+    static let directWriteHanFallbacks = ["Microsoft YaHei UI", "MS Gothic"].map {
+        RegistryAssignment(key: #"HKCU\Software\Wine\Fonts\Replacements"#, name: $0, value: pingFangFaceName)
+    }
     private static let uniscribeHanFallback = RegistryAssignment(
         key: #"HKCU\Software\Wine\Uniscribe\Fallback"#,
         name: "696e6168", // Wine encodes the OpenType script tag 'hani' as a DWORD.
@@ -88,14 +93,12 @@ public final class RegistryService: @unchecked Sendable {
             return .existingLinksUnreadable
         }
         var assignments = Self.appleFontAssignments(existingTahomaLinks: existingLinks)
-        if let hanFallback = try await missingUniscribeHanFallback(prefix: prefix) {
-            assignments.append(hanFallback)
-        }
+        assignments += try await missingHanFallbacks(prefix: prefix)
         try await write(assignments + Self.solidWorksCompatibilityAssignments, prefix: prefix)
         return .enabled
     }
 
-    /// App 启动时补齐缺失的 Tahoma 链接和 Uniscribe 汉字回退，保留现有自定义设置。
+    /// App 启动时补齐缺失的 Tahoma 链接、Uniscribe 和 DirectWrite 汉字回退，保留现有自定义设置。
     /// 现有链接无法安全解析时不写入，以免丢失 Wine 已生成的回退项。
     @discardableResult
     public func repairAppleFontFallbackIfNeeded(prefix: URL) async throws -> Bool {
@@ -112,22 +115,31 @@ public final class RegistryService: @unchecked Sendable {
         guard let existingLinks = Self.tahomaLinks(fromQueryStatus: linksStatus, output: linksOutput) else {
             throw Self.registryError("无法安全读取现有 Tahoma 字体链接，未改写字体设置。")
         }
-        let assignments = [
-            Self.missingPingFangLinkAssignment(existingTahomaLinks: existingLinks),
-            try await missingUniscribeHanFallback(prefix: prefix)
-        ].compactMap { $0 }
+        var assignments = try await missingHanFallbacks(prefix: prefix)
+        if let link = Self.missingPingFangLinkAssignment(existingTahomaLinks: existingLinks) {
+            assignments.append(link)
+        }
         try await write(assignments, prefix: prefix)
         return !assignments.isEmpty
     }
 
-    private func missingUniscribeHanFallback(prefix: URL) async throws -> RegistryAssignment? {
-        let fallback = Self.uniscribeHanFallback
-        let query = wine.makeProcess(arguments: ["reg", "query", fallback.key, "/v", fallback.name], prefix: prefix)
-        let (status, _) = try await wine.captureCancellable(query)
-        switch status {
+    private func missingHanFallbacks(prefix: URL) async throws -> [RegistryAssignment] {
+        var missing: [RegistryAssignment] = []
+        for fallback in [Self.uniscribeHanFallback] + Self.directWriteHanFallbacks {
+            let query = wine.makeProcess(arguments: ["reg", "query", fallback.key, "/v", fallback.name], prefix: prefix)
+            let (status, _) = try await wine.captureCancellable(query)
+            if let assignment = try Self.missingHanFallback(fallback, queryStatus: status) {
+                missing.append(assignment)
+            }
+        }
+        return missing
+    }
+
+    static func missingHanFallback(_ fallback: RegistryAssignment, queryStatus: Int32) throws -> RegistryAssignment? {
+        switch queryStatus {
         case 0: return nil
         case 1: return fallback
-        default: throw Self.registryError("读取 Wine Uniscribe 汉字回退失败（\(status)）。")
+        default: throw registryError("读取 Wine 汉字回退 \(fallback.name) 失败（\(queryStatus)）。")
         }
     }
 

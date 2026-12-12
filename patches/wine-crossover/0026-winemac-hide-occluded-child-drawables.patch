@@ -1,0 +1,202 @@
+--- a/dlls/winemac.drv/cocoa_window.m
++++ b/dlls/winemac.drv/cocoa_window.m
+@@ -253,6 +253,7 @@
+     NSMutableArray* pendingGlContexts;
+     BOOL _everHadGLContext;
+     BOOL canRetireSoftwareContext;
++    BOOL clippedOut, inactive, occluded;
+     WineOpenGLContext *retiredContext;
+     BOOL _hiddenWithGLWindow;
+     BOOL _cachedHasGLDescendant;
+@@ -464,6 +465,36 @@
+         [pendingGlContexts removeAllObjects];
+     }
+ 
++    /* Several drawables can share one HWND. A clip update must not
++     * reveal an inactive drawable or one under a hidden Win32 parent.
++     * Toggling NSView.hidden can reattach GL and lose the first frame. */
++    - (void) updateDrawableVisibility
++    {
++        CGFloat alpha = (inactive || occluded || clippedOut) ? 0.0 : 1.0;
++        if ([self alphaValue] == alpha) return;
++        [self setAlphaValue:alpha];
++        [self invalidateHasGLDescendant];
++        [(WineWindow*)[self window] updateForGLSubviews];
++    }
++
++    - (void) setDrawableInactive:(BOOL)value
++    {
++        inactive = value;
++        [self updateDrawableVisibility];
++    }
++
++    - (void) setDrawableClippedOut:(BOOL)value
++    {
++        clippedOut = value;
++        [self updateDrawableVisibility];
++    }
++
++    - (void) setDrawableOccluded:(BOOL)value
++    {
++        occluded = value;
++        [self updateDrawableVisibility];
++    }
++
+     - (void) enableSoftwareRetirement
+     {
+         canRetireSoftwareContext = YES;
+@@ -542,7 +573,7 @@
+ 
+     - (BOOL) _hasGLDescendant
+     {
+-        if ([self isHidden])
++        if ([self isHidden] || inactive || occluded || clippedOut)
+             return NO;
+         if (_everHadGLContext)
+             return YES;
+@@ -3474,7 +3505,7 @@
+         view = [[WineContentView alloc] initWithFrame:NSRectFromCGRect(cgrect_mac_from_win(rect))];
+         [view enableSoftwareRetirement];
+         [view setAutoresizingMask:NSViewNotSizable];
+-        [view setHidden:YES];
++        [view setDrawableInactive:YES];
+ #pragma clang diagnostic push
+ #pragma clang diagnostic ignored "-Wdeprecated-declarations"
+         [view setWantsBestResolutionOpenGLSurface:retina_on];
+@@ -3591,7 +3622,7 @@
+             if (!CGPathEqualToPath(path, [mask path])) [mask setPath:path];
+         }
+         else if (mask) [layer setMask:nil];
+-        [view setHidden:hidden];
++        [view setDrawableClippedOut:hidden];
+         [CATransaction commit];
+         [(WineWindow*)view.window updateForGLSubviews];
+         if (path) CGPathRelease(path);
+@@ -3646,6 +3677,11 @@
+ }
+ }
+ 
++void macdrv_set_view_occluded(WineContentView *view, bool occluded)
++{
++    OnMainThread(^{ [view setDrawableOccluded:occluded]; });
++}
++
+ /***********************************************************************
+  *              macdrv_set_view_hidden
+  */
+@@ -3654,8 +3690,7 @@
+ @autoreleasepool
+ {
+     OnMainThreadAsync(^{
+-        [view setHidden:hidden];
+-        [(WineWindow*)view.window updateForGLSubviews];
++        [view setDrawableInactive:hidden];
+     });
+ }
+ }
+--- a/dlls/winemac.drv/macdrv_cocoa.h
++++ b/dlls/winemac.drv/macdrv_cocoa.h
+@@ -487,6 +487,7 @@
+ extern CGImageRef macdrv_copy_screen_image(CGRect rect);
+ extern void macdrv_set_view_clip(WineContentView *view, const CGRect *rects, int count);
+ extern void macdrv_set_view_superview(WineContentView *view, WineContentView *parent, WineWindow *window, WineContentView *prev, WineContentView *next);
++extern void macdrv_set_view_occluded(WineContentView *view, bool occluded);
+ extern void macdrv_set_view_hidden(WineContentView *view, bool hidden);
+ extern void macdrv_add_view_opengl_context(WineContentView *view, WineOpenGLContext *context);
+ extern void macdrv_remove_view_opengl_context(WineContentView *view, WineOpenGLContext *context);
+--- a/dlls/winemac.drv/macdrv.h
++++ b/dlls/winemac.drv/macdrv.h
+@@ -137,6 +137,7 @@
+     WM_MACDRV_CREATE_REMOTE_LAYER,
+     WM_MACDRV_RELEASE_REMOTE_LAYER,
+     WM_MACDRV_INACTIVE_WINDOW_COMMAND,
++    WM_MACDRV_REDRAW_CLIENT,
+ };
+ 
+ struct macdrv_thread_data
+@@ -253,6 +254,7 @@
+     HRGN clip_region;
+     RECT clip_rect;
+     bool clip_region_valid, clip_rect_valid, clip_present_replayed;
++    bool ancestor_hidden;
+ };
+ 
+ extern struct macdrv_client_surface *impl_from_client_surface(struct client_surface *client);
+--- a/dlls/winemac.drv/window.c
++++ b/dlls/winemac.drv/window.c
+@@ -1162,6 +1162,23 @@
+     macdrv_set_view_frame(surface->cocoa_view, cgrect_from_rect(client->monitor_rect));
+     macdrv_set_view_superview(surface->cocoa_view, toplevel == hwnd ? NULL : data->client_view, data->cocoa_window, NULL, NULL);
+     release_win_data(data);
++
++    /* Child drawables are siblings in the Cocoa window. An invisible
++     * Win32 ancestor therefore cannot hide them through the view tree. */
++    if (offscreen && !NtUserIsWindowVisible(hwnd))
++    {
++        if (!surface->ancestor_hidden)
++        {
++            macdrv_set_view_occluded(surface->cocoa_view, TRUE);
++            surface->ancestor_hidden = TRUE;
++        }
++        return;
++    }
++    if (surface->ancestor_hidden)
++    {
++        surface->ancestor_hidden = FALSE;
++        macdrv_set_view_occluded(surface->cocoa_view, FALSE);
++    }
+     if (offscreen && (hdc = NtUserGetDCEx(hwnd, 0, DCX_CACHE | DCX_USESTYLE)))
+     {
+         macdrv_client_surface_update_clip(surface, hdc);
+@@ -1176,6 +1193,7 @@
+ 
+     TRACE("%s\n", debugstr_client_surface(client));
+ 
++    if (surface->ancestor_hidden) return;
+     if (!(data = get_win_data(surface->client.hwnd))) return;
+     if (data->client_view != surface->cocoa_view)
+     {
+@@ -1624,6 +1642,15 @@
+         activate_on_following_focus();
+         TRACE("WM_MACDRV_ACTIVATE_ON_FOLLOWING_FOCUS time %u\n", activate_on_focus_time);
+         return 0;
++    case WM_MACDRV_REDRAW_CLIENT:
++        if ((data = get_win_data(hwnd)))
++        {
++            BOOL redraw = data->client_view && !data->cocoa_window;
++            release_win_data(data);
++            if (redraw && NtUserIsWindowVisible(hwnd))
++                NtUserRedrawWindow(hwnd, NULL, 0, RDW_INVALIDATE | RDW_NOCHILDREN);
++        }
++        return 0;
+     case WM_MACDRV_INACTIVE_WINDOW_COMMAND:
+         perform_inactive_window_command(hwnd, wp, lp);
+         return 0;
+@@ -1727,7 +1754,18 @@
+     TRACE("win %p/%p new_rects %s style %08x flags %08x surface %p\n", hwnd, data->cocoa_window,
+           debugstr_window_rects(new_rects), new_style, swp_flags, surface);
+ 
+-    if (!data->cocoa_window) goto done;
++    if (!data->cocoa_window)
++    {
++        /* The client drawable is resized after WindowPosChanged returns.
++         * Invalidate its entire new backing store then, even on shrink
++         * where the old and new client areas have no newly exposed strip. */
++        BOOL redraw = data->client_view && (new_style & WS_VISIBLE) && !(swp_flags & SWP_NOREDRAW) &&
++            (old_rects.client.right - old_rects.client.left != new_rects->client.right - new_rects->client.left ||
++             old_rects.client.bottom - old_rects.client.top != new_rects->client.bottom - new_rects->client.top);
++        release_win_data(data);
++        if (redraw) NtUserPostMessage(hwnd, WM_MACDRV_REDRAW_CLIENT, 0, 0);
++        return;
++    }
+ 
+     if (data->on_screen)
+     {
+@@ -1767,7 +1805,6 @@
+         data->fullscreen = fullscreen;
+     }
+ 
+-done:
+     release_win_data(data);
+ }
+ 

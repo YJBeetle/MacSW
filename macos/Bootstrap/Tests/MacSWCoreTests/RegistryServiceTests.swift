@@ -3,6 +3,18 @@ import XCTest
 @testable import MacSWCore
 
 final class RegistryServiceTests: XCTestCase {
+    func testDirectWriteFallbackOnlyFillsMissingUIFamily() throws {
+        let fallbacks = RegistryService.directWriteHanFallbacks
+        XCTAssertEqual(fallbacks.map(\.name), ["Microsoft YaHei UI", "MS Gothic"])
+        for fallback in fallbacks {
+            let assignment = try XCTUnwrap(RegistryService.missingHanFallback(fallback, queryStatus: 1))
+            XCTAssertEqual(assignment.key, #"HKCU\Software\Wine\Fonts\Replacements"#)
+            XCTAssertEqual(assignment.value, "PingFang SC")
+            XCTAssertNil(try RegistryService.missingHanFallback(fallback, queryStatus: 0))
+            XCTAssertThrowsError(try RegistryService.missingHanFallback(fallback, queryStatus: 2))
+        }
+    }
+
     func testMacShortcutMappingRequiresAllFourValuesAndDeletesOnlyThoseValues() {
         let output = """
         HKEY_CURRENT_USER\\Software\\Wine\\Mac Driver

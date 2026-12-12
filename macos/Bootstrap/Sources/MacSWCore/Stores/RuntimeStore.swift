@@ -516,8 +516,17 @@ public final class RuntimeStore: ObservableObject {
         }
     }
 
+    private var snapshotRequest = 0
+    private var appliedSnapshot = 0
+
     private func refreshState() async {
+        // A menu poll can finish after a newer launch or shutdown observation.
+        // Keep a completed result usable while a newer request is still in flight.
+        snapshotRequest += 1
+        let request = snapshotRequest
         let snapshot = await processSnapshot(paths.bottle.path, wine.runtimeURL.path)
+        guard request > appliedSnapshot else { return }
+        appliedSnapshot = request
         if snapshot != processes { processes = snapshot }
         apply(observingRunning: ProcessInventory.isSolidWorksRunning(snapshot))
     }
