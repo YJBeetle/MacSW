@@ -89,7 +89,11 @@ public final class RuntimeStore: ObservableObject {
         }
         self.swcliDaemon = swcliDaemon ?? SWCLIDaemonStore(service: SWCLIDaemonService(bundleURL: Bundle.main.bundleURL, paths: paths))
         self.fontLinkRepair = fontLinkRepair ?? { prefix in
-            _ = try await RegistryService(wine: wine).repairAppleFontFallbackIfNeeded(prefix: prefix)
+            let registry = RegistryService(wine: wine)
+            // Apply both values before SW starts, even if PingFang is unavailable.
+            try await registry.write(RegistryService.displayAssignments(retina: AppPreferences.retinaEnabled()),
+                                     prefix: prefix)
+            try await registry.repairAppleFontFallbackIfNeeded(prefix: prefix)
         }
         self.swcliPreparation = swcliPreparation ?? { prefix in
             try await Task.detached {
@@ -188,7 +192,7 @@ public final class RuntimeStore: ObservableObject {
         do {
             try await ensureFontLinkPrepared()
         } catch {
-            statusMessage = "检查苹方字体链接失败：\(error.localizedDescription)"
+            statusMessage = "准备显示和字体设置失败：\(error.localizedDescription)"
             return
         }
         do {
