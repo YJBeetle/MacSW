@@ -1,0 +1,65 @@
+--- a/dlls/comctl32/propsheet.c
++++ b/dlls/comctl32/propsheet.c
+@@ -2126,6 +2126,23 @@
+   return res;
+ }
+
++static BOOL macsw_lazy_page(HWND dialog, const PropSheetInfo *info, int index)
++{
++  WCHAR path[MAX_PATH], title[64], *name;
++  DWORD len;
++
++  if (index != 2 || info->active_page != 0 || info->proppage[index].hwndPage ||
++      (info->ppshheader.dwFlags & INTRNL_ANY_WIZARD) || !IsWindowVisible(dialog))
++    return FALSE;
++  if (!GetWindowTextW(dialog, title, ARRAY_SIZE(title)) ||
++      (lstrcmpiW(title, L"Customize") && lstrcmpW(title, L"\x81ea\x5b9a\x4e49")))
++    return FALSE;
++  len = GetModuleFileNameW(NULL, path, ARRAY_SIZE(path));
++  if (!len || len >= ARRAY_SIZE(path)) return FALSE;
++  name = wcsrchr(path, '\\');
++  return !lstrcmpiW(name ? name + 1 : path, L"SLDWORKS.exe");
++}
++
+ /******************************************************************************
+  *            PROPSHEET_SetCurSel
+  */
+@@ -2137,5 +2154,6 @@
+ {
+   PropSheetInfo* psInfo = GetPropW(hwndDlg, PropSheetInfoStr);
++  BOOL keep_page;
+   HWND hwndHelp  = GetDlgItem(hwndDlg, IDHELP);
+   HWND hwndTabControl = GetDlgItem(hwndDlg, IDC_TABCONTROL);
+
+@@ -2149,10 +2167,18 @@
+     return FALSE;
+   }
+
+-  /* unset active page while doing this transition. */
+-  if (psInfo->active_page != -1)
+-     ShowWindow(psInfo->proppage[psInfo->active_page].hwndPage, SW_HIDE);
+-  psInfo->active_page = -1;
++  /* SOLIDWORKS builds the Commands page synchronously, creating many
++   * temporary toolbars. Paint the resized sheet before the slow setup.
++   * PROPSHEET_ShowPage hides the old page once its replacement is ready. */
++  keep_page = macsw_lazy_page(hwndDlg, psInfo, index);
++  if (keep_page)
++    RedrawWindow(hwndDlg, NULL, NULL, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW);
++  else
++  {
++    if (psInfo->active_page != -1)
++      ShowWindow(psInfo->proppage[psInfo->active_page].hwndPage, SW_HIDE);
++    psInfo->active_page = -1;
++  }
+
+   while (1) {
+     int result;
+@@ -2245,6 +2271,8 @@
+    * Display the new page.
+    */
+   PROPSHEET_ShowPage(hwndDlg, index, psInfo);
++  if (keep_page)
++    RedrawWindow(hwndDlg, NULL, NULL, RDW_ALLCHILDREN | RDW_UPDATENOW);
+
+   if (psInfo->proppage[index].hasHelp)
+     EnableWindow(hwndHelp, TRUE);
