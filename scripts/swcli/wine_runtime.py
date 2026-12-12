@@ -331,6 +331,33 @@ def boot(contents, prefix, log):
                           "/v", "Tahoma"], log)
 
 
+def needs_aero_upgrade(prefix, previous, target):
+    # Check the stopped prefix once, when crossing the themed status bar fix.
+    # Older MacSW installs disabled the stock Aero theme during setup.
+    key = "WineStatusPanePatchSHA256"
+    if key in previous or not target.get(key):
+        return False
+    settings = {}
+    section = False
+    with (prefix / "user.reg").open(encoding="utf-8", errors="replace") as stream:
+        for line in stream:
+            if line.startswith("["):
+                section = line.split("]", 1)[0].casefold() == (
+                    r"[software\\microsoft\\windows\\currentversion\\thememanager")
+            elif section:
+                name, _, value = line.strip().partition("=")
+                settings[name.casefold()] = value.casefold()
+    return (settings.get('"themeactive"') == '"0"' and
+            settings.get('"dllname"') == r'"c:\\windows\\resources\\themes\\aero\\aero.msstyles"' and
+            settings.get('"colorname"') == '"blue"')
+
+
+def enable_aero(contents, prefix, log):
+    run(contents, prefix, [r"C:\windows\system32\reg.exe", "add",
+                           r"HKCU\Software\Microsoft\Windows\CurrentVersion\ThemeManager",
+                           "/v", "ThemeActive", "/t", "REG_SZ", "/d", "1", "/f"], log)
+
+
 def migrate(contents, prefix, *, retry=False):
     with launch_lock(prefix, exclusive=True) as root:
         current = status(contents, prefix)
@@ -361,7 +388,10 @@ def migrate(contents, prefix, *, retry=False):
         write_json(root / "pending.json", journal)
         try:
             print("正在更新 Wine、Mono 和 COM 注册工具并检查依赖…", flush=True)
+            enable_theme = needs_aero_upgrade(prefix, old["identity"], values)
             boot(contents, prefix, log)
+            if enable_theme:
+                enable_aero(contents, prefix, log)
             stop(contents, prefix, log)
             write_json(root / "last-upgrade.json", journal)
             write_json(root / "receipt.json", {"format": 2, "prefix_id": old["prefix_id"],

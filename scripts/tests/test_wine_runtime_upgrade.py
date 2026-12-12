@@ -180,6 +180,27 @@ class WineUpgradeTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "绕过"):
             RUNTIME.baseline(self.new, self.prefix)
 
+    def test_stock_aero_is_enabled_only_on_first_themed_upgrade(self):
+        self.baseline()
+        key = "WineStatusPanePatchSHA256"
+        values = dict(RUNTIME.identity(self.new), **{key: "new"})
+        self.manifest(self.new, values)
+        stock = (r"[Software\\Microsoft\\Windows\\CurrentVersion\\ThemeManager] 123" "\n"
+                 r'"DllName"="C:\\windows\\resources\\themes\\aero\\aero.msstyles"' "\n"
+                 '"ColorName"="Blue"\n"ThemeActive"="0"\n')
+        for other in (stock.replace("aero", "other"), stock.replace("Blue", "Custom"),
+                      stock.replace('"0"', '"1"'), stock.replace("ThemeManager", "Other"), ""):
+            (self.prefix / "user.reg").write_text(other)
+            self.assertFalse(RUNTIME.needs_aero_upgrade(self.prefix, {}, values))
+        (self.prefix / "user.reg").write_text(stock)
+        with patch.object(RUNTIME, "stop"), patch.object(RUNTIME, "boot"), patch.object(RUNTIME, "run") as run:
+            RUNTIME.migrate(self.new, self.prefix)
+            run.assert_called_once()
+            self.assertEqual(run.call_args.args[2][3:], ["/v", "ThemeActive", "/t", "REG_SZ", "/d", "1", "/f"])
+            self.manifest(self.new, dict(values, WineTestPatchSHA256="later"))
+            RUNTIME.migrate(self.new, self.prefix)
+            run.assert_called_once()
+
     def test_success_uses_only_current_app_and_no_backup(self):
         self.baseline()
         with patch.object(RUNTIME, "stop") as stop, patch.object(RUNTIME, "boot") as boot:
