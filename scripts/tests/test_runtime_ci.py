@@ -45,6 +45,20 @@ class RuntimeWorkflowTests(unittest.TestCase):
         self.checks = self.workflow.split("\n  checks:\n", 1)[1].split("\n  build:\n", 1)[0]
         self.build, self.runtime = self.workflow.split("\n  build:\n", 1)[1].split("\n  runtime-test:\n", 1)
 
+    def test_host_subset_keeps_all_release_and_local_checks(self):
+        selection = self.checks.split("MACSW_SWCLI_TESTS: ", 1)[1].splitlines()[0]
+        for option in ("startsWith(github.ref, 'refs/tags/')", "inputs.full_swcli_tests",
+                       "release-candidate", "hidden-release", "hidden-full"):
+            self.assertIn(option, selection)
+        self.assertIn("&& 'full' || 'host'", selection)
+        bootstrap = (PROJECT / "scripts/test_bootstrap.sh").read_text()
+        common, modes = bootstrap.split('case "${MACSW_SWCLI_TESTS:-full}" in')
+        for command in ("scripts/test_swcli_launcher.sh", "scripts/tests", "swift test"):
+            self.assertIn(command, common)
+        self.assertIn("unittest discover -s tests", modes)
+        for name in ("test_cli", "test_mcp", "test_daemon", "test_runtime_sets"):
+            self.assertIn(name, modes.split("host)", 1)[1])
+
     def test_official_actions_use_node24_versions_and_keep_archive_layout(self):
         actions = {
             "actions/checkout@v7": 4,

@@ -29,11 +29,16 @@ make archive              # 生成 zip，会占用额外磁盘空间
 make ci                   # 测试并生成归档
 ```
 
+本地 `make test` 默认运行全部 SWCLI 测试。使用 `MACSW_SWCLI_TESTS=host make test` 可复现日常 master 的宿主检查。
+这个模式保留启动器、MacSW Python 和 Swift 测试，并运行固定版本 SWCLI 的 CLI、MCP、通信、进程、导出和运行计划测试。
+标签构建、release-candidate、hidden-release、hidden-full 和手动选择 `full_swcli_tests` 仍跑全量。
+原生运行档和安装缓存身份校验保持独立。
+
 `make test` 的 Python 测试需要 SWCLI 的 `jsonschema` 等依赖。使用隔离环境，避免修改系统 Python：
 
 ```bash
 python3 -m venv .venv
-.venv/bin/python -m pip install ./Dependencies/SWCLI
+.venv/bin/python -m pip install --editable './Dependencies/SWCLI[mcp]' 'cryptography==50.0.2' 'PyYAML>=6,<7'
 PATH="${PWD}/.venv/bin:${PATH}" make test
 ```
 
