@@ -24,6 +24,17 @@ FontLink\SystemLink 首位，同时保留 Wine 原有的其他语言链接。这
 约 19px 行高；注册表查询、编码和别名均有 XCTest 覆盖。SOLIDWORKS 完整界面、
 字体粗细及固定高度控件仍需在最终 App 中验收。
 
+## WPF 任务窗格
+
+WPF 通过 DirectWrite 解析组合字体。仅配置 GDI FontLink 和 Uniscribe 后，
+“自定义属性”仍可能显示方块。确认容器已注册苹方时，安装和启动检查会在
+`HKCU\Software\Wine\Fonts\Replacements` 下为缺失的 `Microsoft YaHei UI` 和 `MS Gothic`（全角标点）
+添加 `REG_SZ` 值 `PingFang SC`。已有映射保持原样。Wine DirectWrite 优先使用
+已安装的同名字体。此设置不复制系统字体，也不更改工程字体或全局行高。
+
+验证时重启 SOLIDWORKS，打开零件并切换“自定义属性”和“外观、布景和贴图”。
+检查提示、按钮文字及中英文混排，并在拉宽、缩窄后复查换行和裁切。
+
 ## wineboot 后的方块字与代码页切换
 
 2026-10-10 在独立字体测试前缀复现：MacSW 的 Wine 环境固定为
