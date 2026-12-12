@@ -47,6 +47,13 @@ class WineUpgradeTests(unittest.TestCase):
         with (contents / "Resources/BuildManifest.plist").open("wb") as stream:
             plistlib.dump(values, stream)
 
+    def test_user32_mismatch_blocks_upgrade(self):
+        values = RUNTIME.identity(self.new)
+        module = self.new / "Frameworks/wine/lib/wine/x86_64-windows/user32.dll"
+        module.write_bytes(b"unexpected user32")
+        with self.assertRaisesRegex(RuntimeError, "WineUser32ModuleSHA256"):
+            RUNTIME.verify_app(self.new, values)
+
     def baseline(self):
         with patch.object(RUNTIME, "run", side_effect=AssertionError("must not run Wine")):
             RUNTIME.baseline(self.contents, self.prefix)

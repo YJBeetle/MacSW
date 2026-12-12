@@ -44,7 +44,7 @@ public enum WineRuntimeService {
             }
         }
         guard ["WineVersion", "MonoVersion", "WineMacModuleSHA256", "WineInputModuleSHA256",
-               "WineCOMBaseModuleSHA256", "WineComctl32V6ModuleSHA256", "WineNtdllModuleSHA256",
+               "WineCOMBaseModuleSHA256", "WineComctl32V6ModuleSHA256", "WineUser32ModuleSHA256", "WineNtdllModuleSHA256",
                "WineLoaderSHA256", "MonoPatchSHA256", "MonoMscorlibSHA256", "MonoRegAsmX86SHA256",
                "MonoRegAsmX64SHA256"].allSatisfy({ !(values[$0] ?? "").isEmpty }) else {
             throw failure("Wine / Mono 构建身份不完整。")

@@ -20,6 +20,7 @@ WIN32U_PATCH="${WORKSPACE_ROOT}/dist/${WINEMAC_OUTPUT_NAME}/win32u.so"
 NTDLL_PATCH="${WORKSPACE_ROOT}/dist/${WINEMAC_OUTPUT_NAME}/ntdll.so"
 COMBASE_PATCH="${WORKSPACE_ROOT}/dist/${WINEMAC_OUTPUT_NAME}/combase.dll"
 COMCTL32_V6_PATCH="${WORKSPACE_ROOT}/dist/${WINEMAC_OUTPUT_NAME}/comctl32_v6.dll"
+USER32_PATCH="${WORKSPACE_ROOT}/dist/${WINEMAC_OUTPUT_NAME}/user32.dll"
 MSXML3_PATCH="${WORKSPACE_ROOT}/dist/${WINEMAC_OUTPUT_NAME}/msxml3.dll"
 WINE_LOADER_PATCH="${WORKSPACE_ROOT}/dist/${WINEMAC_OUTPUT_NAME}/MacSW"
 FILE_MANAGER_PATCH_DIR="${WORKSPACE_ROOT}/dist/${WINEMAC_OUTPUT_NAME}"
@@ -52,7 +53,7 @@ require_file() {
 
 for PACKAGE_INPUT in "${LAUNCHER_BIN}" "${APP_ICON}" "${MACSW_LICENSE}" "${MACSW_NOTICE}" \
     "${WINE_ARCHIVE}" "${WINE_SOURCE_ARCHIVE}" "${WINE_SOURCE_NOTICE_TEMPLATE}" \
-    "${WINEMAC_PATCH}" "${WIN32U_PATCH}" "${NTDLL_PATCH}" "${COMBASE_PATCH}" "${COMCTL32_V6_PATCH}" "${MSXML3_PATCH}" "${WINE_LOADER_PATCH}" "${MONO_PATCH}" "${MONO_MSCORLIB}" \
+    "${WINEMAC_PATCH}" "${WIN32U_PATCH}" "${NTDLL_PATCH}" "${COMBASE_PATCH}" "${COMCTL32_V6_PATCH}" "${USER32_PATCH}" "${MSXML3_PATCH}" "${WINE_LOADER_PATCH}" "${MONO_PATCH}" "${MONO_MSCORLIB}" \
     "${MONO_REGASM_X86}" "${MONO_REGASM_X64}" "${MONO_CCW_DLL}" "${MONO_SOURCE_ARCHIVE}" "${STDOLE_DLL}" "${SEVEN_Z_BIN}" \
     "${SWCLI_SOURCE}/__init__.py" "${SWCLI_LICENSE}" "${SWCLI_LAUNCHER}" \
     "${SWCLI_NATIVE_PATH_HELPER}" "${SWCLI_NATIVE_PATH_SCRIPT}" "${SWCLI_PATH_HELPER}" \
@@ -226,6 +227,7 @@ WINEMAC_TARGET="${FRAMEWORKS_DIR}/wine/lib/wine/x86_64-unix/winemac.so"
 WIN32U_TARGET="${FRAMEWORKS_DIR}/wine/lib/wine/x86_64-unix/win32u.so"
 COMBASE_TARGET="${FRAMEWORKS_DIR}/wine/lib/wine/x86_64-windows/combase.dll"
 COMCTL32_V6_TARGET="${FRAMEWORKS_DIR}/wine/lib/wine/x86_64-windows/comctl32_v6.dll"
+USER32_TARGET="${FRAMEWORKS_DIR}/wine/lib/wine/x86_64-windows/user32.dll"
 MSXML3_TARGET="${FRAMEWORKS_DIR}/wine/lib/wine/x86_64-windows/msxml3.dll"
 NTDLL_TARGET="${FRAMEWORKS_DIR}/wine/lib/wine/x86_64-unix/ntdll.so"
 BRANDED_WINE_LOADER="${FRAMEWORKS_DIR}/wine/lib/wine/x86_64-unix/MacSW"
@@ -235,6 +237,7 @@ cp "${WIN32U_PATCH}" "${WIN32U_TARGET}"
 cp "${NTDLL_PATCH}" "${NTDLL_TARGET}"
 cp "${COMBASE_PATCH}" "${COMBASE_TARGET}"
 cp "${COMCTL32_V6_PATCH}" "${COMCTL32_V6_TARGET}"
+cp "${USER32_PATCH}" "${USER32_TARGET}"
 cp "${MSXML3_PATCH}" "${MSXML3_TARGET}"
 for ARCH in x86_64-windows i386-windows; do
     for MODULE in shell32.dll explorer.exe comdlg32.dll; do
@@ -276,6 +279,7 @@ WINEMAC_MODULE_SHA256="$(shasum -a 256 "${WINEMAC_TARGET}" | awk '{print $1}')"
 WIN32U_MODULE_SHA256="$(shasum -a 256 "${WIN32U_TARGET}" | awk '{print $1}')"
 COMBASE_MODULE_SHA256="$(shasum -a 256 "${COMBASE_TARGET}" | awk '{print $1}')"
 COMCTL32_V6_MODULE_SHA256="$(shasum -a 256 "${COMCTL32_V6_TARGET}" | awk '{print $1}')"
+USER32_MODULE_SHA256="$(shasum -a 256 "${USER32_TARGET}" | awk '{print $1}')"
 MSXML3_MODULE_SHA256="$(shasum -a 256 "${MSXML3_TARGET}" | awk '{print $1}')"
 NTDLL_MODULE_SHA256="$(shasum -a 256 "${NTDLL_TARGET}" | awk '{print $1}')"
 WINE_LOADER_SHA256="$(shasum -a 256 "${BRANDED_WINE_LOADER}" | awk '{print $1}')"
@@ -291,6 +295,7 @@ WINE_LOADER_SHA256="$(shasum -a 256 "${BRANDED_WINE_LOADER}" | awk '{print $1}')
 /usr/libexec/PlistBuddy -c "Add :WineMacOpenGLViewPatchSHA256 string $(shasum -a 256 "${WORKSPACE_ROOT}/patches/wine-crossover/0024-winemac-preserve-software-context-view.patch" | awk '{print $1}')" "${BUILD_MANIFEST}"
 /usr/libexec/PlistBuddy -c "Add :WineMacOpenGLRetirePatchSHA256 string $(shasum -a 256 "${WORKSPACE_ROOT}/patches/wine-crossover/0025-winemac-retire-software-drawable.patch" | awk '{print $1}')" "${BUILD_MANIFEST}"
 /usr/libexec/PlistBuddy -c "Add :WineMacChildVisibilityPatchSHA256 string $(shasum -a 256 "${WORKSPACE_ROOT}/patches/wine-crossover/0026-winemac-hide-occluded-child-drawables.patch" | awk '{print $1}')" "${BUILD_MANIFEST}"
+/usr/libexec/PlistBuddy -c "Add :WineSheetNavigationPatchSHA256 string $(shasum -a 256 "${WORKSPACE_ROOT}/patches/wine-crossover/0029-user32-scale-sw-sheet-navigation.patch" | awk '{print $1}')" "${BUILD_MANIFEST}"
 /usr/libexec/PlistBuddy -c "Add :WineDocumentCaptionPatchSHA256 string $(shasum -a 256 "${WORKSPACE_ROOT}/patches/wine-crossover/0028-win32u-align-sw-document-caption-buttons.patch" | awk '{print $1}')" "${BUILD_MANIFEST}"
 /usr/libexec/PlistBuddy -c "Add :WineStatusPanePatchSHA256 string $(shasum -a 256 "${WORKSPACE_ROOT}/patches/wine-crossover/0027-comctl32-respect-borderless-status-panes.patch" | awk '{print $1}')" "${BUILD_MANIFEST}"
 for SPEC in 'x86_64-windows WineComdlg32X64ModuleSHA256' 'i386-windows WineComdlg32X86ModuleSHA256'; do
@@ -328,6 +333,7 @@ done
 /usr/libexec/PlistBuddy -c "Add :WineInputModuleSHA256 string ${WIN32U_MODULE_SHA256}" "${BUILD_MANIFEST}"
 /usr/libexec/PlistBuddy -c "Add :WineCOMBaseModuleSHA256 string ${COMBASE_MODULE_SHA256}" "${BUILD_MANIFEST}"
 /usr/libexec/PlistBuddy -c "Add :WineComctl32V6ModuleSHA256 string ${COMCTL32_V6_MODULE_SHA256}" "${BUILD_MANIFEST}"
+/usr/libexec/PlistBuddy -c "Add :WineUser32ModuleSHA256 string ${USER32_MODULE_SHA256}" "${BUILD_MANIFEST}"
 /usr/libexec/PlistBuddy -c "Add :WineNtdllModuleSHA256 string ${NTDLL_MODULE_SHA256}" "${BUILD_MANIFEST}"
 /usr/libexec/PlistBuddy -c "Add :WineLoaderSHA256 string ${WINE_LOADER_SHA256}" "${BUILD_MANIFEST}"
 /usr/libexec/PlistBuddy -c "Add :MonoVersion string ${WINE_MONO_VERSION}" "${BUILD_MANIFEST}"

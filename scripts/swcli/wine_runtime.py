@@ -23,6 +23,7 @@ MODULES = {
     "WineMacModuleSHA256": "lib/wine/x86_64-unix/winemac.so",
     "WineInputModuleSHA256": "lib/wine/x86_64-unix/win32u.so",
     "WineCOMBaseModuleSHA256": "lib/wine/x86_64-windows/combase.dll",
+    "WineUser32ModuleSHA256": "lib/wine/x86_64-windows/user32.dll",
     "WineComctl32V6ModuleSHA256": "lib/wine/x86_64-windows/comctl32_v6.dll",
     "WineNtdllModuleSHA256": "lib/wine/x86_64-unix/ntdll.so",
     "WineLoaderSHA256": "lib/wine/x86_64-unix/MacSW",
