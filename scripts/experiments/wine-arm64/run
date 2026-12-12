@@ -28,15 +28,16 @@ case "${1:-solidworks}" in
         [[ -f "$exe" ]] || exit 2
         command=("$exe")
         ;;
-    model-probe|documents-probe)
+    model-probe|documents-probe|extended-documents-probe)
         script=test-model.py
-        if [[ "$1" == documents-probe ]]; then script=test-documents.py; fi
+        if [[ "$1" != model-probe ]]; then script=test-documents.py; fi
         tag="${2:-}"
         [[ "$tag" =~ ^fex-cad\.[A-Za-z0-9]+$ ]] || exit 2
         prefix="$lab/data/bottle"
         [[ -d "$prefix" && ! -L "$prefix" ]] || exit 2
         [[ -f "$lab/data/shares/$tag/$script" ]] || exit 2
         command=("$prefix/drive_c/MacSW/Python311/python.exe" "Z:\\$tag\\$script")
+        if [[ "$1" == extended-documents-probe ]]; then command+=(--extended); fi
         ;;
     cad-probe)
         prefix="$lab/data/bottle"
@@ -54,7 +55,7 @@ case "${1:-solidworks}" in
         [[ -d "$prefix" && ! -L "$prefix" ]] || exit 2
         command=(-k)
         ;;
-    *) echo "Usage: run [version|probe|upgrade|solidworks|cad-probe|model-probe|documents-probe|stop]" >&2; exit 2 ;;
+    *) echo "Usage: run [version|probe|upgrade|solidworks|cad-probe|model-probe|documents-probe|extended-documents-probe|stop]" >&2; exit 2 ;;
 esac
 [[ ! -L "$prefix" ]] || exit 2
 mode="${1:-solidworks}"

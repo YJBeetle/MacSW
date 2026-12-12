@@ -64,6 +64,25 @@ pdfinfo "$job/cavity.pdf"
 
 检查装配的组件路径、图纸的六个关联视图、零打开错误和警告、只读状态、文件哈希、关档清场及 PDF 实际页面。当前用例固定为 2025 SP5 的样件。需要分别验证更大装配、其他图纸和插件。
 
+### 扩展用例
+
+在同一克隆的空会话准备一个全新目录。保留安装样件的目录层级。使用含 `extended-documents-probe` 的实验包，不能把新脚本写进已经签名的 App。命令中的 `app`、`lab` 和 `samples` 沿用上文。
+
+```sh
+job=$(mktemp -d "$lab/data/shares/fex-cad.XXXXXX")
+mkdir -p "$job/Mold/Moldbase"
+cp "$samples/Mold/Moldbase/"*.sldprt "$samples/Mold/Moldbase/"*.sldasm "$job/Mold/Moldbase/"
+cp "$samples/Mold/bezel.sldprt" "$job/Mold/"
+cp "$samples/carrier.slddrw" "$samples/carrier.sldprt" "$samples/cavity.sldprt" test-documents.py "$job/"
+"$app/Contents/Resources/run" extended-documents-probe "$(basename "$job")"
+cat "$job/documents.json"
+pdfinfo "$job/carrier-copy/carrier.pdf"
+```
+
+- `GetDocumentDependencies2` 递归查找引用。要求结果均在样件目录内且文件存在。ejector set 和 fixed half 分别只读打开，核对 22、28 个已解析组件。只数顶层组件无法发现派生零件缺失的源文件。
+- `carrier.slddrw` 引用 `carrier.sldprt`，后者又引用 `cavity.sldprt`。脚本在新建的 `carrier-copy` 中操作这三个文件的副本，检查一张图纸、七个关联视图。若加载引用让其他文档成为活动文档，先切回目标图纸并核对完整路径。若图纸有未保存修改，只允许保存这个工作副本，要求保存成功且无警告，再用 SWCLI 严格导出 PDF。原有 cavity 用例始终只读。
+- 关档后若仅剩工作目录内未修改的 cavity 源零件，关闭它。其他剩余文档均使验收失败。核对输入文件和工作副本中两个零件的哈希。只有新建的 carrier 图纸工作副本可以变化。检查 PDF 页数并人工核对渲染。需要中止时可在任务目录创建 `stop`，脚本在下一次开档前检查。
+
 ## 2026 年 12 月 13 日实测
 
 - 在 M2 Max、macOS 27.2.1 上使用一个已迁移的实验克隆。Developer ID 描述文件授权跨架构且不限开发设备。手工签名暂存包及 Xcode 本地重新导出的包均通过 507 个库、4 个可执行文件与签名权限核对。
@@ -71,10 +90,10 @@ pdfinfo "$job/cavity.pdf"
 - 使用手工签名暂存包，通过实验沙箱直接启动克隆。SOLIDWORKS 2025 SP5 的 PID 加载 ARM64 版 win32u、winemac 和 FEX。首次在启动画面期间尝试连接 COM 返回 MK_E_UNAVAILABLE。主窗口就绪后，建模、保存、关档重开、STEP 和 STL 导出通过。宿主核对 STEP 的实体 B-rep 和 STL 的 12 个三角面，包围盒为 100 × 50 × 20 mm。
 - 轻量 lifter 装配关联到预期的 u-coupling 零件。cavity 工程图有 1 张图纸、6 个关联视图。两份文件只读打开均为 0 错误、0 警告，源文件哈希未变。导出的 PDF 为 98,291 字节，宿主解析为 1 页，栅格化后能看到剖面、尺寸和着色视图。两次会话均在文档数归零后正常退出。新增的脚本子命令在该包归档后才加入仓库，本轮通过独立 Windows Python 客户端执行了验收逻辑。
 
-### 仍需追查
+### 初次验收发现的问题（后续进展见下文）
 
-1. 较重的 fixed half 装配枚举到 28 个组件。一次复测中，克隆继承的 SOLIDWORKS 当前目录指向已删除的旧路径，旧脚本在恢复路径时提前退出，装配留在窗口内。采样的进程物理内存占用达到 12,602 MiB，关档后回落到 2,552 MiB。已修正脚本清场顺序。该次峰值超出以往的 4 GiB 保护线，尚未确认归因。后续应对照主线，在打开阶段就监测内存。
-2. ejector set 装配和 carrier 工程图各有一次打开错误码 2。样件内原始 F 盘引用不在克隆中，按副本工作目录重新查找可解析到本地文件。尚未证明引用路径是唯一原因，也未把这两个样件记为通过。
+1. 较重的 fixed half 装配枚举到 28 个组件。一次复测中，克隆继承的 SOLIDWORKS 当前目录指向已删除的旧路径，旧脚本在恢复路径时提前退出，装配留在窗口内。采样的进程物理内存占用达到 12,602 MiB，关档后回落到 2,552 MiB。已修正脚本清场顺序。该次峰值超出以往的 4 GiB 保护线，尚未确认归因。当时尚未完成主线对照。
+2. ejector set 装配和 carrier 工程图各有一次打开错误码 2。样件内原始 F 盘引用不在克隆中，按副本工作目录重新查找可解析到本地文件。该轮未把这两个样件记为通过。
 3. Wine 日志仍有 Gecko 缺失及 ODBC 动态库加载失败记录。依赖这些组件的内容和插件尚未验收。早先开发签名版的长测结果不能替代当前分发包的长测。
 
 ### 公证后复验
@@ -88,3 +107,16 @@ pdfinfo "$job/cavity.pdf"
 - 主窗口就绪、零件关档后、装配与图纸关档后分别采到 1,460、1,987、2,349 MiB 的物理内存占用。这三次是离散采样，不能据此推算泄漏率或峰值。会话确认无文档后调用 ExitApp，实验进程和实验 wineserver 均已退出。
 
 正式 App 仍按原路径使用 x86-64 Wine。当前成果只覆盖本机独立实验包，未验证正式包内集成、其他 Mac 的首次启动、自动更新或正式容器原地迁移。
+
+### 同日补测与问题定位
+
+使用已有的公证实验包和唯一的克隆，SOLIDWORKS 2025 SP5、192 DPI，加载的模块包含 `aarch64-unix/win32u.so`、`winemac.so`、`wbemprox.dll` 和 `libarm64ecfex.dll`。以下是同一台 M2 Max 的结果。扩展脚本经隔离的 Windows Python 执行，公证包早于新增入口，未改动该包。
+
+1. fixed half 的双架构对照使用 29 个同哈希文件、同一 1826×1050 模型视口和相同显示配置。x86-64 使用正式容器和带 WMI 修复的临时运行时，FEX 使用实验克隆。打开至关档前的进程物理内存峰值分别为 2502 和 2161 MiB，静置 55 秒的中位数分别为 2452 和 2088 MiB。单次打开各用 13.21 和 18.03 秒。x86-64 的外围客户区在最后一次采样从 2294×1430 变成 2278×1416，严格的外围尺寸一致性检查未通过。模型视口在打开、静置和关档前三次检查中均相同。
+2. ejector set 首次复测已解析 22 个组件，仍返回错误 2。递归查找的九个依赖中只有上一级的 `bezel.sldprt` 指向不存在的 F 盘。按原层级补齐后，错误和警告均为零。carrier 同时提供 cavity 源文件后也零错误、零警告打开，未单独隔离其历史错误 2 的唯一原因。
+3. carrier 加载后实际活动文档曾为 cavity 零件。切回图纸后 SWCLI 严格导出仍返回 `SourceNotClean`。在新的可写工作副本上保存后，保存错误和警告均为零，严格导出通过。检查了单页 PDF，能看到剖面、局部详图和着色视图。
+4. 同一 FEX 进程交替打开、核对并关闭 fixed half 和 ejector set 各四次，八次开档均零错误、零警告，关档均回到零文档。139.4 秒、443 个采样，进程物理内存起点 2796 MiB、峰值 2964 MiB、终点 2841 MiB。未复现 12602 MiB 的历史峰值，无法据此排除偶发增长。
+
+扩展用例和原有轻量用例在同一进程连续运行，均返回成功。carrier 输出 157902 字节、cavity 输出 98263 字节，宿主使用 `pdfinfo` 和 `pdftoppm` 核对各一页及实际渲染。两轮后文档数为零，`ExitApp` 已返回。整段测试的分阶段采样最高为 3229 MiB，退出前仍有 3058 MiB，未连续覆盖客户端之间的空档。Wine 日志另见 D3D 帧缓冲错误，尚未确定与界面显示的关系。
+
+仍需另测数小时交互、更大装配、Toolbox、插件、Gecko、ODBC、其他 Mac 和 macOS 28。运行时切换、正式容器迁移与回退、FEX 专项 CI 尚未交付。正式应用继续使用 x86-64 Wine。
