@@ -1,0 +1,122 @@
+--- a/dlls/win32u/defwnd.c
++++ b/dlls/win32u/defwnd.c
+@@ -1325,7 +1325,71 @@
+     return TRUE;
+ }
+ 
+-static BOOL draw_frame_caption( HDC dc, RECT *r, UINT flags )
++/* SW paints the two document navigation buttons itself. Keep the normal
++ * non-client rectangles for input and adjust only the adjacent glyphs. */
++static BOOL sw_document_caption( HWND hwnd )
++{
++    static const WCHAR mdi[] = {'s','w','M','d','i','C','l','i','e','n','t'};
++    WCHAR buf[ARRAY_SIZE(mdi) + 2];
++    UNICODE_STRING name = {0, sizeof(buf), buf};
++    static LONG enabled = -1;
++    LONG active;
++    HKEY key;
++    ULONG data[64];
++    KEY_VALUE_PARTIAL_INFORMATION *value = (void *)data;
++
++    if (!(get_window_long( hwnd, GWL_EXSTYLE ) & WS_EX_MDICHILD)) return FALSE;
++    if (NtUserGetClassName( get_parent( hwnd ), FALSE, &name ) != ARRAY_SIZE(mdi) ||
++        memcmp( buf, mdi, sizeof(mdi) )) return FALSE;
++
++    /* MacSW changes this setting only between Wine sessions. */
++    if ((active = InterlockedCompareExchange( &enabled, -1, -1 )) != -1) return active;
++    key = reg_open_hkcu_key( "Software\\Microsoft\\Windows\\CurrentVersion\\ThemeManager" );
++    if (!key) return FALSE;
++    active = query_reg_ascii_value( key, "ThemeActive", value, sizeof(data) ) &&
++             value->Type == REG_SZ && value->DataLength >= sizeof(WCHAR) &&
++             *(WCHAR *)value->Data == '1';
++    NtClose( key );
++    InterlockedExchange( &enabled, active );
++    return active;
++}
++
++static BOOL draw_sw_caption_face( HDC dc, const RECT *r, UINT flags, BOOL active )
++{
++    int x = r->left, y = r->top, w = r->right - x, h = r->bottom - y;
++    int top = y + (h + 7) / 8, bottom = y + h - h / 32;
++    int mid = top + (bottom - top) * 2 / 5;
++    TRIVERTEX v[10];
++    GRADIENT_RECT mesh[] = {{0,1},{2,3},{4,5},{6,7},{8,9}};
++    static const COLORREF colors[] = {
++        RGB(93,111,136), RGB(105,122,146), RGB(223,232,242), RGB(217,231,244),
++        RGB(195,212,231), RGB(190,211,232), RGB(152,177,204), RGB(154,178,205),
++        RGB(154,178,205), RGB(193,215,238)
++    };
++    int i, edge, shade = flags & DFCS_PUSHED ? 30 : 0;
++    int fade = !active;
++
++    /* Match the outer edge, inner highlight and split blue face of SW's
++     * navigation controls. Keep the original hit rectangle unchanged. */
++
++    if (w < 8 || h < 12) return FALSE;
++    for (i = 0; i < ARRAY_SIZE(v); i++)
++    {
++        COLORREF c = colors[i];
++        edge = min( i / 2, 2 );
++        v[i].x = (i & 1) ? x + w - edge : x + edge;
++        v[i].y = (i & 1) ? bottom - edge : top + edge;
++        if (i == 5 || i == 6) v[i].y = mid;
++        if (i == 7 || i == 8) v[i].y = bottom - max( 3, h / 7 );
++        v[i].Red = ((GetRValue(c) + fade * 205) / (1 + fade) - shade) << 8;
++        v[i].Green = ((GetGValue(c) + fade * 223) / (1 + fade) - shade) << 8;
++        v[i].Blue = ((GetBValue(c) + fade * 235) / (1 + fade) - shade) << 8;
++        v[i].Alpha = 0xff00;
++    }
++    return NtGdiGradientFill( dc, v, 10, mesh, 5, GRADIENT_FILL_RECT_V );
++}
++
++static BOOL draw_frame_caption( HWND hwnd, HDC dc, RECT *r, UINT flags )
+ {
+     RECT rect;
+     int small_diam = make_square_rect( r, &rect ) - 2;
+@@ -1341,7 +1405,18 @@
+ 
+     static const WCHAR marlettW[] = {'M','a','r','l','e','t','t',0};
+ 
+-    draw_push_button( dc, r, flags & 0xff00 );
++    if (sw_document_caption( hwnd ) &&
++        draw_sw_caption_face( dc, r, flags, win_get_flags( hwnd ) & WIN_NCACTIVATED ))
++    {
++        small_diam = max( 8, small_diam * 2 / 3 );
++        yc += (r->bottom - r->top) / 16;
++        if (flags & DFCS_PUSHED)
++        {
++            xc++;
++            yc++;
++        }
++    }
++    else draw_push_button( dc, r, flags & 0xff00 );
+ 
+     switch (flags & 0xf)
+     {
+@@ -1503,7 +1578,7 @@
+ 
+     if (down) flags |= DFCS_PUSHED;
+     if (grayed) flags |= DFCS_INACTIVE;
+-    draw_frame_caption( hdc, &rect, flags );
++    draw_frame_caption( hwnd, hdc, &rect, flags );
+ }
+ 
+ static void draw_max_button( HWND hwnd, HDC hdc, BOOL down, BOOL grayed )
+@@ -1526,7 +1601,7 @@
+     rect.right -= 2;
+     if (down) flags |= DFCS_PUSHED;
+     if (grayed) flags |= DFCS_INACTIVE;
+-    draw_frame_caption( hdc, &rect, flags );
++    draw_frame_caption( hwnd, hdc, &rect, flags );
+ }
+ 
+ static void draw_min_button( HWND hwnd, HDC hdc, BOOL down, BOOL grayed )
+@@ -1552,7 +1627,7 @@
+     rect.right -= 2;
+     if (down) flags |= DFCS_PUSHED;
+     if (grayed) flags |= DFCS_INACTIVE;
+-    draw_frame_caption( hdc, &rect, flags );
++    draw_frame_caption( hwnd, hdc, &rect, flags );
+ }
+ 
+ static void draw_nc_caption( HDC hdc, RECT *rect, HWND hwnd, DWORD  style,

@@ -291,6 +291,7 @@ WINE_LOADER_SHA256="$(shasum -a 256 "${BRANDED_WINE_LOADER}" | awk '{print $1}')
 /usr/libexec/PlistBuddy -c "Add :WineMacOpenGLViewPatchSHA256 string $(shasum -a 256 "${WORKSPACE_ROOT}/patches/wine-crossover/0024-winemac-preserve-software-context-view.patch" | awk '{print $1}')" "${BUILD_MANIFEST}"
 /usr/libexec/PlistBuddy -c "Add :WineMacOpenGLRetirePatchSHA256 string $(shasum -a 256 "${WORKSPACE_ROOT}/patches/wine-crossover/0025-winemac-retire-software-drawable.patch" | awk '{print $1}')" "${BUILD_MANIFEST}"
 /usr/libexec/PlistBuddy -c "Add :WineMacChildVisibilityPatchSHA256 string $(shasum -a 256 "${WORKSPACE_ROOT}/patches/wine-crossover/0026-winemac-hide-occluded-child-drawables.patch" | awk '{print $1}')" "${BUILD_MANIFEST}"
+/usr/libexec/PlistBuddy -c "Add :WineDocumentCaptionPatchSHA256 string $(shasum -a 256 "${WORKSPACE_ROOT}/patches/wine-crossover/0028-win32u-align-sw-document-caption-buttons.patch" | awk '{print $1}')" "${BUILD_MANIFEST}"
 /usr/libexec/PlistBuddy -c "Add :WineStatusPanePatchSHA256 string $(shasum -a 256 "${WORKSPACE_ROOT}/patches/wine-crossover/0027-comctl32-respect-borderless-status-panes.patch" | awk '{print $1}')" "${BUILD_MANIFEST}"
 for SPEC in 'x86_64-windows WineComdlg32X64ModuleSHA256' 'i386-windows WineComdlg32X86ModuleSHA256'; do
     read -r ARCH KEY <<< "$SPEC"
