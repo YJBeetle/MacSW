@@ -3,6 +3,16 @@ import XCTest
 @testable import MacSWCore
 
 final class ProcessInventoryTests: XCTestCase {
+    func testShellMentioningSolidWorksIsNotAContainerProcess() {
+        let output = """
+          920 1024 00:02 /bin/zsh -lc WINEPREFIX="\(Self.bottle)" wine SLDWORKS.exe
+          921 2048 00:01 C:\\Program Files\\SOLIDWORKS\\SLDWORKS.exe
+        """
+        let rows = ProcessInventory.parse(output, bottlePath: Self.bottle, wineRuntimePath: Self.wineRuntime,
+                                          processPrefixes: [920: Self.bottle, 921: Self.bottle])
+        XCTAssertEqual(rows.map(\.pid), [921])
+    }
+
     private static let bottle = "/Users/dev/Library/Application Support/MacSW/bottle"
     private static let wineRuntime = "/Applications/MacSW.app/Contents/Frameworks/wine"
     private static let sample = """
