@@ -161,6 +161,9 @@ struct SettingsView: View {
                 }
             }
             resourceMonitorSection
+            if let lab = FEXLab.configured {
+                FEXLabSection(lab: lab, runtime: runtime)
+            }
             Section("容器进程") {
                 ProcessTable(processes: runtime.processes)
                 HStack {
