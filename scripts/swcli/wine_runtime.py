@@ -38,6 +38,11 @@ MSXML_MODULES = {
 }
 MSXML_IDENTITY_KEYS = ("WineMSXMLSchemaPatchSHA256", *MSXML_MODULES)
 
+WBEMPROX_MODULES = {
+    "WineWbemproxModuleSHA256": "lib/wine/x86_64-windows/wbemprox.dll",
+}
+WBEMPROX_IDENTITY_KEYS = ("WineWbemproxPatchSHA256", *WBEMPROX_MODULES)
+
 FILE_MANAGER_MODULES = {
     "WineShell32X64ModuleSHA256": "lib/wine/x86_64-windows/shell32.dll",
     "WineShell32X86ModuleSHA256": "lib/wine/i386-windows/shell32.dll",
@@ -74,6 +79,8 @@ def identity(contents):
         raise RuntimeError("App 的 Wine/Mono 构建身份不完整，请重新下载完整 App。")
     if any(key in values for key in MSXML_IDENTITY_KEYS) and not all(values.get(key) for key in MSXML_IDENTITY_KEYS):
         raise RuntimeError("App 的 MSXML 运行时身份不完整。")
+    if any(key in values for key in WBEMPROX_IDENTITY_KEYS) and not all(values.get(key) for key in WBEMPROX_IDENTITY_KEYS):
+        raise RuntimeError("App 的 WMI 运行时身份不完整。")
     if any(key in values for key in TOOLBOX_MODULES) and not all(values.get(key) for key in TOOLBOX_MODULES):
         raise RuntimeError("App 的 Toolbox 运行时身份不完整。")
     if any(key in values for key in FILE_MANAGER_IDENTITY_KEYS) and not all(values.get(key) for key in FILE_MANAGER_IDENTITY_KEYS):
@@ -93,6 +100,10 @@ def verify_app(contents, values):
         if not all(values.get(key) for key in MSXML_IDENTITY_KEYS):
             raise RuntimeError("App 的 MSXML 运行时身份不完整。")
         modules.update(MSXML_MODULES)
+    if any(key in values for key in WBEMPROX_IDENTITY_KEYS):
+        if not all(values.get(key) for key in WBEMPROX_IDENTITY_KEYS):
+            raise RuntimeError("App 的 WMI 运行时身份不完整。")
+        modules.update(WBEMPROX_MODULES)
     if any(key in values for key in TOOLBOX_MODULES):
         if not all(values.get(key) for key in TOOLBOX_MODULES):
             raise RuntimeError("App 的 Toolbox 运行时身份不完整。")

@@ -54,6 +54,11 @@ public enum WineRuntimeService {
            !msxmlKeys.allSatisfy({ !(values[$0] ?? "").isEmpty }) {
             throw failure("MSXML 运行时构建身份不完整。")
         }
+        let wbemproxKeys = ["WineWbemproxPatchSHA256", "WineWbemproxModuleSHA256"]
+        if wbemproxKeys.contains(where: { values[$0] != nil }),
+           !wbemproxKeys.allSatisfy({ !(values[$0] ?? "").isEmpty }) {
+            throw failure("WMI 运行时构建身份不完整。")
+        }
         let toolboxKeys = ["MonoCCWModuleSHA256", "MonoBTLSModuleSHA256"]
         let fileManagerKeys = ["WineNativeFileManagerPatchSHA256", "WineShell32X64ModuleSHA256",
                                "WineShell32X86ModuleSHA256", "WineExplorerX64ModuleSHA256", "WineExplorerX86ModuleSHA256"]

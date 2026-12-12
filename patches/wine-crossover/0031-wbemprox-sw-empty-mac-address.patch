@@ -1,0 +1,42 @@
+diff --git a/dlls/wbemprox/builtin.c b/dlls/wbemprox/builtin.c
+--- a/dlls/wbemprox/builtin.c
++++ b/dlls/wbemprox/builtin.c
+@@ -3482,12 +3482,23 @@
+     return guid_to_str( &guid );
+ }
+
++static BOOL is_solidworks_process(void)
++{
++    WCHAR path[MAX_PATH], *name;
++    DWORD len = GetModuleFileNameW( NULL, path, ARRAY_SIZE(path) );
++
++    if (!len || len >= ARRAY_SIZE(path)) return FALSE;
++    name = wcsrchr( path, '\\' );
++    return !wcsicmp( name ? name + 1 : path, L"SLDWORKS.exe" );
++}
++
+ static enum fill_status fill_networkadapterconfig( struct table *table, const struct expr *cond )
+ {
+     struct record_networkadapterconfig *rec;
+     IP_ADAPTER_ADDRESSES *aa, *buffer;
+     UINT row = 0, offset = 0, count = 0;
+     enum fill_status status = FILL_STATUS_UNFILTERED;
++    BOOL solidworks = is_solidworks_process();
+
+     if (!(buffer = get_network_adapters())) return FILL_STATUS_FAILED;
+
+@@ -3516,7 +3527,13 @@
+         rec->ipconnectionmetric   = 20;
+         rec->ipenabled            = -1;
+         rec->ipsubnet             = get_ipsubnet( aa->FirstUnicastAddress );
+-        rec->mac_address          = get_mac_address( aa->PhysicalAddress, aa->PhysicalAddressLength );
++        /* SOLIDWORKS 2025 retries Get on the same row forever for a VT_NULL
++         * MACAddress. Keep the adapter and return an empty string only for
++         * unsupported address lengths. Never replace a real Ethernet address. */
++        if (solidworks && aa->PhysicalAddressLength != 6)
++            rec->mac_address = wcsdup( L"" );
++        else
++            rec->mac_address = get_mac_address( aa->PhysicalAddress, aa->PhysicalAddressLength );
+         rec->settingid            = get_settingid( rec->index );
+         if (!match_row( table, row, cond, &status ))
+         {

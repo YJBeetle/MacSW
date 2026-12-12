@@ -151,6 +151,7 @@ class WineUpgradeTests(unittest.TestCase):
     def test_extensions_validate_every_module_and_reject_partial_groups(self):
         for modules, extra, label in (
             (RUNTIME.MSXML_MODULES, {"WineMSXMLSchemaPatchSHA256": "1" * 64}, "MSXML"),
+            (RUNTIME.WBEMPROX_MODULES, {"WineWbemproxPatchSHA256": "1" * 64}, "WMI"),
             (RUNTIME.TOOLBOX_MODULES, {}, "Toolbox"),
             (RUNTIME.FILE_MANAGER_MODULES, {"WineNativeFileManagerPatchSHA256": "2" * 64}, "Finder"),
         ):
