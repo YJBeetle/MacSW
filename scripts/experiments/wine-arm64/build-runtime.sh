@@ -58,8 +58,8 @@ CFLAGS="-O2" LDFLAGS="-Wl,-headerpad_max_install_names" \
     --without-v4l2 --without-wayland --without-x \
     ac_cv_lib_soname_vulkan=libvulkan.1.dylib
 
-# Match the mainline SW UI modules as well as the XML save path.
-pe_modules=(msxml3 user32 comctl32_v6)
+# Keep the SW UI, XML save path and WMI adapter handling in sync with master.
+pe_modules=(msxml3 user32 comctl32_v6 wbemprox)
 targets=(dlls/winemac.drv/winemac.so dlls/win32u/win32u.so)
 for arch in aarch64-windows i386-windows; do
     for module in "${pe_modules[@]}"; do

@@ -1,6 +1,6 @@
 # Wine 11.23 ARM64 本机实验
 
-实验 App 使用 Wine 11.23、FEX 和官方 Wine Mono 11.3.0。验证目标是现有 x64 SOLIDWORKS 能否在 macOS 原生 ARM64 Wine 中启动。实验包基于预编译的 ARM64 Wine/FEX，并从同版本 Wine 源码重建带 MacSW 补丁的 winemac、win32u 和 ARM64／x86 的 msxml3、user32、comctl32_v6。实验代码位于独立分支，未接入发布构建。
+实验 App 使用 Wine 11.23、FEX 和官方 Wine Mono 11.3.0。验证目标是现有 x64 SOLIDWORKS 能否在 macOS 原生 ARM64 Wine 中启动。实验包基于预编译的 ARM64 Wine/FEX，并从同版本 Wine 源码重建带 MacSW 补丁的 winemac、win32u 和 ARM64／x86 的 msxml3、user32、comctl32_v6、wbemprox。实验代码位于独立分支，未接入发布构建。
 
 [与正式版 0.2.7 的性能和稳定性对照](benchmark-0.2.7.md)涵盖 192 DPI、中文属性、建模导出和空闲内存采样。
 
