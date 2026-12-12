@@ -51,6 +51,12 @@ struct MenuBarPanelView: View {
         .animation(nil, value: showsProcesses)
         .background(MenuBarWindowReader { panelWindow = $0 })
         .task { await refresh() }
+        .onChange(of: runtime.isRunning) { running in
+            if !running {
+                activationFailure = nil
+                hasVisibleSolidWorks = false
+            }
+        }
         .onChange(of: showsDiagnostics) { _ in diagnosticsCopied = nil }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { notification in
             // NSPopover can retain its view while hidden, so .task alone
