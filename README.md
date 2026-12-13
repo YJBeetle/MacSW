@@ -59,6 +59,14 @@ See the [font documentation](docs/font-fallback.md).
 For theme diagnostics, `make theme-probe` builds a read-only Win32 controls and MDI
 gallery; see the [theme probe guide](docs/wine-theme-probe.md).
 
+### Upgrade the bottle
+
+If the menu shows **升级容器…**, save your work outside the bottle and quit SOLIDWORKS.
+The menu opens Maintenance for confirmation. Upgrading stops processes in the
+bottle and updates it in place without automatic backup or rollback. Launch
+SOLIDWORKS once the upgrade finishes. The License pane reads the updated
+configuration on its next visit. Choose **重新读取** to retry a failed read.
+
 ### Open files from Finder
 
 MacSW registers as an alternative editor for `.sldprt` parts, `.sldasm` assemblies,

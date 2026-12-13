@@ -45,6 +45,13 @@ MacSW 会按当前许可配置确保所需的本地托管服务运行。
 打开 MacSW 时会在后台检查已安装容器的 Tahoma 字体链接，缺失时补回，保留原有回退项；
 随后启动 SOLIDWORKS 会等待同一个准备任务。详见[字体说明](docs/font-fallback.md)。
 
+### 更新后升级容器
+
+如果菜单栏显示 **升级容器…**，先将工作保存到容器外并退出 SOLIDWORKS。
+点击该入口会打开维护设置，确认后才会停止容器内的进程并原地升级。
+升级没有自动备份或回退。看到 **容器升级完成** 后即可启动 SOLIDWORKS。
+再次打开 **设置 → 许可** 会重新读取配置。如果读取失败，点 **重新读取**。
+
 ### 从 Finder 打开文件
 
 MacSW 注册 `.sldprt`（零件）、`.sldasm`（装配体）和 `.slddrw`（工程图）的“打开方式”。
@@ -85,6 +92,11 @@ SWCLI="/Applications/MacSW.app/Contents/MacOS/swcli"
 ```bash
 "$SWCLI" daemon start --attach-existing --json
 ```
+
+若希望每次由 MacSW 启动 SOLIDWORKS 时自动连接，可在 **设置 → 自动化** 打开
+**启动 SOLIDWORKS 时自动连接 SWCLI**。此项默认关闭。MacSW 会等 COM 就绪和
+Finder 开档完成，再连接现有窗口。自动连接不会另开隐藏实例，也不会重启已有服务。
+上次会话断开时，可点 **恢复服务**。关闭开关会取消等待，已连接的服务会继续运行。
 
 没有 daemon 时，文档和零件命令返回 `DaemonUnavailable` 和启动提示。
 本地路径按当前容器的实际盘符映射转换，不假定存在 Z:；没有可用映射就明确失败。
