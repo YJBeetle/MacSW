@@ -44,6 +44,9 @@ mkdir "$work/source" "$work/build"
 tar -xf "$archive" -C "$work/source" --strip-components=1
 LC_ALL=C
 export LC_ALL
+# Packaging stages Wine inside the MacSW checkout. Without a separate root
+# git apply silently skips "diff --git" paths outside the staging prefix.
+git -C "$work/source" init -q
 for patch in "$root"/patches/wine-crossover/[0-9]*.patch; do
     git -C "$work/source" apply --check "$patch"
     git -C "$work/source" apply "$patch"

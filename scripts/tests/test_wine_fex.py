@@ -4,6 +4,7 @@ import hashlib
 from pathlib import Path
 import plistlib
 import struct
+import subprocess
 import sys
 import tempfile
 from types import SimpleNamespace
@@ -23,6 +24,26 @@ class FEXPackagingTests(unittest.TestCase):
         self.app = Path(temporary.name) / "MacSW.app"
         self.runtime = self.app / wine_fex.ROOT
         self.manifest = wine_fex.manifest_for(self.app)
+
+    def test_nested_packaging_applies_git_and_unified_patches_in_order(self):
+        root = self.app.parent / "checkout"
+        source = root / "build/app/.package/test/source"
+        patches = root / "patches/wine-crossover"
+        source.mkdir(parents=True)
+        patches.mkdir(parents=True)
+        subprocess.run(["git", "init", "-q", str(root)], check=True)
+        target = source / "file"
+        target.write_text("original\n")
+        (patches / "0023.patch").write_text(
+            "diff --git a/file b/file\n--- a/file\n+++ b/file\n@@ -1 +1 @@\n-original\n+first\n")
+        (patches / "0025.patch").write_text(
+            "--- a/file\n+++ b/file\n@@ -1 +1 @@\n-first\n+second\n")
+        script = (PROJECT / "scripts/experiments/wine-arm64/build-runtime.sh").read_text()
+        patch_stage = script.split('tar -xf "$archive"', 1)[1].split("\n", 1)[1].split('cd "$work/build"', 1)[0]
+        subprocess.run(["/bin/bash", "-euc", 'root="$1"; work="$2"\n' + patch_stage,
+                        "patch-stage", str(root), str(source.parent)], check=True)
+        self.assertEqual(target.read_text(), "second\n")
+        self.assertFalse((root / "file").exists())
 
     def put(self, path, contents):
         path.parent.mkdir(parents=True, exist_ok=True)
