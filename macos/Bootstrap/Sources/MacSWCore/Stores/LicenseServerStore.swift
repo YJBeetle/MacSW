@@ -306,16 +306,37 @@ public final class LicenseServerStore: ObservableObject {
             throw error
         }
 
-        for _ in 0..<30 {
-            try Task.checkCancellation()
-            if await isPortOpen(installation.port) {
-                state = .running(installation.port)
-                statusMessage = "FlexNet 正在运行（端口 \(installation.port)）。"
-                return
-            }
-            try await Task.sleep(nanoseconds: 500_000_000)
+        let engine = WineEngine.selected(prefix: paths.bottle)
+        let timeout = Self.startupTimeoutSeconds(for: engine)
+        guard try await Self.waitForListener(timeoutSeconds: timeout, probe: {
+            await self.isPortOpen(installation.port)
+        }) else {
+            let launcher = process.isRunning ? "启动进程仍在运行" : "启动进程已退出（状态码 \(process.terminationStatus)）"
+            throw storeError("FlexNet 在 \(timeout) 秒内未监听端口 \(installation.port)，\(launcher)。请查看 flexnet-launch.log 和 flexnet.log。")
         }
-        throw storeError("FlexNet 在 15 秒内未监听端口 \(installation.port)，请查看 flexnet.log。")
+        state = .running(installation.port)
+        statusMessage = "FlexNet 正在运行（端口 \(installation.port)）。"
+    }
+
+    static func startupTimeoutSeconds(for engine: WineEngine) -> Int {
+        // Allow extra time for cold translation after a switch. Never launch a second instance.
+        engine == .fex ? 90 : 15
+    }
+
+    static func waitForListener(
+        timeoutSeconds: Int,
+        now: () -> ContinuousClock.Instant = { .now },
+        sleep: (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
+        probe: () async -> Bool
+    ) async throws -> Bool {
+        let deadline = now().advanced(by: .seconds(timeoutSeconds))
+        while true {
+            try Task.checkCancellation()
+            if await probe() { return true }
+            let remaining = now().duration(to: deadline)
+            guard remaining > .zero else { return false }
+            try await sleep(min(.milliseconds(500), remaining))
+        }
     }
 
     private func stopAndWait() async throws {
