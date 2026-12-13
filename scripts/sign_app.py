@@ -9,13 +9,17 @@ import os
 from pathlib import Path
 import plistlib
 import re
+import shutil
 import struct
 import subprocess
 import sys
+import tempfile
 
 PROJECT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(PROJECT / "scripts"))
 sys.path.insert(0, str(PROJECT / "scripts/swcli"))
 import wine_runtime
+import wine_fex
 import swcli_runtime
 
 # Each new executable requires review, rather than inheriting Wine exceptions.
@@ -60,6 +64,8 @@ EXECUTABLES = {
     WINE_ROOT + "/lib/wine/x86_64-unix/MacSW": "wine",
     "Contents/Resources/SWCLI/runtime/PythonNative/bin/python3.11": "default",
 }
+FEX_LOADER = wine_fex.ROOT + "/" + wine_fex.LOADER
+FEX_EXECUTABLES = {wine_fex.ROOT + "/" + name: policy for name, policy in wine_fex.EXECUTABLES.items()}
 LIBRARY_ROOTS = (WINE_ROOT + "/lib/",
                  "Contents/Resources/SWCLI/runtime/PythonNative/lib/")
 ENTITLEMENTS = {
@@ -128,25 +134,51 @@ def inventory(app):
             or not (app / WINE_ALIAS).is_symlink()
             or os.readlink(app / WINE_ALIAS) != "../Resources/Wine"):
         raise RuntimeError("Wine must be stored in Resources with its reviewed compatibility alias")
+    has_fex = wine_fex.bundled(app)
+    if has_fex and ((app / wine_fex.ROOT).is_symlink() or not (app / wine_fex.ROOT).is_dir()):
+        raise RuntimeError("FEX runtime must be a real Resources directory")
+    nested_bundles = SPARKLE_BUNDLES | GSTREAMER_BUNDLES | {FILE_PANEL_BUNDLE, *QUICKLOOK_TARGETS.values()}
+    if has_fex:
+        nested_bundles.add(FEX_LOADER)
     result = []
     for path in sorted(app.rglob("*")):
         relative = path.relative_to(app).as_posix()
+        is_fex = relative.startswith(wine_fex.ROOT + "/")
         if path.is_symlink():
+            if is_fex and not path.resolve().is_relative_to(app / wine_fex.ROOT):
+                raise RuntimeError("Link leaves the standalone FEX runtime: " + relative)
             if os.path.isabs(os.readlink(path)) or not path.resolve().is_relative_to(app) or not path.exists():
                 raise RuntimeError("External, absolute or broken bundle link: " + relative)
             continue
         if path.is_dir():
             if (path.suffix in (".app", ".framework", ".xpc", ".bundle", ".appex")
-                    and relative not in SPARKLE_BUNDLES | GSTREAMER_BUNDLES | {FILE_PANEL_BUNDLE, *QUICKLOOK_TARGETS.values()}):
+                    and relative not in nested_bundles):
                 raise RuntimeError("Nested code bundle needs an explicit signing policy: " + relative)
             if relative.startswith("Contents/Frameworks/") and not relative.startswith(SPARKLE_ROOT) and "." in path.name:
                 raise RuntimeError("Dotted data directory in native code location: " + relative)
             continue
+        if not path.is_file() or (is_fex and path.stat().st_nlink != 1):
+            raise RuntimeError("Unexpected bundle file: " + relative)
         kind = macho_type(path)
         if kind is None:
             if relative.startswith("Contents/MacOS/"):
                 raise RuntimeError("Non-Mach-O file in native code directory; move it to Resources: " + relative)
             continue  # Scripts in Resources and other data are sealed by the outer App.
+        if is_fex:
+            if not wine_fex.native_arm64(path):
+                raise RuntimeError("Expected thin ARM64 FEX code: " + relative)
+            if kind == 2 and relative in FEX_EXECUTABLES:
+                policy = FEX_EXECUTABLES[relative]
+                item = {"path": relative, "type": kind, "policy": policy}
+                if policy == "fex-loader":
+                    item["target"] = FEX_LOADER
+            elif (kind in (6, 8) and path.parent == app / wine_fex.ROOT / wine_fex.UNIX
+                  and (path.suffix in (".so", ".dylib") or path.name.endswith("-libfreeaptx.dylib.0.2.2"))):
+                item = {"path": relative, "type": kind, "policy": "default"}
+            else:
+                raise RuntimeError("Unreviewed native FEX code: " + relative)
+            result.append(item)
+            continue
         if relative == GSTREAMER_VERSION + "/GStreamer" and kind == 6:
             result.append({"path": relative, "target": GSTREAMER_ROOT, "type": kind, "policy": "default"})
             continue
@@ -171,6 +203,11 @@ def inventory(app):
     found = {item["path"] for item in result}
     if not set(EXECUTABLES).issubset(found):
         raise RuntimeError("Required native executables are missing: " + ", ".join(sorted(set(EXECUTABLES) - found)))
+    if has_fex:
+        required = set(FEX_EXECUTABLES) | {wine_fex.ROOT + "/" + name for name in wine_fex.SIGNED_MODULES.values()}
+        if not required.issubset(found):
+            raise RuntimeError("Incomplete FEX native inventory: " + ", ".join(sorted(required - found)))
+        wine_fex.verify_dependencies(app, result)
     if (app / SPARKLE_ROOT).exists() and not set(SPARKLE_TARGETS).issubset(found):
         raise RuntimeError("Incomplete Sparkle framework or helper inventory")
     if (app / GSTREAMER_ROOT).exists():
@@ -191,6 +228,7 @@ def verify_payload(app):
     contents = app / "Contents"
     wine_runtime.verify_app(contents, wine_runtime.identity(contents))
     swcli_runtime.read_manifest(contents / "Resources/SWCLI")
+    wine_fex.verify_payload(app)
     if (app / SPARKLE_ROOT).exists():
         import base64
         info = plistlib.loads((contents / "Info.plist").read_bytes())
@@ -214,6 +252,7 @@ def refresh_signed_hashes(app):
         values[key] = digest(app / WINE_ALIAS / relative)
     # Everything else, including PE/Mono/source digests, remains unchanged.
     path.write_bytes(plistlib.dumps(values, sort_keys=False))
+    wine_fex.refresh_signed_hashes(app)
 
 
 def codesign_context(arguments):
@@ -280,14 +319,15 @@ def validate_details(details, team):
         raise RuntimeError("Developer ID / Team / timestamp / hardened runtime check failed")
 
 
-def verify_signature(path, policy, team, *, outer=False):
+def verify_signature(path, policy, team, *, outer=False, expected=None):
     command(["/usr/bin/codesign", "--verify", "--strict", *(["--deep"] if outer else []), path])
     validate_details(command(["/usr/bin/codesign", "-dvvv", path]), team)
     output = command(["/usr/bin/codesign", "-d", "--entitlements", ":-", path])
     start = output.find(b"<?xml")
     end = output.find(b"</plist>", start)
     actual = plistlib.loads(output[start:end + 8]) if start >= 0 and end >= 0 else {}
-    if actual != ENTITLEMENTS[policy]:
+    expected = ENTITLEMENTS[policy] if expected is None else expected
+    if actual != expected:
         raise RuntimeError("Unexpected entitlements: " + str(path))
 
 
@@ -295,13 +335,20 @@ def verify(app, team):
     entries = inventory(app)
     verify_payload(app)
     for item in entries:
-        if item["policy"] != "app":
-            verify_signature(app / item.get("target", item["path"]), item["policy"], team)
+        policy = item["policy"]
+        target = app / item.get("target", item["path"])
+        if policy == "fex-loader":
+            rights, fingerprints = wine_fex.distribution_profile(app / wine_fex.ROOT / wine_fex.PROFILE, team)
+            requirement = " or ".join(f'certificate leaf = H"{value}"' for value in sorted(fingerprints))
+            command(["/usr/bin/codesign", "--verify", "-R=" + requirement, target])
+            verify_signature(target, policy, team, expected={**ENTITLEMENTS["wine"], **rights})
+        elif policy != "app":
+            verify_signature(target, policy, team)
     verify_signature(app, "app", team, outer=True)
     return entries
 
 
-def sign(app, identity, team, keychain, entitlement_dir, *, identity_sha1=None):
+def sign(app, identity, team, keychain, entitlement_dir, *, identity_sha1=None, fex_profile=None):
     if not re.fullmatch(r"[A-Z0-9]{10}", team):
         raise RuntimeError("Invalid Developer Team ID")
     if not identity.startswith("Developer ID Application:"):
@@ -313,12 +360,30 @@ def sign(app, identity, team, keychain, entitlement_dir, *, identity_sha1=None):
     for policy, expected in ENTITLEMENTS.items():
         if plistlib.loads((entitlement_dir / (policy + ".plist")).read_bytes()) != expected:
             raise RuntimeError("Signing policy plist differs from reviewed entitlements")
+    with tempfile.TemporaryDirectory(prefix="macsw-signing-") as temporary:
+        fex_entitlements = None
+        if wine_fex.bundled(app):
+            embedded = app / wine_fex.ROOT / wine_fex.PROFILE
+            if fex_profile is None or embedded.exists() or embedded.is_symlink():
+                raise RuntimeError("FEX signing requires a separate Developer ID loader profile")
+            rights, fingerprints = wine_fex.distribution_profile(fex_profile, team)
+            if identity_sha1 is None or identity_sha1.lower() not in fingerprints:
+                raise RuntimeError("The selected Developer ID identity does not match the FEX profile")
+            fex_entitlements = Path(temporary) / "fex-loader.plist"
+            fex_entitlements.write_bytes(plistlib.dumps({**ENTITLEMENTS["wine"], **rights}))
+            shutil.copyfile(fex_profile, embedded)
+        sign_entries(app, entries, identity_sha1 or identity, team, keychain, entitlement_dir, fex_entitlements)
+    return entries
+
+
+def sign_entries(app, entries, identity, team, keychain, entitlement_dir, fex_entitlements):
     def sign_one(target, policy):
         print(json.dumps({"event": "macsw.signing-target", "policy": policy,
                           "target": target.relative_to(app).as_posix() if target != app else "<outer-app>"}), flush=True)
-        command(["/usr/bin/codesign", "--force", "--sign", identity_sha1 or identity, "--keychain", keychain,
-                 "--options", "runtime", "--timestamp", "--entitlements",
-                 entitlement_dir / (policy + ".plist"), target])
+        entitlements = fex_entitlements if policy == "fex-loader" else entitlement_dir / (policy + ".plist")
+        der = ["--generate-entitlement-der"] if policy == "fex-loader" else []
+        command(["/usr/bin/codesign", "--force", "--sign", identity, "--keychain", keychain,
+                 "--options", "runtime", "--timestamp", *der, "--entitlements", entitlements, target])
         print("signed " + str(target.relative_to(app)) if target != app else "signed outer App", flush=True)
     for item in entries:
         if item["policy"] != "app":
@@ -327,7 +392,6 @@ def sign(app, identity, team, keychain, entitlement_dir, *, identity_sha1=None):
     verify_payload(app)
     sign_one(app, "app")
     verify(app, team)
-    return entries
 
 
 def main():
@@ -337,6 +401,8 @@ def main():
     parser.add_argument("--team")
     parser.add_argument("--identity")
     parser.add_argument("--keychain", type=Path)
+    parser.add_argument("--identity-sha1")
+    parser.add_argument("--fex-profile", type=Path)
     args = parser.parse_args()
     if args.operation == "inventory":
         print(json.dumps(inventory(args.app), indent=2))
@@ -347,7 +413,8 @@ def main():
     elif not args.identity or not args.keychain:
         parser.error("sign requires --identity and --keychain")
     else:
-        sign(args.app, args.identity, args.team, args.keychain, PROJECT / "resources/signing")
+        sign(args.app, args.identity, args.team, args.keychain, PROJECT / "resources/signing",
+             identity_sha1=args.identity_sha1, fex_profile=args.fex_profile)
 
 
 if __name__ == "__main__":

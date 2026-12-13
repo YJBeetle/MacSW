@@ -1,0 +1,24 @@
+--- a/dlls/wined3d/context_gl.c
++++ b/dlls/wined3d/context_gl.c
+@@ -2239,8 +2239,21 @@
+     if (new_drawable)
+     {
++        /* A window without an attached drawable has no default framebuffer.
++         * The initial clear is only for the window's backing buffers. */
++        if (gl_info->supported[ARB_FRAMEBUFFER_OBJECT])
++        {
++            GLenum status = gl_info->fbo_ops.glCheckFramebufferStatus(GL_DRAW_FRAMEBUFFER);
++            checkGLcall("glCheckFramebufferStatus");
++            if (status == GL_FRAMEBUFFER_UNDEFINED)
++            {
++                TRACE("No default framebuffer for the initial drawable clear.\n");
++                return WINED3D_OK;
++            }
++        }
++
+         gl_info->gl_ops.gl.p_glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
+         gl_info->gl_ops.gl.p_glClearDepth(1.0f);
+         gl_info->gl_ops.gl.p_glClearStencil(0);
+         gl_info->gl_ops.gl.p_glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+         checkGLcall("glClear");
+     }

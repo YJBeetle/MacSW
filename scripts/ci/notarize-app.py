@@ -21,11 +21,13 @@ import tempfile
 PROJECT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(PROJECT / "scripts"))
 import sign_app
+import wine_fex
 
 SECRET_NAMES = ("SIGNING_CERTIFICATE_P12_BASE64", "SIGNING_CERTIFICATE_PASSWORD",
-                "NOTARY_API_KEY_BASE64", "NOTARY_APPLE_ID", "NOTARY_APP_PASSWORD")
+                "NOTARY_API_KEY_BASE64", "NOTARY_APPLE_ID", "NOTARY_APP_PASSWORD", "MACSW_FEX_PROFILE_BASE64")
 PROFILE = "macsw-ci-notary"
 SEARCH_LIST_RECEIPT = "keychain-search-list.json"
+FEX_PROFILE_FILE = "fex-loader.provisionprofile"
 
 
 def authentication_mode(values, key_id, issuer):
@@ -122,7 +124,8 @@ def cleanup(directory):
     # four SHA-1 bytes of the DB basename. Admit exactly our own lock, not a
     # wildcard of arbitrary sidecars. delete-keychain normally removes it.
     lock_name = keychain_lock_name("signing.keychain-db")
-    allowed_names = ("certificate.p12", "AuthKey.p8", "signing.keychain-db", lock_name, SEARCH_LIST_RECEIPT)
+    allowed_names = ("certificate.p12", "AuthKey.p8", "signing.keychain-db", lock_name,
+                     SEARCH_LIST_RECEIPT, FEX_PROFILE_FILE)
     paths = list(directory.iterdir())
     inventory = []
     for path in sorted(paths):
@@ -229,6 +232,10 @@ def notarize(app, output, team, identity, key_id="", issuer=""):
         raise RuntimeError("A previous credentials directory needs explicit cleanup")
     sign_app.inventory(app)
     sign_app.verify_payload(app)
+    include_fex = wine_fex.bundled(app)
+    fex_profile_base64 = values.pop("MACSW_FEX_PROFILE_BASE64")
+    if include_fex and not fex_profile_base64:
+        raise RuntimeError("MACSW_FEX_PROFILE_BASE64 must contain the Developer ID loader profile")
     output.mkdir(parents=True, exist_ok=False)
     try:
         keychain, key = prepare(directory, values)
@@ -237,8 +244,16 @@ def notarize(app, output, team, identity, key_id="", issuer=""):
         print("Notarization authentication validated: " + mode, flush=True)
         fingerprint = inspect_signing_identity(keychain, identity)
         signing_probe(keychain, fingerprint, team)
-        entries = sign_app.sign(app, identity, team, keychain, PROJECT / "resources/signing",
-                                identity_sha1=fingerprint)
+        signing_inputs = {"identity_sha1": fingerprint}
+        if include_fex:
+            profile = directory / FEX_PROFILE_FILE
+            try:
+                private_file(profile, base64.b64decode(fex_profile_base64, validate=True))
+            except ValueError:
+                raise RuntimeError("Invalid base64 for the FEX loader profile") from None
+            signing_inputs["fex_profile"] = profile
+        fex_profile_base64 = ""
+        entries = sign_app.sign(app, identity, team, keychain, PROJECT / "resources/signing", **signing_inputs)
         (output / "signing-inventory.json").write_text(json.dumps(entries, indent=2) + "\n")
         # Check actual native Python imports and a libffi callback, with no
         # user-site / bytecode writes inside the now sealed bundle.

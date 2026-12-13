@@ -37,6 +37,10 @@ WINE_LICENSES_DIR="${CONTENTS_DIR}/Resources/licenses/Wine"
 MACSW_LICENSES_DIR="${CONTENTS_DIR}/Resources/licenses/MacSW"
 
 test -d "${APP_DIR}"
+if [[ "${MACSW_INCLUDE_WINE_FEX:-0}" == 1 ]]; then
+    test -d "${CONTENTS_DIR}/Resources/WineFEX"
+fi
+python3 -B "${WORKSPACE_ROOT}/scripts/wine_fex.py" verify --app "${APP_DIR}"
 plutil -lint "${INFO_PLIST}" >/dev/null
 test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "${INFO_PLIST}")" = "${APP_VERSION}"
 test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "${INFO_PLIST}")" = "${APP_BUILD}"
@@ -182,11 +186,16 @@ for SPEC in 'x86_64-windows shell32.dll WineShell32X64ModuleSHA256' \
             'i386-windows comdlg32.dll WineComdlg32X86ModuleSHA256' \
             'i386-windows shell32.dll WineShell32X86ModuleSHA256' \
             'x86_64-windows explorer.exe WineExplorerX64ModuleSHA256' \
-            'i386-windows explorer.exe WineExplorerX86ModuleSHA256'; do
+            'i386-windows explorer.exe WineExplorerX86ModuleSHA256' \
+            'x86_64-windows wined3d.dll WineD3DX64ModuleSHA256' \
+            'i386-windows wined3d.dll WineD3DX86ModuleSHA256'; do
     read -r ARCH MODULE KEY <<< "${SPEC}"
     test "$(/usr/libexec/PlistBuddy -c "Print :${KEY}" "${BUILD_MANIFEST}")" = "$(shasum -a 256 "${RUNTIME_DIR}/lib/wine/${ARCH}/${MODULE}" | awk '{print $1}')"
     cmp "${WORKSPACE_ROOT}/dist/${WINEMAC_OUTPUT_NAME}/${ARCH}/${MODULE}" "${RUNTIME_DIR}/lib/wine/${ARCH}/${MODULE}"
 done
+test "$(/usr/libexec/PlistBuddy -c 'Print :WineD3DInitialDrawableClearPatchSHA256' "${BUILD_MANIFEST}")" = "$(shasum -a 256 "${WORKSPACE_ROOT}/patches/wine-crossover/0033-wined3d-clear-defined-drawable.patch" | awk '{print $1}')"
+file "${RUNTIME_DIR}/lib/wine/x86_64-windows/wined3d.dll" | grep -q 'PE32+ executable.*x86-64'
+file "${RUNTIME_DIR}/lib/wine/i386-windows/wined3d.dll" | grep -q 'PE32 executable.*Intel 80386'
 test "$(/usr/libexec/PlistBuddy -c 'Print :WineMSXML3ModuleSHA256' "${BUILD_MANIFEST}")" = "$(shasum -a 256 "${MSXML3_MODULE}" | awk '{print $1}')"
 test "$(/usr/libexec/PlistBuddy -c 'Print :WineWbemproxModuleSHA256' "${BUILD_MANIFEST}")" = "$(shasum -a 256 "${WBEMPROX_MODULE}" | awk '{print $1}')"
 cmp "${WORKSPACE_ROOT}/dist/${WINEMAC_OUTPUT_NAME}/msxml3.dll" "${MSXML3_MODULE}"

@@ -12,6 +12,12 @@ if [[ "$WINE_VERSION" != 11.23 || "${hash%% *}" != "$WINE_SOURCE_SHA256" ]]; the
     exit 1
 fi
 
+sdk_version="$(/usr/bin/xcrun --sdk macosx --show-sdk-version)"
+if [[ "$(uname -m)" != arm64 || "${sdk_version%%.*}" -lt 27 ]]; then
+    echo "ARM64 Wine requires an Apple Silicon build host and macOS SDK 27 or later." >&2
+    exit 1
+fi
+
 for triplet in aarch64 arm64ec i686; do
     if ! command -v "$triplet-w64-mingw32-clang" >/dev/null; then
         echo "Put the macOS llvm-mingw UCRT toolchain on PATH." >&2
@@ -21,6 +27,10 @@ done
 
 brew_prefix="${HOMEBREW_PREFIX:-/opt/homebrew}"
 export PATH="$brew_prefix/opt/bison/bin:$PATH"
+if [[ ! -x "$brew_prefix/opt/bison/bin/bison" ]]; then
+    echo "Homebrew Bison is required." >&2
+    exit 1
+fi
 freetype="$brew_prefix/opt/freetype/include/freetype2"
 if [[ ! -r "$freetype/ft2build.h" ]]; then
     echo "FreeType headers are required. Install Homebrew freetype." >&2
@@ -59,7 +69,7 @@ CFLAGS="-O2" LDFLAGS="-Wl,-headerpad_max_install_names" \
     ac_cv_lib_soname_vulkan=libvulkan.1.dylib
 
 # Keep the SW UI, XML save path and WMI adapter handling in sync with master.
-pe_modules=(msxml3 user32 comctl32_v6 wbemprox)
+pe_modules=(msxml3 user32 comctl32_v6 wbemprox wined3d)
 targets=(dlls/winemac.drv/winemac.so dlls/win32u/win32u.so)
 for arch in aarch64-windows i386-windows; do
     for module in "${pe_modules[@]}"; do

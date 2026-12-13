@@ -5,6 +5,10 @@ WORKSPACE_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "${WORKSPACE_ROOT}/scripts/lib/config.sh"
 
 APP_NAME="MacSW"
+case "${MACSW_INCLUDE_WINE_FEX:-0}" in
+    0|1) ;;
+    *) echo "MACSW_INCLUDE_WINE_FEX must be 0 or 1" >&2; exit 1 ;;
+esac
 bash "${WORKSPACE_ROOT}/scripts/build_native_file_panel.sh"
 BUILD_ROOT="${WORKSPACE_ROOT}/build"
 FINAL_APP_DIR="${MACSW_APP_OUTPUT:-${BUILD_ROOT}/app/${APP_NAME}.app}"
@@ -24,7 +28,7 @@ USER32_PATCH="${WORKSPACE_ROOT}/dist/${WINEMAC_OUTPUT_NAME}/user32.dll"
 MSXML3_PATCH="${WORKSPACE_ROOT}/dist/${WINEMAC_OUTPUT_NAME}/msxml3.dll"
 WBEMPROX_PATCH="${WORKSPACE_ROOT}/dist/${WINEMAC_OUTPUT_NAME}/wbemprox.dll"
 WINE_LOADER_PATCH="${WORKSPACE_ROOT}/dist/${WINEMAC_OUTPUT_NAME}/MacSW"
-FILE_MANAGER_PATCH_DIR="${WORKSPACE_ROOT}/dist/${WINEMAC_OUTPUT_NAME}"
+ARCH_PATCH_DIR="${WORKSPACE_ROOT}/dist/${WINEMAC_OUTPUT_NAME}"
 MONO_PATCH="${WORKSPACE_ROOT}/dist/${MONO_PATCH_RELEASE}/libmono-2.0-x86.dll"
 MONO_MSCORLIB="${WORKSPACE_ROOT}/dist/${MONO_PATCH_RELEASE}/mscorlib.dll"
 MONO_REGASM_X86="${WORKSPACE_ROOT}/dist/${MONO_PATCH_RELEASE}/regasm-x86.exe"
@@ -64,8 +68,8 @@ for PACKAGE_INPUT in "${LAUNCHER_BIN}" "${APP_ICON}" "${MACSW_LICENSE}" "${MACSW
 done
 unset PACKAGE_INPUT
 for ARCH in x86_64-windows i386-windows; do
-    for MODULE in shell32.dll explorer.exe comdlg32.dll; do
-        require_file "${FILE_MANAGER_PATCH_DIR}/${ARCH}/${MODULE}"
+    for MODULE in shell32.dll explorer.exe comdlg32.dll wined3d.dll; do
+        require_file "${ARCH_PATCH_DIR}/${ARCH}/${MODULE}"
     done
 done
 
@@ -243,8 +247,8 @@ cp "${USER32_PATCH}" "${USER32_TARGET}"
 cp "${MSXML3_PATCH}" "${MSXML3_TARGET}"
 cp "${WBEMPROX_PATCH}" "${WBEMPROX_TARGET}"
 for ARCH in x86_64-windows i386-windows; do
-    for MODULE in shell32.dll explorer.exe comdlg32.dll; do
-        cp "${FILE_MANAGER_PATCH_DIR}/${ARCH}/${MODULE}" "${FRAMEWORKS_DIR}/wine/lib/wine/${ARCH}/${MODULE}"
+    for MODULE in shell32.dll explorer.exe comdlg32.dll wined3d.dll; do
+        cp "${ARCH_PATCH_DIR}/${ARCH}/${MODULE}" "${FRAMEWORKS_DIR}/wine/lib/wine/${ARCH}/${MODULE}"
     done
 done
 cp "${WINE_LOADER_PATCH}" "${BRANDED_WINE_LOADER}"
@@ -312,10 +316,13 @@ done
 for SPEC in 'x86_64-windows shell32.dll WineShell32X64ModuleSHA256' \
             'i386-windows shell32.dll WineShell32X86ModuleSHA256' \
             'x86_64-windows explorer.exe WineExplorerX64ModuleSHA256' \
-            'i386-windows explorer.exe WineExplorerX86ModuleSHA256'; do
+            'i386-windows explorer.exe WineExplorerX86ModuleSHA256' \
+            'x86_64-windows wined3d.dll WineD3DX64ModuleSHA256' \
+            'i386-windows wined3d.dll WineD3DX86ModuleSHA256'; do
     read -r ARCH MODULE KEY <<< "${SPEC}"
     /usr/libexec/PlistBuddy -c "Add :${KEY} string $(shasum -a 256 "${FRAMEWORKS_DIR}/wine/lib/wine/${ARCH}/${MODULE}" | awk '{print $1}')" "${BUILD_MANIFEST}"
 done
+/usr/libexec/PlistBuddy -c "Add :WineD3DInitialDrawableClearPatchSHA256 string $(shasum -a 256 "${WORKSPACE_ROOT}/patches/wine-crossover/0033-wined3d-clear-defined-drawable.patch" | awk '{print $1}')" "${BUILD_MANIFEST}"
 /usr/libexec/PlistBuddy -c "Add :WineVersion string ${WINE_VERSION}" "${BUILD_MANIFEST}"
 /usr/libexec/PlistBuddy -c "Add :WineRuntimeSHA256 string ${WINE_RUNTIME_SHA256}" "${BUILD_MANIFEST}"
 /usr/libexec/PlistBuddy -c "Add :WineSourceSHA256 string ${WINE_SOURCE_SHA256}" "${BUILD_MANIFEST}"
@@ -379,6 +386,12 @@ printf 'Mono engine source: %s\nSHA-256: %s\nShared build source: https://github
 /usr/libexec/PlistBuddy -c "Add :SWCLINativePythonVersion string ${SWCLI_NATIVE_PYTHON_VERSION}" "${BUILD_MANIFEST}"
 /usr/libexec/PlistBuddy -c "Add :SWCLINativePythonRelease string ${SWCLI_NATIVE_PYTHON_RELEASE}" "${BUILD_MANIFEST}"
 /usr/libexec/PlistBuddy -c "Add :SWCLINativePythonArchiveSHA256 string ${SWCLI_NATIVE_PYTHON_ARCHIVE_SHA256}" "${BUILD_MANIFEST}"
+
+if [[ "${MACSW_INCLUDE_WINE_FEX:-0}" == 1 ]]; then
+    python3 -B "${WORKSPACE_ROOT}/scripts/wine_fex.py" stage \
+        --app "${APP_DIR}" --dist "${WORKSPACE_ROOT}/dist" --work "${STAGING_ROOT}"
+    python3 -B "${WORKSPACE_ROOT}/scripts/sign_app.py" inventory --app "${APP_DIR}" >/dev/null
+fi
 
 mkdir -p "$(dirname "${FINAL_APP_DIR}")"
 if [ -d "${FINAL_APP_DIR}" ]; then
