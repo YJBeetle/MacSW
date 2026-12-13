@@ -1,6 +1,6 @@
 --- a/dlls/win32u/defwnd.c
 +++ b/dlls/win32u/defwnd.c
-@@ -1325,7 +1325,98 @@
+@@ -1343,7 +1343,105 @@
      return TRUE;
  }
  
@@ -59,8 +59,8 @@
 +static BOOL draw_sw_caption_face( HDC dc, const RECT *r, UINT flags, BOOL active )
 +{
 +    int x = r->left, y = r->top, w = r->right - x, h = r->bottom - y;
-+    int top = y + (h + 7) / 8, bottom = y + h - h / 32;
-+    int mid = top + (bottom - top) * 2 / 5;
++    int top = y + (h + 7) / 8, bottom = y + h - (active ? h / 32 : 0);
++    int mid = top + (active ? (bottom - top) * 2 / 5 : max( 3, h / 6 ));
 +    TRIVERTEX v[10];
 +    GRADIENT_RECT mesh[] = {{0,1},{2,3},{4,5},{6,7},{8,9}};
 +    static const COLORREF colors[] = {
@@ -73,8 +73,15 @@
 +        RGB(233,163,146), RGB(224,144,126), RGB(172,60,40), RGB(196,73,46),
 +        RGB(196,73,46), RGB(224,124,86)
 +    };
++    /* Inactive SW document buttons share a continuous pale face, including
++     * Close. This is window activation, independent of DFCS_INACTIVE. */
++    static const COLORREF inactive[] = {
++        RGB(128,142,170), RGB(134,148,176), RGB(207,219,230), RGB(222,233,245),
++        RGB(186,204,220), RGB(192,210,226), RGB(192,210,226), RGB(197,215,231),
++        RGB(197,215,231), RGB(204,222,238)
++    };
++    const COLORREF *palette = !active ? inactive : ((flags & 0xf) == DFCS_CAPTIONCLOSE ? close : colors);
 +    int i, edge, shade = flags & DFCS_PUSHED ? 30 : 0;
-+    int fade = !active;
 +
 +    /* Match the outer edge, inner highlight and split blue face of SW's
 +     * navigation controls. Keep the original hit rectangle unchanged. */
@@ -82,15 +89,15 @@
 +    if (w < 8 || h < 12) return FALSE;
 +    for (i = 0; i < ARRAY_SIZE(v); i++)
 +    {
-+        COLORREF c = (flags & 0xf) == DFCS_CAPTIONCLOSE ? close[i] : colors[i];
++        COLORREF c = palette[i];
 +        edge = min( i / 2, 2 );
 +        v[i].x = (i & 1) ? x + w - edge : x + edge;
 +        v[i].y = (i & 1) ? bottom - edge : top + edge;
 +        if (i == 5 || i == 6) v[i].y = mid;
 +        if (i == 7 || i == 8) v[i].y = bottom - max( 3, h / 7 );
-+        v[i].Red = ((GetRValue(c) + fade * 205) / (1 + fade) - shade) << 8;
-+        v[i].Green = ((GetGValue(c) + fade * 223) / (1 + fade) - shade) << 8;
-+        v[i].Blue = ((GetBValue(c) + fade * 235) / (1 + fade) - shade) << 8;
++        v[i].Red = (GetRValue(c) - shade) << 8;
++        v[i].Green = (GetGValue(c) - shade) << 8;
++        v[i].Blue = (GetBValue(c) - shade) << 8;
 +        v[i].Alpha = 0xff00;
 +    }
 +    return NtGdiGradientFill( dc, v, 10, mesh, 5, GRADIENT_FILL_RECT_V );
@@ -100,7 +107,7 @@
  {
      RECT rect;
      int small_diam = make_square_rect( r, &rect ) - 2;
-@@ -1341,7 +1432,21 @@
+@@ -1359,7 +1457,21 @@
  
      static const WCHAR marlettW[] = {'M','a','r','l','e','t','t',0};
  
@@ -123,7 +130,7 @@
  
      switch (flags & 0xf)
      {
-@@ -1367,6 +1472,14 @@
+@@ -1385,6 +1497,14 @@
      prev_font = NtGdiSelectFont( dc, font );
      NtGdiGetTextExtentExW( dc, str, 1, 0, NULL, NULL, &size, 0 );
  
@@ -138,7 +145,7 @@
      if (flags & DFCS_INACTIVE)
      {
          NtGdiGetAndSetDCDword( dc, NtGdiSetTextColor, get_sys_color(COLOR_BTNHIGHLIGHT), NULL );
-@@ -1473,6 +1586,8 @@
+@@ -1491,6 +1611,8 @@
  static void draw_close_button( HWND hwnd, HDC hdc, BOOL down, BOOL grayed )
  {
      RECT rect;
@@ -147,7 +154,7 @@
      DWORD style = get_window_long( hwnd, GWL_STYLE );
      DWORD ex_style = get_window_long( hwnd, GWL_EXSTYLE );
      UINT flags = DFCS_CAPTIONCLOSE;
-@@ -1495,7 +1610,7 @@
+@@ -1513,7 +1635,7 @@
      }
      else
      {
@@ -156,7 +163,7 @@
          rect.bottom = rect.top + get_system_metrics( SM_CYSIZE ) - 2;
          rect.top += 2;
          rect.right -= 2;
-@@ -1503,12 +1618,14 @@
+@@ -1521,12 +1643,14 @@
  
      if (down) flags |= DFCS_PUSHED;
      if (grayed) flags |= DFCS_INACTIVE;
@@ -172,7 +179,7 @@
      UINT flags;
      DWORD style = get_window_long( hwnd, GWL_STYLE );
      DWORD ex_style = get_window_long( hwnd, GWL_EXSTYLE );
-@@ -1519,19 +1636,21 @@
+@@ -1537,19 +1661,21 @@
      flags = (style & WS_MAXIMIZE) ? DFCS_CAPTIONRESTORE : DFCS_CAPTIONMAX;
  
      get_inside_rect( hwnd, COORDS_WINDOW, &rect, style, ex_style );
@@ -197,7 +204,7 @@
      UINT flags;
      DWORD style = get_window_long( hwnd, GWL_STYLE );
      DWORD ex_style = get_window_long( hwnd, GWL_EXSTYLE );
-@@ -1543,16 +1662,16 @@
+@@ -1561,16 +1687,16 @@
  
      get_inside_rect( hwnd, COORDS_WINDOW, &rect, style, ex_style );
      if (style & WS_SYSMENU)
@@ -218,7 +225,7 @@
  }
  
  static void draw_nc_caption( HDC hdc, RECT *rect, HWND hwnd, DWORD  style,
-@@ -1564,6 +1683,7 @@
+@@ -1582,6 +1708,7 @@
      HMENU sys_menu;
      BOOL gradient = FALSE;
      UINT pen_color = COLOR_3DFACE;
@@ -226,7 +233,7 @@
      int len;
  
      if ((ex_style & (WS_EX_STATICEDGE|WS_EX_CLIENTEDGE|WS_EX_DLGMODALFRAME)) == WS_EX_STATICEDGE)
-@@ -1575,7 +1695,8 @@
+@@ -1593,7 +1720,8 @@
      r.bottom--;
  
      NtUserSystemParametersInfo( SPI_GETGRADIENTCAPTIONS, 0, &gradient, 0 );
@@ -236,7 +243,7 @@
  
      if ((style & WS_SYSMENU) && !(ex_style & WS_EX_TOOLWINDOW))
      {
-@@ -1594,15 +1715,15 @@
+@@ -1612,15 +1740,15 @@
          /* Draw a grayed close button if disabled or if SC_CLOSE is not there */
          draw_close_button( hwnd, hdc, FALSE,
                             (state & (MF_DISABLED | MF_GRAYED)) || (state == 0xFFFFFFFF) );
@@ -255,7 +262,7 @@
          }
      }
  
-@@ -1618,7 +1739,9 @@
+@@ -1636,7 +1764,9 @@
          else
              hFont = NtGdiHfontCreate( &nclm.lfCaptionFont, sizeof(nclm.lfCaptionFont), 0, 0, NULL );
          hOldFont = NtGdiSelectFont( hdc, hFont );
@@ -266,7 +273,7 @@
              NtGdiGetAndSetDCDword( hdc, NtGdiSetTextColor, get_sys_color( COLOR_CAPTIONTEXT ), NULL );
          else
              NtGdiGetAndSetDCDword( hdc, NtGdiSetTextColor, get_sys_color( COLOR_INACTIVECAPTIONTEXT ), NULL );
-@@ -2038,6 +2161,15 @@
+@@ -2056,6 +2186,15 @@
                      if (pt.x < rects.window.left) return HTSYSMENU;
                  }
  
