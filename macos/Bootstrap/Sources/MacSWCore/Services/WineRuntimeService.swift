@@ -6,8 +6,29 @@ public enum WineRuntimeService {
     private static func failure(_ message: String) -> NSError {
         MacSWError.make(message, domain: "MacSW.WineRuntime")
     }
+    public enum Maintenance: String, Sendable {
+        case baseline, upgrade, recover
+
+        public var title: String {
+            switch self {
+            case .baseline: return "记录当前可用版本"
+            case .upgrade: return "升级容器"
+            case .recover: return "重试升级"
+            }
+        }
+    }
+
     public enum State: String, Sendable {
         case unmanaged, fresh, baseline, ready, upgrade, recovery, invalid
+
+        public var maintenance: Maintenance? {
+            switch self {
+            case .baseline: return .baseline
+            case .upgrade: return .upgrade
+            case .recovery: return .recover
+            case .invalid, .ready, .fresh, .unmanaged: return nil
+            }
+        }
 
         public var allowsLaunch: Bool { self == .ready || self == .fresh || self == .unmanaged }
         public var message: String {
@@ -15,9 +36,9 @@ public enum WineRuntimeService {
             case .unmanaged: return "自定义容器未纳入 Wine 升级管理。"
             case .fresh: return "容器尚未初始化，安装完成后记录版本。"
             case .baseline: return "尚未记录已知可用的 Wine 版本。请确认当前版本可用后记录基线。"
-            case .ready: return "容器与当前 Wine / Mono / 补丁一致。"
-            case .upgrade: return "Wine、Mono、补丁或 App 位置已变化；请升级容器。"
-            case .recovery: return "有未完成的升级；Wine 已阻止启动，请重试升级或重新安装。"
+            case .ready: return "容器已就绪。"
+            case .upgrade: return "请先升级容器，再启动 SOLIDWORKS。"
+            case .recovery: return "上次升级未完成。请重试升级或重新安装。"
             case .invalid: return "Wine 版本记录无效；新版 Wine 已阻止启动，请检查升级日志。"
             }
         }
@@ -136,7 +157,10 @@ public enum WineRuntimeService {
         let output = try await WineService.shared.capturePairCancellable(process)
         let message = [output.standardOutput, output.standardError].filter { !$0.isEmpty }
             .joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
-        guard output.status == 0 else { throw failure(message) }
+        guard output.status == 0 else {
+            let error = output.standardError.trimmingCharacters(in: .whitespacesAndNewlines)
+            throw failure(error.isEmpty ? message : error)
+        }
         return message
     }
 }

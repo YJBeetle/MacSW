@@ -4,39 +4,45 @@ import SwiftUI
 
 struct ContainerOperationsSection: View {
     @ObservedObject var runtime: RuntimeStore
-    @Binding var runtimeAction: String?
+    @Binding var runtimeAction: WineRuntimeService.Maintenance?
     let mutationsBlocked: Bool
 
     var body: some View {
         Section("容器操作") {
-            HStack {
-                Text(runtime.wineRuntimeState.message)
-                    .font(.caption).foregroundStyle(.secondary)
-                if runtime.isMigratingWine { ProgressView().controlSize(.small) }
+            HStack(spacing: 10) {
+                if let action = runtime.maintenance {
+                    ProgressView().controlSize(.small)
+                    Text("正在" + action.title + "，请勿退出 MacSW。")
+                } else if let action = runtime.wineRuntimeState.maintenance {
+                    Text(runtime.wineRuntimeState.message)
+                    Spacer()
+                    Button(action.title + "…") { runtimeAction = action }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(mutationsBlocked)
+                } else if runtime.wineRuntimeState == .ready {
+                    Label(runtime.didUpgradeWine ? "容器升级完成" : "容器已就绪", systemImage: "checkmark.circle")
+                    if runtime.didUpgradeWine && runtime.isInstalled && !runtime.isRunning {
+                        Spacer()
+                        Button("启动 SOLIDWORKS") { runtime.launch() }
+                            .disabled(mutationsBlocked || runtime.state == .starting || runtime.state == .stopping)
+                    }
+                } else {
+                    Text(runtime.wineRuntimeState.message)
+                }
             }
-            HStack(spacing: 8) {
-                switch runtime.wineRuntimeState {
-                case .baseline:
-                    Button("记录当前可用版本…") { runtimeAction = "baseline" }
-                case .upgrade:
-                    Button("升级容器") { runtimeAction = "upgrade" }
-                case .recovery:
-                    Button("重试升级…") { runtimeAction = "recover" }
-                default:
-                    EmptyView()
-                }
-                Button("重启容器") {
-                    runtime.restartContainer { ContainerActionConfirmation.show(action: "重启容器") }
-                }
+            if !runtime.isMigratingWine {
+                HStack(spacing: 8) {
+                    Button("重启容器") {
+                        runtime.restartContainer { ContainerActionConfirmation.show(action: "重启容器") }
+                    }
                     .disabled(!runtime.wineRuntimeState.allowsLaunch || !runtime.paths.bottleExists)
-                Button(role: .destructive) {
-                    runtime.forceStop { ContainerActionConfirmation.show(action: "强制停止全部进程") }
-                } label: {
-                    Text("强制停止全部进程").foregroundStyle(.red)
+                    Button("强制停止全部进程…", role: .destructive) {
+                        runtime.forceStop { ContainerActionConfirmation.show(action: "强制停止全部进程") }
+                    }
+                    .disabled(runtime.processes.isEmpty)
                 }
-                .disabled(runtime.processes.isEmpty)
+                .disabled(mutationsBlocked)
             }
-            .disabled(mutationsBlocked)
             HStack {
                 Button("安装或重新安装 SOLIDWORKS…") { AppShell.shared.showBootstrapWindow() }
                     .disabled(mutationsBlocked)
@@ -46,7 +52,7 @@ struct ContainerOperationsSection: View {
                         WineRuntimeService.root(prefix: runtime.paths.bottle).path)
                 }
             }
-            if !runtime.statusMessage.isEmpty && !runtime.statusMessage.hasPrefix(runtime.wineRuntimeState.message) {
+            if !runtime.isMigratingWine && !runtime.statusMessage.isEmpty && !runtime.statusMessage.hasPrefix(runtime.wineRuntimeState.message) {
                 Text(runtime.statusMessage)
                     .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
             }

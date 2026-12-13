@@ -236,6 +236,52 @@ final class WineRuntimeTests: XCTestCase {
         runtime.prepareFontLinkAtAppLaunch()
         await runtime.startup(autoLaunch: true)
         XCTAssertEqual(runtime.wineRuntimeState, .baseline)
+        runtime.maintainWineRuntime(.upgrade)
+        XCTAssertFalse(runtime.isMigratingWine)
         XCTAssertTrue(runtime.statusMessage.contains("版本"))
+    }
+
+    func testMaintenanceMatchesPreflight() {
+        typealias State = WineRuntimeService.State
+        XCTAssertEqual(State.baseline.maintenance, .baseline)
+        XCTAssertEqual(State.upgrade.maintenance, .upgrade)
+        XCTAssertEqual(State.recovery.maintenance, .recover)
+        for state in [State.ready, .fresh, .unmanaged, .invalid] {
+            XCTAssertNil(state.maintenance)
+        }
+    }
+
+    @MainActor
+    func testLicenseReadRetriesAndInvalidatesAfterUpgrade() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let paths = AppPaths(appSupportDirectory: root)
+        var reads = 0
+        let store = LicenseServerStore(paths: paths, readServers: { prefix in
+            XCTAssertEqual(prefix, paths.bottle)
+            reads += 1
+            if reads == 1 || reads == 3 { throw CocoaError(.fileReadUnknown) }
+            return .managed(port: 25734)
+        })
+        store.runtimeMaintenanceSuspended = true
+        await store.syncFromContainer()
+        XCTAssertEqual(reads, 0)
+        store.runtimeMaintenanceSuspended = false
+        await store.syncFromContainer()
+        XCTAssertNil(store.appliedAddress)
+        XCTAssertNotNil(store.readFailure)
+        await store.syncFromContainer()
+        XCTAssertNil(store.readFailure)
+        XCTAssertEqual(store.appliedAddress, "25734@localhost")
+        await store.syncFromContainer()
+        XCTAssertEqual(reads, 2)
+        await store.syncFromContainer(force: true)
+        XCTAssertNotNil(store.readFailure)
+        XCTAssertEqual(store.appliedAddress, "25734@localhost")
+        store.invalidateConfiguration()
+        XCTAssertNil(store.appliedAddress)
+        XCTAssertNil(store.readFailure)
+        await store.syncFromContainer()
+        XCTAssertEqual(reads, 4)
+        XCTAssertEqual(store.appliedAddress, "25734@localhost")
     }
 }

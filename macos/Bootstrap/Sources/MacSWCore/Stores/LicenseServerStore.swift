@@ -17,12 +17,17 @@ public final class LicenseServerStore: ObservableObject {
     private let service: FlexNetService
     private let wine: WineService
     private var didSyncFromContainer = false
+    @Published public private(set) var readFailure: String?
+    private let readServers: @MainActor (URL) async throws -> LicenseServerList
     var runtimeMaintenanceSuspended = false
 
-    public init(paths: AppPaths, wine: WineService = .shared) {
+    public init(paths: AppPaths, wine: WineService = .shared,
+                readServers: (@MainActor (URL) async throws -> LicenseServerList)? = nil) {
         self.paths = paths
         self.wine = wine
-        self.registry = RegistryService(wine: wine)
+        let registry = RegistryService(wine: wine)
+        self.registry = registry
+        self.readServers = readServers ?? { try await registry.readLicenseServers(prefix: $0) }
         self.service = FlexNetService(paths: paths, wine: wine, registry: registry)
     }
 
@@ -50,22 +55,11 @@ public final class LicenseServerStore: ObservableObject {
         await updateObservedState()
     }
 
-    /// 完整刷新：读容器注册表里的许可服务器列表并探测端口。要起一个 wine 进程，
-    /// 所以只在用户显式要求"重新读取"时调用，不进启动路径。
-    public func refresh() async {
-        await refreshInstallation()
-        let servers: LicenseServerList
-        do {
-            servers = try await registry.readLicenseServers(prefix: paths.bottle)
-        } catch {
-            guard !Task.isCancelled else { return }
-            statusMessage = "读取许可服务器失败：\(error.localizedDescription)"
-            return
-        }
-        // 被取消的那次读回来的是空列表，写进输入框会把已有地址抹掉、把单选框骗成"不配置"。
-        guard !Task.isCancelled else { return }
-        appliedAddress = servers.canonical
-        await updateObservedState()
+    func invalidateConfiguration() {
+        didSyncFromContainer = false
+        readFailure = nil
+        appliedAddress = nil
+        statusMessage = ""
     }
 
     private func updateObservedState() async {
@@ -81,15 +75,29 @@ public final class LicenseServerStore: ObservableObject {
     /// 读一次容器里的真实配置，让单选框显示的是注册表而不是"我们上次点了什么"。
     /// 一次 `reg query` 要起一个 wine 进程（约 6 秒），所以每次运行默认只自动读一次，
     /// 之后由用户显式要求再读；期间沿用写入的锁，免得读取结果盖掉刚选的东西。
-    public func syncFromContainer(force: Bool = false) async {
-        guard force || !didSyncFromContainer else { return }
-        guard !isOperating else { return }
+    @discardableResult
+    public func syncFromContainer(force: Bool = false) async -> Bool {
+        guard !runtimeMaintenanceSuspended, !isOperating, !Task.isCancelled else { return false }
+        guard force || !didSyncFromContainer else { return true }
+        guard WineRuntimeService.status(prefix: paths.bottle).allowsLaunch else { return false }
         isOperating = true
         defer { isOperating = false }
-        await refresh()
-        // 被取消的同步没读到东西，不能算"这次运行已经同步过"，否则再进这一页也不会重试。
-        guard !Task.isCancelled else { return }
-        didSyncFromContainer = true
+        didSyncFromContainer = false
+        readFailure = nil
+        await refreshInstallation()
+        guard !Task.isCancelled else { return false }
+        do {
+            let servers = try await readServers(paths.bottle)
+            guard !Task.isCancelled else { return false }
+            appliedAddress = servers.canonical
+            didSyncFromContainer = true
+            await updateObservedState()
+            return true
+        } catch {
+            guard !Task.isCancelled else { return false }
+            readFailure = "读取许可服务器失败：\(error.localizedDescription)"
+            return false
+        }
     }
 
     /// 选完就检查文件是否齐备：`lmgrd.exe`、唯一 `.lic` 里的端口、`VENDOR` 引用的守护进程。

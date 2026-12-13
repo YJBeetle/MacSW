@@ -12,8 +12,16 @@ final class SettingsNavigation: ObservableObject {
 
     @Published var pane: SettingsPane = .general
 
+    @Published var requestedMaintenance: WineRuntimeService.Maintenance?
+
     func select(_ pane: SettingsPane) {
+        requestedMaintenance = nil
         self.pane = pane
+    }
+
+    func requestMaintenance(_ action: WineRuntimeService.Maintenance) {
+        pane = .maintenance
+        requestedMaintenance = action
     }
 }
 
@@ -26,7 +34,7 @@ struct SettingsView: View {
     @AppStorage(AppPreferences.autoLaunchSolidWorksKey) private var autoLaunchSolidWorks = AppPreferences.autoLaunchSolidWorksDefault
     @AppStorage(AppPreferences.retinaKey) private var retinaEnabled = AppPreferences.retinaDefault
     @ObservedObject private var navigation = SettingsNavigation.shared
-    @State private var runtimeAction: String?
+    @State private var runtimeAction: WineRuntimeService.Maintenance?
 
     private var mutationsBlocked: Bool {
         updater.preparingTermination || runtime.isOpeningDocument
@@ -38,7 +46,7 @@ struct SettingsView: View {
             generalSettings
                 .tabItem { Label("通用", systemImage: "gearshape") }
                 .tag(SettingsPane.general)
-            LicenseSettingsView(licenseServer: licenseServer, isSelected: navigation.pane == .license,
+            LicenseSettingsView(runtime: runtime, licenseServer: licenseServer, isSelected: navigation.pane == .license,
                                 mutationsBlocked: mutationsBlocked)
                 .tabItem { Label("许可", systemImage: "key") }
                 .tag(SettingsPane.license)
@@ -54,19 +62,29 @@ struct SettingsView: View {
         .fixedSize(horizontal: false, vertical: true)
         .background(SettingsWindowLifecycle())
         .padding(16)
-        .alert("确认 Wine 容器维护？", isPresented: Binding(
-            get: { runtimeAction != nil }, set: { if !$0 { runtimeAction = nil } }
-        )) {
-            Button("取消", role: .cancel) { runtimeAction = nil }
-            Button("确认并继续") {
-                if let action = runtimeAction { runtime.maintainWineRuntime(action) }
-                runtimeAction = nil
+        .task(id: navigation.requestedMaintenance) {
+            guard let request = navigation.requestedMaintenance else { return }
+            navigation.requestedMaintenance = nil
+            runtime.refreshWineRuntime()
+            if navigation.pane == .maintenance, runtime.wineRuntimeState.maintenance == request {
+                runtimeAction = request
             }
-            .disabled(mutationsBlocked)
-        } message: {
-            Text(runtimeAction == "baseline"
-                 ? "仅在当前 Wine 已经正常使用 SOLIDWORKS 时记录版本信息。不备份 App 或容器，不触发 wineboot，也不会用基线绕过版本差异。"
-                 : "请保存文档。将停止本容器全部 Windows 进程并原地升级，不备份旧 App 或容器，也不自动回退。失败后只能重试升级或重新安装；容器内的设置和插件可能需要重新配置。文档请保存在容器外。请勿在维护中退出 MacSW。")
+        }
+        .alert((runtimeAction?.title ?? "维护容器") + "？", isPresented: Binding(
+            get: { runtimeAction != nil }, set: { if !$0 { runtimeAction = nil } }
+        ), presenting: runtimeAction) { action in
+            Button("取消", role: .cancel) {}
+            Button(action.title) {
+                guard !mutationsBlocked else { return }
+                runtime.maintainWineRuntime(action)
+            }
+            .disabled(mutationsBlocked || licenseServer.isOperating || runtime.pendingWineTool != nil
+                      || runtime.state == .starting || runtime.state == .stopping
+                      || runtime.wineRuntimeState.maintenance != action)
+        } message: { action in
+            Text(action == .baseline
+                 ? "仅在当前 Wine 已经正常使用 SOLIDWORKS 时记录版本信息。不备份 App 或容器，也不会执行升级。"
+                 : "请先将文档保存到容器外并退出 SOLIDWORKS。MacSW 会停止容器内所有 Windows 进程，原地更新运行环境并检查依赖。\n\n不会备份旧 App 或容器，也不会自动回退。失败后需重试或重新安装，设置和插件可能需要重新配置。升级期间请勿退出 MacSW。")
         }
     }
 

@@ -193,6 +193,14 @@ struct MenuBarPanelView: View {
             }
             .disabled(!hasVisibleSolidWorks)
             .help(hasVisibleSolidWorks ? "将当前容器的 SOLIDWORKS 窗口带到前台。" : noVisibleWindow)
+        } else if let action = primaryMaintenance {
+            MenuBarSettingsButton(beforeOpening: {
+                SettingsNavigation.shared.requestMaintenance(action)
+                dismissPanel()
+            }) {
+                MenuBarActionLabel(title: action.title + "…", systemImage: "arrow.up.circle", large: true)
+            }
+            .help("打开维护设置，确认后再" + action.title + "。")
         } else if showsLaunchFailure {
             MenuBarActionRow(title: "查看 SOLIDWORKS 日志", systemImage: "doc.text", large: true) {
                 LogReveal.open(runtime.paths.logs)
@@ -211,6 +219,7 @@ struct MenuBarPanelView: View {
     }
 
     private var waitingActionTitle: String? {
+        if let action = runtime.maintenance { return "正在" + action.title + "…" }
         if runtime.isOpeningDocument { return "等待文件打开…" }
         if runtime.state == .starting { return "正在启动 SOLIDWORKS…" }
         if runtime.state == .stopping { return "正在退出 SOLIDWORKS…" }
@@ -258,8 +267,15 @@ struct MenuBarPanelView: View {
         blockingReason != nil || activationFailure != nil || failureNotice != nil || showsDocumentRecord
     }
 
+    private var primaryMaintenance: WineRuntimeService.Maintenance? {
+        guard !runtime.isRunning, operationBlock == nil,
+              let action = runtime.wineRuntimeState.maintenance, action != .baseline else { return nil }
+        return action
+    }
+
     private var needsMaintenanceShortcut: Bool {
-        !runtime.wineRuntimeState.allowsLaunch || runtime.isMigratingWine || runtime.isPerformingContainerAction
+        primaryMaintenance == nil && (!runtime.wineRuntimeState.allowsLaunch
+            || runtime.isMigratingWine || runtime.isPerformingContainerAction)
     }
 
     private var diagnosticActivity: String {
@@ -367,6 +383,7 @@ struct MenuBarPanelView: View {
         guard !isRefreshing else { return }
         isRefreshing = true
         defer { isRefreshing = false }
+        if !runtime.isMigratingWine { runtime.refreshWineRuntime() }
         async let running: Void = runtime.refreshNow()
         async let licensing: Void = licenseServer.refreshRunningState()
         async let cli: Void = swcliDaemon.refresh()

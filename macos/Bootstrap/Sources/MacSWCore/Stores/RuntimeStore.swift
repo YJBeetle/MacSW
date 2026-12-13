@@ -15,26 +15,33 @@ public final class RuntimeStore: ObservableObject {
     /// 正在拉起但还没出现在容器进程里的 Wine 工具名；UI 用它把按钮变灰并转菊花。
     @Published public private(set) var pendingWineTool: String?
     @Published public private(set) var wineRuntimeState: WineRuntimeService.State = .unmanaged
-    @Published public private(set) var isMigratingWine = false
+    @Published public private(set) var maintenance: WineRuntimeService.Maintenance?
+    public var isMigratingWine: Bool { maintenance != nil }
+    @Published public private(set) var didUpgradeWine = false
     private var wineMigrationTask: Task<Void, Never>?
 
     public func refreshWineRuntime() {
-        wineRuntimeState = WineRuntimeService.status(prefix: paths.bottle)
+        let current = WineRuntimeService.status(prefix: paths.bottle)
+        guard current != wineRuntimeState else { return }
+        wineRuntimeState = current
+        if current != .ready { didUpgradeWine = false }
     }
 
     /// Called only after a UI confirmation that explicitly permits stopping SW.
-    public func maintainWineRuntime(_ command: String) {
-        guard !isPerformingContainerAction, !isOpeningDocument, !isMigratingWine,
-              !licenseServer.isOperating, !swcliDaemon.isOperating,
-              state != .starting, state != .stopping, !wine.isInstalling(prefix: paths.bottle),
-              pendingWineTool == nil, ["baseline", "upgrade", "recover"].contains(command) else { return }
-        isMigratingWine = true
+    public func maintainWineRuntime(_ action: WineRuntimeService.Maintenance) {
+        refreshWineRuntime()
+        guard wineRuntimeState.maintenance == action, !isPerformingContainerAction,
+              !isOpeningDocument, !isMigratingWine, !licenseServer.isOperating,
+              !swcliDaemon.isOperating, state != .starting, state != .stopping,
+              !wine.isInstalling(prefix: paths.bottle), pendingWineTool == nil else { return }
+        maintenance = action
+        didUpgradeWine = false
         licenseServer.runtimeMaintenanceSuspended = true
         fontPreparationSuspended = true
-        statusMessage = "正在维护容器，请勿退出 MacSW…"
+        statusMessage = ""
         wineMigrationTask = Task {
             defer {
-                isMigratingWine = false
+                maintenance = nil
                 licenseServer.runtimeMaintenanceSuspended = false
                 fontPreparationSuspended = false
                 wineMigrationTask = nil
@@ -46,8 +53,17 @@ public final class RuntimeStore: ObservableObject {
             fontPreparationID = nil
             swcliTask = nil
             swcliTaskID = nil
-            do { statusMessage = try await WineRuntimeService.perform(command, prefix: paths.bottle) }
-            catch { statusMessage = error.localizedDescription }
+            do {
+                _ = try await WineRuntimeService.perform(action.rawValue, prefix: paths.bottle)
+                refreshWineRuntime()
+                if wineRuntimeState == .ready {
+                    licenseServer.invalidateConfiguration()
+                    didUpgradeWine = action != .baseline
+                    statusMessage = ""
+                } else {
+                    statusMessage = wineRuntimeState.message
+                }
+            } catch { statusMessage = error.localizedDescription }
             AppPaths.invalidateInstallationState()
             await refreshState()
         }
@@ -228,6 +244,7 @@ public final class RuntimeStore: ObservableObject {
         case .starting, .running, .stopping: return
         case .unavailable, .unknown, .stopped, .failed: break
         }
+        didUpgradeWine = false
         state = .starting
         statusMessage = "正在准备启动 SOLIDWORKS…"
         launchTask = Task {

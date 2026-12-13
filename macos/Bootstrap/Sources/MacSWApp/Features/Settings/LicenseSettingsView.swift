@@ -3,6 +3,7 @@ import MacSWCore
 import SwiftUI
 
 struct LicenseSettingsView: View {
+    @ObservedObject var runtime: RuntimeStore
     @ObservedObject var licenseServer: LicenseServerStore
     let isSelected: Bool
     let mutationsBlocked: Bool
@@ -12,69 +13,54 @@ struct LicenseSettingsView: View {
     @State private var validationMessage: String?
     @State private var confirmUninstall = false
 
+    private var canRead: Bool {
+        isSelected && !mutationsBlocked && runtime.wineRuntimeState.allowsLaunch
+    }
+
     var body: some View {
         Form {
-            Section("SOLIDWORKS 许可") {
-                LabeledContent("当前地址", value: currentAddressLabel)
-                Picker("许可来源", selection: modeSelection) {
-                    Text("不配置").tag(BootstrapLicenseMode.unconfigured)
-                    Text("指定服务器").tag(BootstrapLicenseMode.remoteServer)
-                    Text("托管 FlexNet").tag(BootstrapLicenseMode.managedFlexNet)
-                }
-                if mode == .remoteServer {
-                    TextField("服务器地址", text: address, prompt: Text("25734@license.example.com"))
-                        .onSubmit(apply)
-                    Text("请输入端口@主机。多个地址用分号分隔。")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-                HStack {
-                    Button("重新读取") { Task { await reload() } }
-                        .help("从 Wine 容器读取当前许可地址")
-                        .disabled(mutationsBlocked)
-                    Spacer()
-                    if licenseServer.isOperating { ProgressView().controlSize(.small) }
-                    Button("应用") { apply() }
-                        .disabled(mutationsBlocked || (mode == .managedFlexNet && !licenseServer.isInstalled))
-                }
-                Text("应用后，下次启动 SOLIDWORKS 时生效。")
-                    .font(.caption).foregroundStyle(.secondary)
-                if let validationMessage {
-                    Text(validationMessage).font(.caption).foregroundStyle(.red)
-                }
-            }
-            .disabled(licenseServer.isOperating)
-
-            if mode == .managedFlexNet {
-                Section("托管 FlexNet") {
-                    LabeledContent("状态", value: flexNetStatus)
-                    if licenseServer.isInstalled {
-                        HStack {
-                            Button("启动") { licenseServer.start() }
-                                .disabled(licenseServer.isRunning)
-                            Button("停止") { licenseServer.stop() }
-                                .disabled(!licenseServer.isRunning)
-                            Button("卸载…", role: .destructive) { confirmUninstall = true }
-                        }
+            if runtime.isMigratingWine || !runtime.wineRuntimeState.allowsLaunch {
+                Section("SOLIDWORKS 许可") {
+                    if runtime.isMigratingWine {
+                        Label("容器维护完成后将重新读取许可。", systemImage: "clock")
                     } else {
-                        Button("安装目录或压缩包…") {
-                            if let url = OpenPanelService.chooseFlexNetPackage() {
-                                licenseServer.install(from: url)
-                            }
-                        }
-                        Text("安装后会配置本机许可地址并启动 FlexNet。")
-                            .font(.caption).foregroundStyle(.secondary)
+                        Text(runtime.wineRuntimeState.message)
+                        Button("前往维护…") { SettingsNavigation.shared.select(.maintenance) }
                     }
                 }
-                .disabled(licenseServer.isOperating || mutationsBlocked)
-            }
-            if !licenseServer.statusMessage.isEmpty {
-                Text(licenseServer.statusMessage).font(.caption).foregroundStyle(.secondary)
+            } else if licenseServer.appliedAddress == nil || licenseServer.readFailure != nil {
+                Section("SOLIDWORKS 许可") {
+                    if let error = licenseServer.readFailure {
+                        Text(error).textSelection(.enabled)
+                        Button("重新读取") { Task { await reload() } }
+                            .disabled(!canRead || licenseServer.isOperating)
+                    } else if mutationsBlocked {
+                        Text("当前操作完成后将读取许可。")
+                    } else {
+                        HStack {
+                            ProgressView().controlSize(.small)
+                            Text("正在读取许可配置…")
+                        }
+                    }
+                }
+            } else {
+                configuration
             }
         }
         .formStyle(.grouped)
         .frame(maxHeight: 600)
-        .task(id: isSelected && !mutationsBlocked) {
-            if isSelected && !mutationsBlocked { await licenseServer.syncFromContainer() }
+        .task(id: isSelected) {
+            if isSelected { runtime.refreshWineRuntime() }
+        }
+        .task(id: canRead) {
+            guard canRead else { return }
+            // 快速切回许可页时，上一次被取消的注册表查询可能还持有操作锁。
+            while licenseServer.isOperating && !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 100_000_000)
+            }
+            guard !Task.isCancelled else { return }
+            runtime.refreshWineRuntime()
+            await licenseServer.syncFromContainer()
         }
         .task(id: isSelected) {
             guard isSelected else { return }
@@ -96,6 +82,66 @@ struct LicenseSettingsView: View {
             Button("好", role: .cancel) { licenseServer.dismissInstallProblem() }
         } message: {
             Text(licenseServer.installProblem ?? "")
+        }
+    }
+
+    @ViewBuilder
+    private var configuration: some View {
+        Section("SOLIDWORKS 许可") {
+            LabeledContent("当前地址", value: currentAddressLabel)
+            Picker("许可来源", selection: modeSelection) {
+                Text("不配置").tag(BootstrapLicenseMode.unconfigured)
+                Text("指定服务器").tag(BootstrapLicenseMode.remoteServer)
+                Text("托管 FlexNet").tag(BootstrapLicenseMode.managedFlexNet)
+            }
+            if mode == .remoteServer {
+                TextField("服务器地址", text: address, prompt: Text("25734@license.example.com"))
+                    .onSubmit(apply)
+                Text("请输入端口@主机。多个地址用分号分隔。")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            HStack {
+                Button("重新读取") { Task { await reload() } }
+                    .help("从 Wine 容器读取当前许可地址")
+                    .disabled(mutationsBlocked)
+                Spacer()
+                if licenseServer.isOperating { ProgressView().controlSize(.small) }
+                Button("应用") { apply() }
+                    .disabled(mutationsBlocked || (mode == .managedFlexNet && !licenseServer.isInstalled))
+            }
+            Text("应用后，下次启动 SOLIDWORKS 时生效。")
+                .font(.caption).foregroundStyle(.secondary)
+            if let validationMessage {
+                Text(validationMessage).font(.caption).foregroundStyle(.red)
+            }
+        }
+        .disabled(licenseServer.isOperating)
+
+        if mode == .managedFlexNet {
+            Section("托管 FlexNet") {
+                LabeledContent("状态", value: flexNetStatus)
+                if licenseServer.isInstalled {
+                    HStack {
+                        Button("启动") { licenseServer.start() }
+                            .disabled(licenseServer.isRunning)
+                        Button("停止") { licenseServer.stop() }
+                            .disabled(!licenseServer.isRunning)
+                        Button("卸载…", role: .destructive) { confirmUninstall = true }
+                    }
+                } else {
+                    Button("安装目录或压缩包…") {
+                        if let url = OpenPanelService.chooseFlexNetPackage() {
+                            licenseServer.install(from: url)
+                        }
+                    }
+                    Text("安装后会配置本机许可地址并启动 FlexNet。")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            .disabled(licenseServer.isOperating || mutationsBlocked)
+        }
+        if !licenseServer.statusMessage.isEmpty {
+            Text(licenseServer.statusMessage).font(.caption).foregroundStyle(.secondary)
         }
     }
 
@@ -141,8 +187,7 @@ struct LicenseSettingsView: View {
 
     private func reload() async {
         guard !mutationsBlocked else { return }
-        await licenseServer.syncFromContainer(force: true)
-        resetDraft()
+        if await licenseServer.syncFromContainer(force: true) { resetDraft() }
     }
 
     private func resetDraft() {
