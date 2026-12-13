@@ -122,6 +122,11 @@ def validate_app_zip(path):
     # a malicious link could redirect a later member outside the staging root.
     with zipfile.ZipFile(path) as archive:
         for item in archive.infolist():
+            # ditto --sequesterRsrc may emit this directory before its
+            # AppleDouble entries. Do not accept a file or symlink at the root.
+            if (item.filename == "__MACOSX/MacSW.app/" and item.file_size == 0
+                    and stat.S_ISDIR(item.external_attr >> 16)):
+                continue
             name = item.filename.rstrip("/")
             parts = name.split("/")
             if (any(part in ("", ".", "..") for part in parts) or "\\" in name
@@ -140,6 +145,18 @@ def validate_app_zip(path):
                 if (posixpath.isabs(target) or not resolved.startswith("MacSW.app/")
                         or "\\" in target or "\x00" in target):
                     raise RuntimeError("Unsafe App ZIP symlink")
+
+
+def app_has_fex(path):
+    with zipfile.ZipFile(path) as archive:
+        names = archive.namelist()
+        root = "MacSW.app/Contents/Resources/"
+        manifest_path = root + "BuildManifest.plist"
+        manifest = plistlib.loads(archive.read(manifest_path)) if manifest_path in names else {}
+        bundled = any(name.startswith(root + "WineFEX/") for name in names)
+        if bundled != bool(manifest.get("FEXVersion")):
+            raise RuntimeError("Wine FEX payload and manifest disagree")
+        return bundled
 
 
 def recovering_tag():
@@ -181,7 +198,7 @@ def recheck_live_tag(tag, sha):
         raise RuntimeError("Version tag moved while waiting for signing approval")
 
 
-def validate_runtime_report(record, profile, plan=None):
+def validate_runtime_report(record, profile, plan=None, *, signed_architecture=None):
     if (record.get("completed") is not True or record.get("phase") != "completed"
             or record.get("profile") != profile or record.get("error") is not None
             or record.get("renderer_request") != ("software" if profile == "hidden-release" else "auto") or record.get("diagnostic_set") is not None
@@ -211,6 +228,9 @@ def validate_runtime_report(record, profile, plan=None):
         expected_polygon = {"shape": "triangle", "winding": "ccw", "mode": "boss",
                             "plane": "front", "reverse": False, "success": True}
         cleanup = proof.get("case_cleanup", [])
+        expected_cleanup = ["native-model", "polygon-model"]
+        if signed_architecture is not None:
+            expected_cleanup.append("release-exports")
         if (record.get("suite") != "release" or record.get("full_acceptance_eligible") is not False
                 or record.get("session_policy") != "single-" + profile
                 or record.get("coverage") != {mode: coverage}
@@ -219,8 +239,8 @@ def validate_runtime_report(record, profile, plan=None):
                 or len(polygons) != 1 or not all(polygons[0].get(k) == v for k, v in expected_polygon.items())
                 or not re.fullmatch(r"[0-9a-f]{64}", str(polygons[0].get("file_sha256", "")))
                 or "reopened_geometry" not in polygons[0]
-                or proof.get("cleanup_errors") != [] or len(cleanup) != 2
-                or [r.get("case") for r in cleanup] != proof["cases"]
+                or proof.get("cleanup_errors") != []
+                or [r.get("case") for r in cleanup] != expected_cleanup
                 or any(r.get("empty") is not True or r.get("open_document_count") != 0 for r in cleanup)
                 or type(pid) is not int or pid <= 0
                 or host.get("platform") != "macos-wine" or host.get("visible") is not visible
@@ -261,6 +281,52 @@ def validate_runtime_report(record, profile, plan=None):
                                and row[boundary].get("native_process_ids") == []
                                for boundary in ("before_start", "after_stop"))):
                 raise RuntimeError("Hidden full runtime steps or cleanup failed")
+
+
+def validate_signed_runtime(record, architecture, *, rollback=False):
+    profile = "visible-smoke" if rollback else "visible-release"
+    validate_runtime_report(record, profile, signed_architecture=architecture)
+    expected_modules = ["win32u.so", "winemac.so"]
+    if architecture == "fex":
+        expected_modules.insert(0, "libarm64ecfex.dll")
+    process = record.get("runtime_identity", {})
+    host = record["visible_smoke"]["host"]
+    if (record.get("architecture") != architecture or process.get("modules") != expected_modules
+            or type(host.get("process_id")) is not int or host["process_id"] <= 0
+            or process.get("process_id") != host["process_id"]
+            or type(process.get("unix_pid")) is not int or process["unix_pid"] <= 0):
+        raise RuntimeError("Missing signed architecture or SOLIDWORKS process identity")
+    if rollback:
+        return
+    exports = record["release_model"].get("release_exports", {})
+    if (set(exports) != {"STEP", "STL"}
+            or any(type(proof.get("size_bytes")) is not int or proof["size_bytes"] <= 0
+                   or not re.fullmatch(r"[0-9a-f]{64}", str(proof.get("sha256", ""))) for proof in exports.values())):
+        raise RuntimeError("Missing signed CAD export evidence")
+
+
+def attach_signed_runtime(directory, evidence):
+    path = directory / "provenance.json"
+    provenance = json.loads(path.read_text())
+    [archive] = directory.glob("MacSW-*-macOS-signed.zip")
+    archive_sha256 = sign_app.digest(archive)
+    identity = json.loads((evidence / "signed-runtime-input.json").read_text())
+    if (provenance.get("wine_fex") is not True or identity != {
+            "source_commit": provenance["source_commit"], "signed_app_sha256": archive_sha256,
+            "rollback": "rosetta"} or not app_has_fex(archive)):
+        raise RuntimeError("Signed runtime reports refer to another candidate or rollback did not pass")
+    reports = {}
+    for architecture in ("rosetta", "fex"):
+        raw = (evidence / ("signed-" + architecture) / "runtime.json").read_bytes()
+        record = json.loads(raw)
+        validate_signed_runtime(record, architecture)
+        reports[architecture] = {"runtime_sha256": hashlib.sha256(raw).hexdigest(),
+                                 "exports": record["release_model"]["release_exports"]}
+    rollback = (evidence / "signed-rosetta-rollback/runtime.json").read_bytes()
+    validate_signed_runtime(json.loads(rollback), "rosetta", rollback=True)
+    provenance["signed_runtime"] = {**identity, "reports": reports,
+                                    "rollback_runtime_sha256": hashlib.sha256(rollback).hexdigest()}
+    path.write_text(json.dumps(provenance, indent=2) + "\n")
 
 
 def source_runtime_plan(sha):
@@ -412,8 +478,13 @@ def fetch(run_id, sha, destination, *, skip_runtime_check=False, release_tag=Non
         with archive.open(item) as source, (destination / "app.zip").open("xb") as target:
             shutil.copyfileobj(source, target)
     validate_app_zip(destination / "app.zip")
+    wine_fex = app_has_fex(destination / "app.zip")
+    if wine_fex and skip_runtime_check:
+        raise RuntimeError("Wine FEX signing cannot skip runtime checks")
     if release_tag:
         values = policy.source_versions(sha)
+        if policy.release_wine_fex(values) != wine_fex:
+            raise RuntimeError("Wine FEX payload differs from immutable version-tag configuration")
         with zipfile.ZipFile(destination / "app.zip") as archive:
             info = plistlib.loads(archive.read("MacSW.app/Contents/Info.plist"))
             manifest = plistlib.loads(archive.read("MacSW.app/Contents/Resources/BuildManifest.plist"))
@@ -433,6 +504,12 @@ def fetch(run_id, sha, destination, *, skip_runtime_check=False, release_tag=Non
                        "skipped-by-manual-override" if skip_runtime_check else "visible-smoke-passed"),
         },
     }
+    if wine_fex:
+        provenance["wine_fex"] = True
+    output_file = os.environ.get("GITHUB_OUTPUT")
+    if output_file:
+        with open(output_file, "a") as output:
+            print("wine_fex=" + str(wine_fex).lower(), file=output)
     if release_tag:
         provenance.update(release_tag=release_tag)
         if recovering_tag():
@@ -452,13 +529,18 @@ if __name__ == "__main__":
     parser.add_argument("--sha")
     parser.add_argument("--release-tag")
     parser.add_argument("--finish-candidate", action="store_true")
+    parser.add_argument("--attach-signed-runtime", type=Path)
     parser.add_argument("--resolve-source", action="store_true")
     parser.add_argument("--recheck-tag", action="store_true")
     parser.add_argument("--destination", type=Path)
     parser.add_argument("--skip-runtime-check", action="store_true",
                         help="Manual release override: require successful build, but do not wait for CAD runtime")
     args = parser.parse_args()
-    if args.finish_candidate:
+    if args.attach_signed_runtime:
+        if not args.destination:
+            parser.error("--destination is required to attach signed runtime receipts")
+        attach_signed_runtime(args.destination, args.attach_signed_runtime)
+    elif args.finish_candidate:
         if (not args.destination or not args.release_tag or not args.sha
                 or not re.fullmatch(r"[1-9][0-9]*", args.run_id or "")):
             parser.error("Missing candidate source")

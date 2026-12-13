@@ -1,4 +1,5 @@
 name: Developer ID Direct Distribution
+run-name: ${{ inputs.preview_only && 'MacSW distribution verification preview' || 'MacSW release signing' }}
 
 on:
   workflow_dispatch:
@@ -13,6 +14,10 @@ on:
         default: false
       skip_runtime_check:
         description: 'Explicit override: do not wait for installation/visible smoke (recorded in provenance)'
+        type: boolean
+        default: false
+      preview_only:
+        description: 'Verify a distribution candidate without starting publication'
         type: boolean
         default: false
   workflow_run:
@@ -38,6 +43,7 @@ jobs:
     outputs:
       source_sha: ${{ steps.source.outputs.source_sha }}
       release_tag: ${{ steps.source.outputs.release_tag }}
+      wine_fex: ${{ steps.verify-build.outputs.wine_fex }}
     steps:
       # workflow_run's GITHUB_SHA identifies default-branch code, not the build source.
       - name: Checkout trusted policy from master
@@ -63,6 +69,7 @@ jobs:
           submodules: recursive
           persist-credentials: false
       - name: Wait for verified original App before signing credentials
+        id: verify-build
         env:
           GH_TOKEN: ${{ github.token }}
           MACSW_RECOVER_TAG: ${{ inputs.recover_tag }}
@@ -167,6 +174,7 @@ jobs:
           SIGNING_IDENTITY: ${{ vars.SIGNING_IDENTITY }}
           NOTARY_KEY_ID: ${{ vars.NOTARY_KEY_ID }}
           NOTARY_ISSUER_ID: ${{ vars.NOTARY_ISSUER_ID }}
+          MACSW_FEX_PROFILE_BASE64: ${{ needs.verify-source.outputs.wine_fex == 'true' && secrets.MACSW_FEX_PROFILE_BASE64 || '' }}
         run: |
           python3 -B scripts/ci/notarize-app.py \
             --app "$RUNNER_TEMP/macsw-signing-app/MacSW.app" \
@@ -261,13 +269,181 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
+  verify-signed-dual-runtime:
+    needs: [verify-source, sign-and-notarize]
+    if: needs.verify-source.outputs.wine_fex == 'true'
+    runs-on: ${{ vars.MACSW_FEX_RUNNER || 'macos-15' }}
+    timeout-minutes: 300
+    env:
+      SIGNING_TEAM_ID: ${{ needs.sign-and-notarize.outputs.signing_team_id }}
+      MACSW_SOURCE_SHA: ${{ needs.verify-source.outputs.source_sha }}
+    steps:
+      - name: Checkout the exact signed source
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.verify-source.outputs.source_sha }}
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Require the configured ARM64 macOS 27 runner
+        id: signed-runtime-root
+        env:
+          MACSW_FEX_RUNNER: ${{ vars.MACSW_FEX_RUNNER }}
+        run: |
+          test -n "$MACSW_FEX_RUNNER" || { echo 'Set MACSW_FEX_RUNNER for signed dual-runtime acceptance' >&2; exit 1; }
+          test "$(uname -m)" = arm64
+          test "$(sw_vers -productVersion | cut -d. -f1)" -ge 27
+          available_kib="$(df -k "$RUNNER_TEMP" | awk 'END {print $4}')"
+          test "$available_kib" -ge 33554432 || { echo 'Signed CAD and migration require 32 GiB free disk' >&2; exit 1; }
+          # Refuse to use another run's directory or delete its files.
+          mkdir "$RUNNER_TEMP/MacSW-runtime"
+          printf 'MACSW_CI_APP=%s/MacSW-runtime/MacSW.app\n' "$(cd "$RUNNER_TEMP" && pwd -P)" >> "$GITHUB_ENV"
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.11'
+
+      - name: Prepare the test runner
+        run: |
+          brew install rclone
+          sudo softwareupdate --install-rosetta --agree-to-license
+          python3 -m venv .venv
+          .venv/bin/python -m pip install ./Dependencies/SWCLI
+          .venv/bin/python scripts/ci/verify-runtime.py --check-shared-gates --profile visible-release
+
+      - name: Download the signed and notarized ZIP from this run
+        uses: actions/download-artifact@v8
+        with:
+          name: MacSW-Developer-ID-candidate-preview
+          path: ${{ runner.temp }}/macsw-signed-runtime-input
+          digest-mismatch: error
+
+      - name: Download the helpers from the original build run
+        uses: actions/download-artifact@v8
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.build_run_id || github.event.workflow_run.id }}
+          name: MacSW-CI-Helpers
+          path: ${{ runner.temp }}/macsw-signed-runtime-helpers
+          digest-mismatch: error
+
+      - name: Verify the signed ZIP and stage helpers outside the signed App
+        run: |
+          root="$RUNNER_TEMP/MacSW-runtime"
+          cd "$RUNNER_TEMP/macsw-signed-runtime-input"
+          shasum -a 256 -c MacSW-*-macOS-signed.zip.sha256
+          ditto -x -k MacSW-*-macOS-signed.zip "$root"
+          python3 -B "$GITHUB_WORKSPACE/scripts/sign_app.py" verify --app "$MACSW_CI_APP" --team "$SIGNING_TEAM_ID"
+          xcrun stapler validate "$MACSW_CI_APP"
+          mkdir "$root/ci-helpers"
+          tar -xzf "$RUNNER_TEMP/macsw-signed-runtime-helpers/MacSW-CI-Helpers.tar.gz" -C "$root/ci-helpers" MacSWCI MacSWCIRuntime
+          for helper in MacSWCI MacSWCIRuntime; do
+            codesign --force --sign - "$root/ci-helpers/$helper"
+            codesign --verify --verbose=2 "$root/ci-helpers/$helper"
+          done
+
+      - name: Download private runtime fixtures
+        env:
+          RCLONE_CONFIG_B64: ${{ secrets.RCLONE_CONFIG_B64 }}
+          MACSW_ASSETS_PATH: 'Share/Software/DS.SolidWorks.2025.SP5.0.Premium-SSQ/crack'
+        run: bash scripts/ci/fetch-runtime-inputs.sh
+
+      - name: Install SOLIDWORKS into the isolated Rosetta prefix
+        timeout-minutes: 120
+        env:
+          RCLONE_CONFIG_B64: ${{ secrets.RCLONE_CONFIG_B64 }}
+          SW_SERIAL_SOLIDWORKS: ${{ secrets.SW_SERIAL_SOLIDWORKS }}
+          MACSW_MEDIA_PATH: 'Share/Software/DS.SolidWorks.2025.SP5.0.Premium-SSQ/SolidWorks.2025.SP5.0.Premium.DVD.iso'
+          MACSW_CI_LANGUAGE: chinese-simplified
+        run: python3 -B scripts/ci/mount-install.py
+
+      - name: Prepare fixtures and the Rosetta migration baseline
+        run: |
+          root="$RUNNER_TEMP/MacSW-runtime"
+          export MACSW_CI_ASSETS="$root/private/assets"
+          "$root/ci-helpers/MacSWCI" fixtures
+          "$root/ci-helpers/MacSWCI" cleanup
+          contents="$MACSW_CI_APP/Contents"
+          prefix="$root/app-support/bottle"
+          "$contents/Resources/SWCLI/runtime/PythonNative/bin/python3" -I -B \
+            "$contents/Resources/SWCLI/bin/wine_runtime.py" baseline --contents "$contents" --prefix "$prefix"
+
+      - name: Verify signed Rosetta CAD runtime
+        run: |
+          .venv/bin/python scripts/ci/verify-runtime.py --app "$MACSW_CI_APP" \
+            --profile visible-release --architecture rosetta \
+            --evidence "$RUNNER_TEMP/MacSW-runtime/evidence/signed-rosetta"
+
+      - name: Switch to FEX and verify signed CAD runtime
+        run: |
+          root="$RUNNER_TEMP/MacSW-runtime"
+          "$root/ci-helpers/MacSWCI" cleanup
+          contents="$MACSW_CI_APP/Contents"
+          prefix="$root/app-support/bottle"
+          python="$contents/Resources/SWCLI/runtime/PythonNative/bin/python3"
+          runtime="$contents/Resources/SWCLI/bin/wine_runtime.py"
+          "$python" -I -B "$runtime" switch-fex --contents "$contents" --prefix "$prefix"
+          test "$("$python" -I -B "$runtime" selected-runtime --contents "$contents" --prefix "$prefix")" = fex
+          .venv/bin/python scripts/ci/verify-runtime.py --app "$MACSW_CI_APP" \
+            --profile visible-release --architecture fex --evidence "$root/evidence/signed-fex"
+
+      - name: Verify rollback and signed archive integrity
+        run: |
+          root="$RUNNER_TEMP/MacSW-runtime"
+          "$root/ci-helpers/MacSWCI" cleanup
+          contents="$MACSW_CI_APP/Contents"
+          prefix="$root/app-support/bottle"
+          python="$contents/Resources/SWCLI/runtime/PythonNative/bin/python3"
+          runtime="$contents/Resources/SWCLI/bin/wine_runtime.py"
+          "$python" -I -B "$runtime" switch-rosetta --contents "$contents" --prefix "$prefix"
+          test "$("$python" -I -B "$runtime" selected-runtime --contents "$contents" --prefix "$prefix")" = rosetta
+          .venv/bin/python scripts/ci/verify-runtime.py --app "$MACSW_CI_APP" \
+            --profile visible-smoke --architecture rosetta --evidence "$root/evidence/signed-rosetta-rollback"
+          python3 -B scripts/sign_app.py verify --app "$MACSW_CI_APP" --team "$SIGNING_TEAM_ID"
+          cd "$RUNNER_TEMP/macsw-signed-runtime-input"
+          shasum -a 256 -c MacSW-*-macOS-signed.zip.sha256
+          signed_sha="$(shasum -a 256 MacSW-*-macOS-signed.zip | awk '{print $1}')"
+          python3 - "$signed_sha" > "$root/evidence/signed-runtime-input.json" <<'PY'
+          import json, os, sys
+          print(json.dumps({"source_commit": os.environ["MACSW_SOURCE_SHA"],
+                            "signed_app_sha256": sys.argv[1], "rollback": "rosetta"}))
+          PY
+
+      - name: Clean up signed runtime bottle
+        if: always() && steps.signed-runtime-root.outcome == 'success'
+        run: python3 scripts/ci/verify-runtime.py --cleanup-private
+
+      - name: Redact signed runtime evidence
+        id: redact-signed-runtime
+        if: always() && steps.signed-runtime-root.outcome == 'success'
+        env:
+          RCLONE_CONFIG_B64: ${{ secrets.RCLONE_CONFIG_B64 }}
+        run: python3 scripts/ci/redact-evidence.py
+
+      - name: Preserve sanitized signed runtime evidence
+        if: always() && steps.redact-signed-runtime.outcome == 'success'
+        uses: actions/upload-artifact@v7
+        with:
+          name: MacSW-signed-dual-runtime-evidence
+          archive: true
+          if-no-files-found: error
+          path: |
+            ${{ runner.temp }}/MacSW-runtime/evidence/*.json
+            ${{ runner.temp }}/MacSW-runtime/evidence/**/*.json
+            ${{ runner.temp }}/MacSW-runtime/evidence/**/*.log
+          retention-days: 14
+
   accept-candidate:
-    needs: [verify-source, verify-signed-bootstrap]
+    needs: [verify-source, verify-signed-bootstrap, verify-signed-dual-runtime]
+    if: >-
+      always() && needs.verify-source.result == 'success' && needs.verify-signed-bootstrap.result == 'success' &&
+      ((needs.verify-source.outputs.wine_fex == 'true' && needs.verify-signed-dual-runtime.result == 'success') ||
+       (needs.verify-source.outputs.wine_fex != 'true' && needs.verify-signed-dual-runtime.result == 'skipped'))
     runs-on: ubuntu-latest
     timeout-minutes: 360
     steps:
       - uses: actions/checkout@v7
-        if: needs.verify-source.outputs.release_tag != ''
+        if: needs.verify-source.outputs.release_tag != '' || needs.verify-source.outputs.wine_fex == 'true'
         with:
           ref: ${{ inputs.recover_tag && github.sha || needs.verify-source.outputs.source_sha }}
           fetch-depth: 0
@@ -289,10 +465,22 @@ jobs:
           python3 -B scripts/ci/signing-input.py --finish-candidate \
             --run-id "$BUILD_RUN_ID" --sha "$SOURCE_SHA" --release-tag "$RELEASE_TAG" \
             --destination "$RUNNER_TEMP/candidate"
+      - name: Download both signed runtime receipts and rollback proof
+        if: needs.verify-source.outputs.wine_fex == 'true'
+        uses: actions/download-artifact@v8
+        with:
+          name: MacSW-signed-dual-runtime-evidence
+          path: ${{ runner.temp }}/signed-runtime-evidence
+          digest-mismatch: error
+      - name: Bind the signed runtime checks to the accepted ZIP
+        if: needs.verify-source.outputs.wine_fex == 'true'
+        run: |
+          python3 -B scripts/ci/signing-input.py --attach-signed-runtime "$RUNNER_TEMP/signed-runtime-evidence" \
+            --destination "$RUNNER_TEMP/candidate"
       - name: Preserve original ZIP with verified provenance
         uses: actions/upload-artifact@v7
         with:
-          name: MacSW-Developer-ID-candidate
+          name: ${{ inputs.preview_only && 'MacSW-verified-distribution-preview' || 'MacSW-Developer-ID-candidate' }}
           archive: true
           path: ${{ runner.temp }}/candidate/
           if-no-files-found: error

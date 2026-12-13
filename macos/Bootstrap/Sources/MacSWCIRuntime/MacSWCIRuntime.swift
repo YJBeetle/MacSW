@@ -25,7 +25,7 @@ struct MacSWCIRuntime {
               ["visible", "hidden"].contains(arguments[1]) else { throw failure() }
         let root = URL(fileURLWithPath: temporary).resolvingSymlinksInPath()
             .appendingPathComponent("MacSW-runtime")
-        guard Bundle.main.bundleURL.resolvingSymlinksInPath().path == root.appendingPathComponent("MacSW.app").path else {
+        guard BuildInfo.bundleURL.resolvingSymlinksInPath().path == root.appendingPathComponent("MacSW.app").path else {
             throw failure()
         }
         let paths = AppPaths(appSupportDirectory: root.appendingPathComponent("app-support"))
@@ -46,9 +46,9 @@ struct MacSWCIRuntime {
             // The official installation cache excludes this independently
             // versioned deployment. Always use THIS run's verified App payload,
             // including after restoring an older official installation base.
-            try PrerequisiteService.prepareSWCLI(bundleURL: Bundle.main.bundleURL, prefix: paths.bottle)
+            try PrerequisiteService.prepareSWCLI(bundleURL: BuildInfo.bundleURL, prefix: paths.bottle)
             let wine = WineService.shared
-            let mono = wine.runtimeURL.appendingPathComponent("share/wine/mono/wine-mono-\(BuildInfo.monoVersion)")
+            let mono = wine.runtimeURL(for: paths.bottle).appendingPathComponent("share/wine/mono/wine-mono-\(BuildInfo.monoVersion)")
             // The cache deliberately removes runner-root drives. Rebind this
             // public runtime to an actual mapping (the adapter supplies M:),
             // rather than inheriting an installer-time Z: registry value.

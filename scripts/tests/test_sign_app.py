@@ -542,11 +542,20 @@ class SigningProvenanceTests(unittest.TestCase):
                 link = zipfile.ZipInfo("MacSW.app/Contents/MacOS/alias")
                 link.external_attr = (stat.S_IFLNK | 0o777) << 16
                 archive.writestr(link, "MacSW")
+                metadata = zipfile.ZipInfo("__MACOSX/MacSW.app/")
+                metadata.external_attr = (stat.S_IFDIR | 0o775) << 16
+                archive.writestr(metadata, b"")
                 archive.writestr("__MACOSX/MacSW.app/Contents/._Info.plist", b"metadata")
             source.validate_app_zip(path)
             for name in ("../outside", "MacSW.app/../outside", "/absolute", "other.app/Contents/file"):
                 with zipfile.ZipFile(path, "w") as archive:
                     archive.writestr(name, b"fixture")
+                with self.assertRaises(RuntimeError):
+                    source.validate_app_zip(path)
+            for mode in (stat.S_IFREG, stat.S_IFLNK):
+                metadata.external_attr = (mode | 0o755) << 16
+                with zipfile.ZipFile(path, "w") as archive:
+                    archive.writestr(metadata, b"")
                 with self.assertRaises(RuntimeError):
                     source.validate_app_zip(path)
             for target in ("../../../../outside", "/tmp/outside"):
@@ -997,7 +1006,7 @@ class CredentialTests(unittest.TestCase):
         self.assertIn("NOTARY_KEY_ID: ${{ vars.NOTARY_KEY_ID }}", workflow)
         self.assertIn("NOTARY_ISSUER_ID: ${{ vars.NOTARY_ISSUER_ID }}", workflow)
         signing_job = workflow.split("  verify-signed-bootstrap:", 1)[0]
-        self.assertEqual(workflow.count("uses: actions/upload-artifact@v7"), 5)
+        self.assertEqual(workflow.count("uses: actions/upload-artifact@v7"), 6)
         uploads = signing_job.split("uses: actions/upload-artifact@v7")[1:]
         self.assertEqual(len(uploads), 3)
         for upload in uploads:

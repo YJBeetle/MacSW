@@ -91,20 +91,56 @@ def fetch_artifact(item, path):
 
 
 def validate_signing_run(record, jobs):
+    if record.get('display_title') == 'MacSW distribution verification preview':
+        raise RuntimeError('Verification preview runs cannot publish a release')
+    dual_jobs = [j for j in jobs if j.get('name') == 'verify-signed-dual-runtime']
+    legacy_jobs = [j for j in jobs if j.get('name') != 'verify-signed-dual-runtime']
     if (record.get('path') != '.github/workflows/sign-app.yml' or
             record.get('head_branch') != 'master' or record.get('event') not in ('workflow_dispatch', 'workflow_run') or
             record.get('status') != 'completed' or record.get('conclusion') != 'success' or
             record.get('repository', {}).get('full_name') != REPOSITORY or
             record.get('head_repository', {}).get('full_name') != REPOSITORY or
             not re.fullmatch(r'[0-9a-f]{40}', record.get('head_sha', '')) or
-            len(jobs) not in (2, 3, 4) or len({j['name'] for j in jobs}) != len(jobs)
-            or {j['name'] for j in jobs} not in
+            len(legacy_jobs) not in (2, 3, 4) or len({j['name'] for j in jobs}) != len(jobs)
+            or {j['name'] for j in legacy_jobs} not in
                 ({'sign-and-notarize', 'verify-signed-bootstrap'},
                  {'verify-source', 'sign-and-notarize', 'verify-signed-bootstrap'},
                  {'verify-source', 'sign-and-notarize', 'verify-signed-bootstrap', 'accept-candidate'})
-            or (record.get('event') == 'workflow_run' and len(jobs) < 3) or
-            any(j['conclusion'] != 'success' for j in jobs)):
+            or (record.get('event') == 'workflow_run' and len(legacy_jobs) < 3) or
+            any(j['conclusion'] != 'success' for j in legacy_jobs) or
+            any(j['conclusion'] not in ('success', 'skipped') for j in dual_jobs)):
         raise RuntimeError('Both trusted signing and macOS 15 bootstrap jobs must pass')
+
+
+def validate_dual_runtime(jobs, provenance, archive, values):
+    bundled = signing.app_has_fex(archive)
+    tag = provenance.get('release_tag')
+    if signing.policy.release_wine_fex(values) != bundled:
+        raise RuntimeError('Signed Wine FEX payload differs from immutable tag configuration')
+    if not bundled:
+        if 'wine_fex' in provenance or 'signed_runtime' in provenance:
+            raise RuntimeError('Unexpected dual-runtime evidence for a Rosetta-only archive')
+        return
+    if not tag:
+        raise RuntimeError('Wine FEX distribution requires a validated version tag')
+    matches = [j for j in jobs if j['name'] == 'verify-signed-dual-runtime' and j['conclusion'] == 'success']
+    required = {'Verify signed Rosetta CAD runtime', 'Switch to FEX and verify signed CAD runtime',
+                'Verify rollback and signed archive integrity', 'Clean up signed runtime bottle'}
+    steps = [s['name'] for j in matches for s in j.get('steps', [])
+             if s['name'] in required and s['conclusion'] == 'success']
+    proof = provenance.get('signed_runtime', {})
+    reports = proof.get('reports', {})
+    exports = [item.get('exports', {}) for item in reports.values()]
+    if (len(steps) != len(required) or set(steps) != required or provenance.get('wine_fex') is not True
+            or proof.get('source_commit') != provenance['source_commit'] or proof.get('signed_app_sha256') != digest(archive)
+            or proof.get('rollback') != 'rosetta' or set(reports) != {'rosetta', 'fex'}
+            or not re.fullmatch(r'[0-9a-f]{64}', str(proof.get('rollback_runtime_sha256', '')))
+            or any(not re.fullmatch(r'[0-9a-f]{64}', str(item.get('runtime_sha256', ''))) for item in reports.values())
+            or any(set(formats) != {'STEP', 'STL'} for formats in exports)
+            or any(not isinstance(item, dict) or type(item.get('size_bytes')) is not int or item['size_bytes'] <= 0
+                   or not re.fullmatch(r'[0-9a-f]{64}', str(item.get('sha256', '')))
+                   for formats in exports for item in formats.values())):
+        raise RuntimeError('Publication requires successful Rosetta and FEX receipts for this signed ZIP')
 
 
 def validate_release_changes(paths):
@@ -329,6 +365,7 @@ def publish(signing_run_id, output):
     candidate = output / 'candidate'
     archive = unpack_candidate(candidate_zip, candidate, values['APP_VERSION'])
     provenance, notary_id = validate_candidate(candidate, archive, values, sha, source_public_key=source_public_key)
+    validate_dual_runtime(jobs, provenance, archive, values)
     build_id = str(provenance['build_run_id'])
     build = api(f'{ROOT}/actions/runs/{build_id}')
     signing.validate_run(build, sha, release_tag=release_tag)

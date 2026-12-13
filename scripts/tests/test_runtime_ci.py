@@ -39,6 +39,32 @@ runtime_sync = importlib.util.module_from_spec(sync_spec)
 sync_spec.loader.exec_module(runtime_sync)
 
 
+class SignedArchitectureTests(unittest.TestCase):
+    def test_mapped_modules_must_belong_to_the_signed_app_and_isolated_prefix(self):
+        app = Path("/tmp/MacSW.app")
+        prefix = Path("/tmp/MacSW-runtime/app-support/bottle")
+        sw = prefix / "drive_c/Program Files/SOLIDWORKS Corp/SOLIDWORKS/SLDWORKS.exe"
+        for architecture, runtime, unix in (
+                ("rosetta", "Frameworks/wine", "x86_64-unix"),
+                ("fex", "Resources/WineFEX", "aarch64-unix")):
+            with self.subTest(architecture=architecture):
+                library = app / "Contents" / runtime / "lib/wine" / unix
+                modules = [library / "winemac.so", library / "win32u.so"]
+                translator = prefix / "drive_c/windows/system32/libarm64ecfex.dll"
+                if architecture == "fex":
+                    modules.append(translator)
+                output = "\n".join("n" + str(path.resolve()) for path in [sw, *modules])
+                self.assertEqual(ci.signed_runtime_modules(output, app, prefix, architecture),
+                                 sorted(path.name for path in modules))
+                for path in [sw, *modules]:
+                    with self.assertRaises(RuntimeError):
+                        ci.signed_runtime_modules(output.replace(str(path.resolve()), "/wrong/" + path.name),
+                                                  app, prefix, architecture)
+                if architecture == "rosetta":
+                    with self.assertRaises(RuntimeError):
+                        ci.signed_runtime_modules(output + "\nn" + str(translator.resolve()), app, prefix, architecture)
+
+
 class RuntimeWorkflowTests(unittest.TestCase):
     def setUp(self):
         self.workflow = (PROJECT / ".github/workflows/build-app.yml").read_text()
@@ -122,7 +148,7 @@ class RuntimeWorkflowTests(unittest.TestCase):
         self.assertIn("github.ref == 'refs/heads/master'", guard)
         self.assertIn("startsWith(github.ref, 'refs/tags/v')", guard)
         self.assertIn("needs.tag-policy.result == 'success'", guard)
-        self.assertIn("github.event_name == 'workflow_dispatch' && inputs.verify_solidworks", guard)
+        self.assertIn("github.event_name == 'workflow_dispatch' && (inputs.verify_solidworks || inputs.include_wine_fex)", guard)
         master_push = "github.ref == 'refs/heads/master' && (github.event_name == 'push' ||"
         self.assertIn(master_push, guard)
         self.assertIn(master_push, self.build.split("    steps:", 1)[0])
@@ -911,11 +937,11 @@ class RuntimeAdapterTests(unittest.TestCase):
         package = (PROJECT / "scripts/package_app.sh").read_text()
         workflow = (PROJECT / ".github/workflows/build-app.yml").read_text()
         self.assertIn("SolidWorksResourceMonitorService()", helper)
-        self.assertIn("PrerequisiteService.prepareSWCLI(bundleURL: Bundle.main.bundleURL, prefix: paths.bottle)", helper)
+        self.assertIn("PrerequisiteService.prepareSWCLI(bundleURL: BuildInfo.bundleURL, prefix: paths.bottle)", helper)
         self.assertIn("monitor.setDisabled(true, paths: paths)", helper)
         self.assertIn("wine.windowsPath(for: mono, prefix: paths.bottle)", helper)
         self.assertIn('env["GITHUB_ACTIONS"] == "true"', helper)
-        self.assertIn("Bundle.main.bundleURL.resolvingSymlinksInPath()", helper)
+        self.assertIn("BuildInfo.bundleURL.resolvingSymlinksInPath()", helper)
         self.assertNotIn("AppPaths.live", helper)
         self.assertNotIn('"Z:"', helper)
         self.assertIn("WineService.vcLibraries", helper)

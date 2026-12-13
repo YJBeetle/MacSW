@@ -7,6 +7,10 @@ on:
         description: 'Run all pinned SWCLI tests in addition to MacSW checks'
         type: boolean
         default: false
+      include_wine_fex:
+        description: 'Package both Wine runtimes on the configured macOS 27+ ARM64 runner (master only)'
+        type: boolean
+        default: false
       verify_solidworks:
         description: 'Install/restore SOLIDWORKS and run the selected runtime tests'
         type: boolean
@@ -86,6 +90,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       profiles: ${{ steps.policy.outputs.profiles }}
+      wine_fex: ${{ steps.policy.outputs.wine_fex }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -173,10 +178,10 @@ jobs:
       always() && github.repository == 'YJBeetle/MacSW' &&
       needs.checks.result == 'success' &&
       ((github.event_name == 'push' && !startsWith(github.ref, 'refs/tags/')) ||
-       (github.event_name == 'workflow_dispatch' && (!inputs.verify_solidworks || github.ref == 'refs/heads/master')) ||
+       (github.event_name == 'workflow_dispatch' && ((!inputs.verify_solidworks && !inputs.include_wine_fex) || github.ref == 'refs/heads/master')) ||
        (startsWith(github.ref, 'refs/tags/v') && needs.tag-policy.result == 'success'))
-    runs-on: macos-15 # Apple Silicon runner
-    timeout-minutes: 60
+    runs-on: ${{ (needs.tag-policy.outputs.wine_fex == 'true' || inputs.include_wine_fex) && vars.MACSW_FEX_RUNNER || 'macos-15' }}
+    timeout-minutes: 120
     outputs:
       app_archive: ${{ steps.build-config.outputs.app_archive }}
       app_sha256: ${{ steps.artifact-digests.outputs.app_sha256 }}
@@ -185,8 +190,8 @@ jobs:
       group: macsw-build-${{ github.ref }}-${{ inputs.runtime_profile || 'visible-smoke' }}
       cancel-in-progress: false
     env:
-      DEVELOPER_DIR: /Applications/Xcode_16.2.app/Contents/Developer
-      MACSW_VERIFY_SOLIDWORKS: ${{ ((github.ref == 'refs/heads/master' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.verify_solidworks))) || needs.tag-policy.result == 'success') && 'true' || 'false' }}
+      MACSW_INCLUDE_WINE_FEX: ${{ (needs.tag-policy.outputs.wine_fex == 'true' || inputs.include_wine_fex) && '1' || '0' }}
+      MACSW_VERIFY_SOLIDWORKS: ${{ ((github.ref == 'refs/heads/master' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && (inputs.verify_solidworks || inputs.include_wine_fex)))) || needs.tag-policy.result == 'success') && 'true' || 'false' }}
 
     steps:
       - name: Checkout MacSW Repository
@@ -219,7 +224,19 @@ jobs:
 
       - name: Report build toolchain
         id: toolchain
+        env:
+          MACSW_FEX_RUNNER: ${{ vars.MACSW_FEX_RUNNER }}
         run: |
+          if [ "$MACSW_INCLUDE_WINE_FEX" = 1 ]; then
+            test -n "$MACSW_FEX_RUNNER" || { echo 'Set MACSW_FEX_RUNNER for dual-runtime builds' >&2; exit 1; }
+            test "$(uname -m)" = arm64
+            test "$(sw_vers -productVersion | cut -d. -f1)" -ge 27
+            sdk_major="$(xcrun --sdk macosx --show-sdk-version | cut -d. -f1)"
+            test "$sdk_major" -ge 27 || { echo 'Dual-runtime build requires the macOS 27 SDK or newer' >&2; exit 1; }
+          else
+            export DEVELOPER_DIR=/Applications/Xcode_16.2.app/Contents/Developer
+            echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
+          fi
           xcodebuild -version
           swift --version
 
@@ -256,7 +273,12 @@ jobs:
 
       - name: Ensure Dist Runtime
         id: dist-runtime
-        run: make fetch-runtime
+        run: |
+          make fetch-runtime
+          if [ "$MACSW_INCLUDE_WINE_FEX" = 1 ]; then
+            brew install freetype
+            bash scripts/experiments/wine-arm64/fetch-release-inputs.sh
+          fi
 
       - name: Build, verify and archive MacSW.app
         id: archive-app
@@ -416,7 +438,7 @@ jobs:
     # Upstream master pushes, explicit master dispatches, and validated release tags.
     if: >-
       always() && github.repository == 'YJBeetle/MacSW' && needs.build.result == 'success' &&
-      ((github.ref == 'refs/heads/master' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.verify_solidworks))) ||
+      ((github.ref == 'refs/heads/master' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && (inputs.verify_solidworks || inputs.include_wine_fex)))) ||
        (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && needs.tag-policy.result == 'success'))
     strategy:
       fail-fast: false

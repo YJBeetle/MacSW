@@ -22,7 +22,8 @@ jobs:
       github.repository == 'YJBeetle/MacSW' &&
       github.ref == 'refs/heads/master' &&
       (github.event_name == 'workflow_dispatch' ||
-       github.event.workflow_run.conclusion == 'success')
+       (github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.display_title != 'MacSW distribution verification preview'))
     runs-on: ubuntu-24.04
     environment: macsw-release
     timeout-minutes: 30

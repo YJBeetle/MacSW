@@ -164,7 +164,8 @@ def install():
     child_env.pop("RCLONE_CONFIG_B64", None)
     mount_env = dict(child_env)
     mount_env.pop("SW_SERIAL_SOLIDWORKS", None)
-    helper = root / "MacSW.app/Contents/MacOS/MacSWCI"
+    helper = (root / "ci-helpers/MacSWCI" if os.environ.get("MACSW_CI_APP") == str(root / "MacSW.app")
+              else root / "MacSW.app/Contents/MacOS/MacSWCI")
     child_env.update(MACSW_CI_MEDIA=str(mountpoint / filename), MACSW_CI_ASSETS=str(private / "assets"))
     initial_free = os.statvfs(root).f_bavail * os.statvfs(root).f_frsize
     minimum_free = initial_free

@@ -313,3 +313,24 @@ SWCLI 版本号。工作流检查 tag、原始 wheel 的 SHA-256、发布 proven
 填写原标签构建的 build_run_id 并选择 recover_tag。只接受成功的标签 push，
 禁止跳过运行时验证。当前策略复核原构建和报告，签名和公证使用原标签源码。
 执行前先检查没有同版签发在运行，也没有已公开的同版 Release。
+
+## 双架构运行时验收
+
+`MACSW_RELEASE_WINE_FEX="true"` 由标签提交的 `config/versions.env` 决定。要先验证
+master 候选，在 **Build & Package MacSW.app** 手动选 `include_wine_fex=true`，保留
+`runtime_stage=full` 和 `runtime_profile=visible-smoke`。用通过的构建运行 ID 启动
+**Developer ID Direct Distribution**，选择 `preview_only=true` 并保持
+`skip_runtime_check=false`。验收通过后，原包和核验记录在
+`MacSW-verified-distribution-preview`，此预览入口不进入发布流程。
+
+仓库变量 `MACSW_FEX_RUNNER` 应指向受信的 Apple 芯片 macOS 27 或更高版本 runner。
+该 runner 需要可供可见 SOLIDWORKS 使用的登录桌面、Xcode 27 或更新的 macOS SDK、
+Homebrew、可用的 Rosetta，以及至少 32 GiB 可用磁盘空间。它会使用现有私有运行时
+测试数据并在 runner 临时目录安装 SOLIDWORKS。签发仍经 `macsw-release`，由其提供
+`MACSW_FEX_PROFILE_BASE64`，内容为与 FEX loader 标识匹配的 Developer ID 描述文件。
+
+签后验收对同一份带公证票据的 ZIP 用 Rosetta 和 ARM64 Wine + FEX 各运行一轮真实
+SOLIDWORKS。两轮都检查进程加载的模块、样件打开、建模、保存重开、STEP/STL
+输出、关档和退出。随后切回 Rosetta，再验证启动、样件打开与退出。CI helper 放在
+签名 App 外，最后再验签并核对原 ZIP 摘要。发布门禁要求这些报告与原签名 ZIP
+的 SHA-256 一致，并只接受受信标签构建的双架构候选。macOS 15 的签后初始化验收继续执行。

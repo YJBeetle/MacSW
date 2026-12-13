@@ -209,7 +209,8 @@ def wine_process_metrics(output, app):
     """Keep numeric metrics of known Wine processes, never their arguments."""
     processes = []
     server = app / "Contents/Frameworks/wine/bin/wineserver"
-    server_paths = {str(server), str(server.resolve())}
+    fex_server = app / "Contents/Resources/WineFEX/bin/wineserver"
+    server_paths = {str(server), str(server.resolve()), str(fex_server), str(fex_server.resolve())}
     for line in output.splitlines():
         fields = line.split(None, 5)
         if len(fields) != 6:
@@ -239,6 +240,26 @@ def wine_process_metrics(output, app):
         processes.append({"name": name, "unix_pid": pid, "cpu_percent": cpu,
                           "cpu_seconds": cpu_seconds, "resident_kib": memory, "state": state})
     return processes
+
+
+def signed_runtime_modules(output, app, prefix, architecture):
+    contents = app / "Contents"
+    fex = architecture == "fex"
+    runtime = contents / ("Resources/WineFEX" if fex else "Frameworks/wine")
+    unix = runtime / "lib/wine" / ("aarch64-unix" if fex else "x86_64-unix")
+    expected = {name: (unix / name).resolve() for name in ("winemac.so", "win32u.so")}
+    if fex:
+        expected["libarm64ecfex.dll"] = (prefix / "drive_c/windows/system32/libarm64ecfex.dll").resolve()
+    names = {Path(line[1:]) for line in output.splitlines() if line.startswith("n/")}
+    if not all(path in names for path in expected.values()):
+        raise RuntimeError("SOLIDWORKS did not map the selected runtime modules")
+    drive_c = (prefix / "drive_c").resolve()
+    cad = [path for path in names if path.name.lower() == "sldworks.exe" and path.is_relative_to(drive_c)]
+    if len(cad) != 1:
+        raise RuntimeError("Could not bind SOLIDWORKS to the isolated CI bottle")
+    if not fex and any(path.name.lower() == "libarm64ecfex.dll" for path in names):
+        raise RuntimeError("Rosetta run unexpectedly mapped the FEX translator")
+    return sorted(expected)
 
 
 class HostMetrics:
@@ -435,7 +456,7 @@ def ci_root():
 def remove_private_inputs(root):
     if root != ci_root():
         raise RuntimeError("Refusing cleanup outside the isolated CI root")
-    for name in ("private", "app-support", "MacSW.app", "base-cache"):
+    for name in ("private", "app-support", "MacSW.app", "base-cache", "ci-helpers"):
         target = root / name
         if target.is_symlink():
             target.unlink()
@@ -446,7 +467,8 @@ def remove_private_inputs(root):
 def cleanup_runtime(root):
     if root != ci_root():
         raise RuntimeError("Refusing cleanup outside the isolated CI root")
-    helper = root / "MacSW.app/Contents/MacOS/MacSWCI"
+    helper = (root / "ci-helpers/MacSWCI" if os.environ.get("MACSW_CI_APP") == str(root / "MacSW.app")
+              else root / "MacSW.app/Contents/MacOS/MacSWCI")
     error = None
     try:
         if helper.is_file():
@@ -615,8 +637,10 @@ def software_renderer_for_host(lines, pid):
 
 
 class RuntimeGate:
+    architecture = None
+
     def __init__(self, app, evidence, suite="full", renderer="auto", mode=None,
-                 profile="visible-smoke", diagnostic_set=None, diagnostic_visible=False):
+                 profile="visible-smoke", diagnostic_set=None, diagnostic_visible=False, architecture=None):
         # Retain the explicit suite/mode library interface for existing callers.
         if profile not in (None, "visible-smoke", "visible-release", "hidden-release", "hidden-full"):
             raise ValueError("Unknown runtime profile")
@@ -650,12 +674,20 @@ class RuntimeGate:
             raise ValueError("Hidden release smoke requires software OpenGL")
         self.renderer = renderer
         self.root = ci_root()
+        self.architecture = architecture
+        rollback = architecture == "rosetta" and profile == "visible-smoke"
+        if architecture is not None and (architecture not in ("rosetta", "fex") or (profile != "visible-release" and not rollback)
+                or renderer != "auto" or os.environ.get("MACSW_CI_APP") != str(self.root / "MacSW.app")):
+            raise RuntimeError("Signed architecture verification requires a supported visible profile and the isolated App")
         # Matrix jobs keep each profile's receipt under a distinct evidence path.
         # Preserve the legacy library entry point without permitting arbitrary
         # descendants, another profile, or a symlink outside the isolated root.
         allowed_evidence = {self.root / "evidence"}
         if profile is not None:
             allowed_evidence.add(self.root / "evidence" / profile)
+        if architecture is not None:
+            signed_name = "signed-" + architecture + ("-rollback" if rollback else "")
+            allowed_evidence = {self.root / "evidence" / signed_name}
         if app.resolve() != self.root / "MacSW.app" or evidence.resolve() not in allowed_evidence:
             raise RuntimeError("Only the isolated CI App and evidence paths are allowed")
         self.app = app
@@ -668,6 +700,9 @@ class RuntimeGate:
         self.cli = app / "Contents/MacOS/swcli"
         self.helper = app / "Contents/MacOS/MacSWCI"
         self.runtime_helper = app / "Contents/MacOS/MacSWCIRuntime"
+        if architecture is not None:
+            self.helper = self.root / "ci-helpers/MacSWCI"
+            self.runtime_helper = self.root / "ci-helpers/MacSWCIRuntime"
         self.path_helper = app / "Contents/Resources/SWCLI/bin/swcli-path"
         self.native_sample_states = {}
         self.record = {"completed": False, "phase": "initializing", "commands": [], "hosts": [],
@@ -709,7 +744,14 @@ class RuntimeGate:
                         WINE_SOLIDWORKS_STARTUP_TIMEOUT="240")
         for secret in ("SW_SERIAL_SOLIDWORKS", "RCLONE_CONFIG_B64"):
             self.env.pop(secret, None)
+        self.env.pop("MACSW_CI_SIGNED_RUNTIME", None)
         self.cwd = self.prefix / "drive_c/MacSW/CI"
+        if architecture is not None:
+            self.record["architecture"] = architecture
+            for name in ("WINELOADER", "WINESERVER", "WINEDLLPATH", "DYLD_LIBRARY_PATH"):
+                self.env.pop(name, None)
+            self.env["MACSW_CI_SIGNED_RUNTIME"] = "true"
+            self.cwd = self.cwd / signed_name
         self.cwd.mkdir(parents=True, exist_ok=True)
         temporary = self.cwd / "tmp"
         temporary.mkdir(exist_ok=True)
@@ -720,6 +762,7 @@ class RuntimeGate:
         if mapping.exists() or mapping.is_symlink():
             raise RuntimeError("CI M: mapping already exists; refusing to replace it")
         mapping.symlink_to(self.root, target_is_directory=True)
+        self.mapping = mapping
         self.foreground = None
         self.log = None
         self.checkpoint()
@@ -849,6 +892,9 @@ class RuntimeGate:
         self.checkpoint()
         self.command([self.helper, "prepare"])
         self.command([self.runtime_helper, "inspect", mode])
+        if self.architecture is not None:
+            for name in ("com-registration.json", f"{mode}-host-prepare.json", f"{mode}-host-inspect.json"):
+                shutil.copy2(self.root / "evidence" / name, self.evidence / name)
 
     def active_set_host(self, mode):
         path = self.cwd / mode / "runtime-sets/runtime-sets.json"
@@ -919,6 +965,8 @@ class RuntimeGate:
 
     def capture_sw_window(self, mode, reason):
         """Hosted CAD desktop diagnostics; never capture private setup or local desktop."""
+        if self.architecture is not None:
+            return
         phase = self.record["phase"]
         allowed = {mode + "." + name for name in (*SHARED_GATE_TIMEOUT_SECONDS, "test-sets", "visible-smoke")}
         limit = SCREENSHOT_LIMIT_PER_MODE - (9 if reason.startswith("periodic-") else 0)
@@ -1141,7 +1189,8 @@ class RuntimeGate:
     def run_visible(self):
         script = shared_visible_gate()
         sample, = modeling_samples(self.prefix, part_only=True)
-        self.verify_bitmap_driver()
+        if self.architecture is None:
+            self.verify_bitmap_driver()
         host = self.start("visible")
         self.record["session_policy"] = "single-visible-smoke"
         self.record["coverage"] = {"visible": "read-only-open-inspect-close"}
@@ -1149,6 +1198,8 @@ class RuntimeGate:
         output = self.cwd / "visible/visible-smoke"
         output.mkdir(parents=True, exist_ok=True)
         try:
+            if self.architecture is not None:
+                self.verify_signed_runtime(host)
             if self.profile == "visible-release":
                 self.check_release_model("visible", host)
                 self.record["coverage"]["visible"] += "-and-read-only-open"
@@ -1184,6 +1235,24 @@ class RuntimeGate:
             self.collect_evidence("visible")
         self.record["completed"] = True
         self.phase("completed")
+
+    def verify_signed_runtime(self, host):
+        self.phase("visible.runtime-identity")
+        processes = subprocess.run(["/bin/ps", "-axo", "pid=,pcpu=,time=,rss=,stat=,comm="],
+                                   capture_output=True, text=True, timeout=10, check=True)
+        targets = [row["unix_pid"] for row in wine_process_metrics(processes.stdout, self.app)
+                   if row["name"] == "sldworks.exe"]
+        if len(targets) != 1:
+            raise RuntimeError("Expected exactly one isolated SOLIDWORKS process")
+        pid = targets[0]
+        mapped = subprocess.run(["/usr/sbin/lsof", "-nP", "-a", "-p", str(pid), "-Fn"],
+                                capture_output=True, text=True, timeout=20, check=True)
+        names = signed_runtime_modules(mapped.stdout, self.app, self.prefix, self.architecture)
+        self.same_host(host)
+        if not isinstance(host.get("process_id"), int) or host["process_id"] <= 0:
+            raise RuntimeError("Missing SOLIDWORKS Windows process identity")
+        self.record["runtime_identity"] = {"unix_pid": pid, "process_id": host["process_id"], "modules": names}
+        self.checkpoint()
 
     def run_sets(self):
         script = shared_sets_gate()
@@ -1300,6 +1369,8 @@ def main():
     parser.add_argument("--evidence", type=Path)
     parser.add_argument("--profile", choices=("visible-smoke", "visible-release", "hidden-release", "hidden-full"), default="visible-smoke")
     parser.add_argument("--renderer", choices=("auto", "software"), default="auto")
+    parser.add_argument("--architecture", choices=("rosetta", "fex"),
+                        help="Verify the selected runtime of the isolated signed distribution")
     parser.add_argument("--diagnostic-set", choices=("drawing-save", "drawing-save-as", "drawings", "drawing-copy-first", "drawing-copy-reopen", "drawing-reopen-no-inspect", "drawing-native-reopen"),
                         help="Focused manual diagnosis only; never full acceptance")
     parser.add_argument("--diagnostic-visible", action="store_true",
@@ -1331,7 +1402,8 @@ def main():
     if args.app is None or args.evidence is None:
         raise RuntimeError("--app and --evidence are required")
     gate = RuntimeGate(args.app, args.evidence, profile=args.profile, renderer=args.renderer,
-                       diagnostic_set=args.diagnostic_set, diagnostic_visible=args.diagnostic_visible)
+                       diagnostic_set=args.diagnostic_set, diagnostic_visible=args.diagnostic_visible,
+                       architecture=args.architecture)
     try:
         gate.run()
     except Exception as error:
@@ -1345,6 +1417,8 @@ def main():
     finally:
         if gate.log:
             gate.log.close()
+        if gate.architecture is not None and gate.mapping.is_symlink() and gate.mapping.readlink() == gate.root:
+            gate.mapping.unlink()
 
 
 if __name__ == "__main__":

@@ -1,5 +1,6 @@
 """PE mapping wiring and installer bootstrap contract; no keys or SW needed."""
 import importlib.util
+import re
 from pathlib import Path
 import tempfile
 import unittest
@@ -39,7 +40,14 @@ class PEMappingPatchTests(unittest.TestCase):
 
     def test_final_signed_zip_is_tested_on_macos_15_without_signing_credentials(self):
         workflow = (PROJECT/'.github/workflows/sign-app.yml').read_text()
-        child = workflow.split('  verify-signed-bootstrap:', 1)[1]
+        post_sign = workflow.split('  verify-signed-bootstrap:', 1)[1]
+        child, remaining = post_sign.split('  verify-signed-dual-runtime:', 1)
+        dual, acceptance = remaining.split('  accept-candidate:', 1)
+        self.assertNotIn('secrets.', acceptance)
+        self.assertNotIn('--sign', acceptance)
+        self.assertEqual(set(re.findall(r'secrets\.(\w+)', dual)), {'SW_SERIAL_SOLIDWORKS', 'RCLONE_CONFIG_B64'})
+        self.assertNotIn('secrets[', dual)
+        self.assertNotIn('secrets[', child + acceptance)
         for fragment in ('needs: sign-and-notarize', 'runs-on: macos-15',
                          'MacSW-Developer-ID-candidate', 'shasum -a 256 -c',
                          'stapler validate', '--bootstrap-only', 'sign_app.py" verify'):

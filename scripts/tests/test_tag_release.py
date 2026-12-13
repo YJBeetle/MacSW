@@ -5,6 +5,7 @@ import io
 import json
 import os
 from pathlib import Path
+import plistlib
 import subprocess
 import sys
 import tempfile
@@ -35,6 +36,71 @@ def jobs():
         result.append({"name": "SOLIDWORKS installation & runtime (" + profile + ")", "conclusion": "success",
                        "steps": [{"name": step, "conclusion": "success"}]})
     return result
+
+
+class SignedDualRuntimeTests(unittest.TestCase):
+    def test_fex_is_bound_to_the_immutable_tag_and_signed_runtime_jobs(self):
+        values = {"MACSW_RELEASE_WINE_FEX": "true"}
+        # A manually signed Rosetta-only master build cannot ship as a dual release.
+        with tempfile.TemporaryDirectory() as directory:
+            archive = Path(directory) / "rosetta.zip"
+            with zipfile.ZipFile(archive, "w") as bundle:
+                bundle.writestr("MacSW.app/Contents/Resources/BuildManifest.plist", plistlib.dumps({}))
+            with self.assertRaisesRegex(RuntimeError, "immutable tag"):
+                publisher.validate_dual_runtime([], {}, archive, values)
+            publisher.validate_dual_runtime([], {}, archive, {})
+        self.assertTrue(policy.release_wine_fex(values))
+        self.assertFalse(policy.release_wine_fex({}))
+        with self.assertRaises(RuntimeError):
+            policy.release_wine_fex({"MACSW_RELEASE_WINE_FEX": "yes"})
+        with tempfile.TemporaryDirectory() as directory:
+            archive = Path(directory) / "signed.zip"
+            with zipfile.ZipFile(archive, "w") as bundle:
+                bundle.writestr("MacSW.app/Contents/Resources/WineFEX/bin/wine", b"wine")
+            with self.assertRaisesRegex(RuntimeError, "manifest disagree"):
+                source.app_has_fex(archive)
+            with zipfile.ZipFile(archive, "a") as bundle:
+                bundle.writestr("MacSW.app/Contents/Resources/BuildManifest.plist",
+                                plistlib.dumps({"FEXVersion": "11.23"}))
+            sha = "a" * 40
+            proof = {"wine_fex": True, "release_tag": "v0.3.0", "source_commit": sha,
+                     "signed_runtime": {"rollback": "rosetta", "rollback_runtime_sha256": "b" * 64,
+                         "source_commit": sha, "signed_app_sha256": publisher.digest(archive),
+                         "reports": {arch: {"runtime_sha256": "c" * 64, "exports": {
+                                         kind: {"size_bytes": 123, "sha256": "d" * 64} for kind in ("STEP", "STL")}}
+                                     for arch in ("rosetta", "fex")}}}
+            steps = [{"name": name, "conclusion": "success"} for name in (
+                "Verify signed Rosetta CAD runtime", "Switch to FEX and verify signed CAD runtime",
+                "Verify rollback and signed archive integrity", "Clean up signed runtime bottle")]
+            dual = {"name": "verify-signed-dual-runtime", "conclusion": "success", "steps": steps}
+            publisher.validate_dual_runtime([dual], proof, archive, values)
+            invalid = copy.deepcopy(proof)
+            invalid["signed_runtime"]["reports"]["fex"]["exports"]["STEP"] = {}
+            with self.assertRaisesRegex(RuntimeError, "requires successful Rosetta and FEX"):
+                publisher.validate_dual_runtime([dual], invalid, archive, values)
+            with self.assertRaisesRegex(RuntimeError, "requires a validated version tag"):
+                publisher.validate_dual_runtime([dual], dict(proof, release_tag=None), archive, values)
+            with self.assertRaisesRegex(RuntimeError, "immutable tag"):
+                publisher.validate_dual_runtime([dual], proof, archive, {})
+            for rows in ([], [dict(dual, conclusion="skipped")], [dict(dual, steps=steps[:-1])]):
+                with self.assertRaisesRegex(RuntimeError, "requires successful Rosetta and FEX"):
+                    publisher.validate_dual_runtime(rows, proof, archive, values)
+            for field in ("reports", "signed_app_sha256", "rollback_runtime_sha256"):
+                invalid = copy.deepcopy(proof)
+                del invalid["signed_runtime"][field]
+                with self.assertRaisesRegex(RuntimeError, "requires successful Rosetta and FEX"):
+                    publisher.validate_dual_runtime([dual], invalid, archive, values)
+
+    def test_signing_gates_dual_runtime_and_keeps_the_signed_bundle_sealed(self):
+        workflow = (PROJECT / ".github/workflows/sign-app.yml").read_text()
+        _, steps = workflow.split("  verify-signed-dual-runtime:\n", 1)
+        runtime, accept = steps.split("  accept-candidate:\n", 1)
+        self.assertIn("needs.verify-source.outputs.wine_fex == 'true'", runtime)
+        self.assertNotIn("secrets.MACSW_FEX_PROFILE_BASE64", steps)
+        self.assertIn('tar -xzf "$RUNNER_TEMP/macsw-signed-runtime-helpers/MacSW-CI-Helpers.tar.gz" -C "$root/ci-helpers"', runtime)
+        self.assertIn("needs.verify-signed-dual-runtime.result == 'success'", accept)
+        self.assertIn("needs.verify-signed-dual-runtime.result == 'skipped'", accept)
+        self.assertLess(accept.index("--attach-signed-runtime"), accept.index("uses: actions/upload-artifact@v7"))
 
 
 class VersionTagTests(unittest.TestCase):
@@ -358,6 +424,8 @@ class PublisherBindingTests(unittest.TestCase):
         rows = [{"name": name, "conclusion": "success"} for name in
                 ("verify-source", "sign-and-notarize", "verify-signed-bootstrap")]
         publisher.validate_signing_run(record, rows)
+        with self.assertRaisesRegex(RuntimeError, "preview runs cannot publish"):
+            publisher.validate_signing_run(dict(record, display_title="MacSW distribution verification preview"), rows)
         publisher.validate_signing_run(record, rows + [{"name": "accept-candidate", "conclusion": "success"}])
         for result in ("failure", "skipped", "cancelled", None):
             with self.assertRaises(RuntimeError):
@@ -408,7 +476,7 @@ class PublisherBindingTests(unittest.TestCase):
         self.assertNotIn("github.event.action == 'in_progress'", text)
         self.assertLess(text.index("id: preview"), text.index("  verify-signed-bootstrap:"))
         acceptance = text.split("  accept-candidate:", 1)[1]
-        self.assertIn("needs: [verify-source, verify-signed-bootstrap]", acceptance)
+        self.assertIn("needs: [verify-source, verify-signed-bootstrap, verify-signed-dual-runtime]", acceptance)
         self.assertLess(acceptance.index("--finish-candidate"), acceptance.index("uses: actions/upload-artifact"))
         self.assertNotIn("secrets.", acceptance)
         self.assertIn("branches: ['v*']", trigger)

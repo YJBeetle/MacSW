@@ -19,6 +19,13 @@ def source_versions(sha):
     return dict(re.findall(r'^([A-Z0-9_]+)="([^"\n]+)"$', data, re.M))
 
 
+def release_wine_fex(values):
+    value = values.get("MACSW_RELEASE_WINE_FEX", "false")
+    if value not in ("true", "false"):
+        raise RuntimeError("Unexpected immutable Wine FEX release configuration")
+    return value == "true"
+
+
 def validate_tag(tag, sha):
     if not TAG.fullmatch(tag) or not re.fullmatch(r"[0-9a-f]{40}", sha):
         raise RuntimeError("Expected a version tag and exact commit SHA")
@@ -79,6 +86,7 @@ def main():
     profiles = release_profiles(source_versions(sha), sha)
     with open(os.environ["GITHUB_OUTPUT"], "a") as output:
         print("profiles=" + json.dumps(profiles), file=output)
+        print("wine_fex=" + str(release_wine_fex(source_versions(sha))).lower(), file=output)
 
 
 if __name__ == "__main__":

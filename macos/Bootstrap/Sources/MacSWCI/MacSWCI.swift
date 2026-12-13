@@ -31,7 +31,7 @@ struct MacSWCI {
         }
         let root = URL(fileURLWithPath: temporary).resolvingSymlinksInPath()
             .appendingPathComponent("MacSW-runtime", isDirectory: true)
-        guard Bundle.main.bundleURL.resolvingSymlinksInPath().path == root.appendingPathComponent("MacSW.app").path else {
+        guard BuildInfo.bundleURL.resolvingSymlinksInPath().path == root.appendingPathComponent("MacSW.app").path else {
             throw failure("Only the isolated CI App bundle is allowed.")
         }
         let paths = AppPaths(appSupportDirectory: root.appendingPathComponent("app-support"))
