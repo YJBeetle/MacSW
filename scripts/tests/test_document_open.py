@@ -77,6 +77,15 @@ class DocumentOpenTests(unittest.TestCase):
         self.assertTrue(self.open(app)["success"])
         self.assertEqual(app.ActivateDoc3.call_args.args[:3], ("零件.SLDPRT", False, 1))
 
+    def test_wait_for_host_only_probes_com_without_changing_the_session(self):
+        get_active = Mock(return_value=object())
+        with patch.object(bridge, "open_document") as opener:
+            self.assertEqual(bridge.run_request("--wait-for-host", get_active, None), {"success": True})
+            get_active.assert_called_once_with("SldWorks.Application")
+            opener.assert_not_called()
+            bridge.run_request(r"C:\test.sldprt", get_active, None)
+            opener.assert_called_once_with(get_active.return_value, r"C:\test.sldprt", None)
+
     def test_attach_waits_for_rot_and_never_creates_a_host(self):
         host = object()
         active = Mock(side_effect=[RuntimeError("not ready"), host])

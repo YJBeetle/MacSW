@@ -130,6 +130,13 @@ attach to its existing window without creating a second instance:
 "$SWCLI" daemon start --attach-existing --json
 ```
 
+To do this on each interactive SOLIDWORKS launch from MacSW, enable
+**设置 → 自动化 → 启动 SOLIDWORKS 时自动连接 SWCLI** (off by default).
+MacSW waits for COM registration and any Finder open request, then attaches
+without creating a hidden instance. A healthy daemon is left running.
+If the previous session disconnected, use **恢复服务** in Automation.
+Turning the option off leaves an already connected daemon running.
+
 Without a daemon, document and part commands return `DaemonUnavailable` and
 startup guidance. Local paths are translated using the bottle's actual drive
 mappings; Z: is not assumed, and an unmapped path fails explicitly. Access models

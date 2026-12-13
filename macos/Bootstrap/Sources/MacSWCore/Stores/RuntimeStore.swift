@@ -10,6 +10,9 @@ public final class RuntimeStore: ObservableObject {
     @Published public private(set) var documentOpenFailureCode: Int?
     public var isOpeningDocument: Bool { openingDocumentName != nil }
     private var launchTask: Task<Void, Never>?
+    @Published private var pendingAttachID: UUID?
+    public var isWaitingForSWCLI: Bool { pendingAttachID != nil }
+    private var pendingAttach: Task<Void, Never>?
     @Published public private(set) var isPerformingContainerAction = false
 
     /// 正在拉起但还没出现在容器进程里的 Wine 工具名；UI 用它把按钮变灰并转菊花。
@@ -34,6 +37,7 @@ public final class RuntimeStore: ObservableObject {
               !isOpeningDocument, !isMigratingWine, !licenseServer.isOperating,
               !swcliDaemon.isOperating, state != .starting, state != .stopping,
               !wine.isInstalling(prefix: paths.bottle), pendingWineTool == nil else { return }
+        cancelPendingSWCLIAttach()
         maintenance = action
         didUpgradeWine = false
         licenseServer.runtimeMaintenanceSuspended = true
@@ -122,10 +126,56 @@ public final class RuntimeStore: ObservableObject {
     public var isInstalled: Bool { paths.solidWorksInstalled }
     public var isRunning: Bool { if case .running = state { return true }; return false }
 
+    public func cancelPendingSWCLIAttach() {
+        pendingAttach?.cancel()
+        pendingAttach = nil
+        pendingAttachID = nil
+    }
+
+    /// Only the interactive Wine launch callback creates an attach request.
+    /// Waiting for COM must not hold the daemon lock or block Finder/quit.
+    @discardableResult
+    func scheduleSWCLIAttach(enabled: Bool, waitForHost: @escaping @Sendable (URL) async throws -> Void)
+        -> Task<Void, Never>? {
+        cancelPendingSWCLIAttach()
+        guard enabled, !swcliDaemon.isOperating else { return nil }
+        let id = UUID()
+        pendingAttachID = id
+        let task = Task { [self] in
+            defer {
+                if pendingAttachID == id {
+                    pendingAttachID = nil
+                    pendingAttach = nil
+                }
+            }
+            do {
+                try Task.checkCancellation()
+                try await waitForHost(paths.bottle)
+                // An explicit Finder request gets exclusive access first.
+                while isOpeningDocument {
+                    try await Task.sleep(nanoseconds: 200_000_000)
+                }
+                try Task.checkCancellation()
+                refreshWineRuntime()
+                guard wineRuntimeState.allowsLaunch, !isMigratingWine, !isPerformingContainerAction,
+                      !fontPreparationSuspended, state != .stopping else { return }
+                swcliDaemon.start(attachOnly: true) { [self] _ in
+                    await refreshState()
+                    return ProcessInventory.isSolidWorksRunning(processes)
+                }
+            } catch {
+                if !Task.isCancelled { swcliDaemon.reportAttachFailure(error.localizedDescription) }
+            }
+        }
+        pendingAttach = task
+        return task
+    }
+
     public func startSWCLIDaemon() {
         refreshWineRuntime()
         guard isInstalled, !isPerformingContainerAction, !isOpeningDocument, !isMigratingWine, !fontPreparationSuspended,
               wineRuntimeState.allowsLaunch, state != .starting, state != .stopping else { return }
+        cancelPendingSWCLIAttach()
         swcliDaemon.start { [self] observed in
             // Deploying over a disconnected but still listening backend is
             // unsafe. Existing startup preparation already deployed its files;
@@ -177,6 +227,7 @@ public final class RuntimeStore: ObservableObject {
     public func suspendFontPreparationForBottleDeletion() async {
         if let task = wineMigrationTask { await task.value }
         fontPreparationSuspended = true
+        cancelPendingSWCLIAttach()
         await swcliDaemon.waitForOperation()
         // The filesystem deployment must finish before the installer removes
         // the bottle; cancellation alone cannot stop a synchronous copy safely.
@@ -247,7 +298,7 @@ public final class RuntimeStore: ObservableObject {
         didUpgradeWine = false
         state = .starting
         statusMessage = "正在准备启动 SOLIDWORKS…"
-        launchTask = Task {
+        launchTask = Task { [self] in
             defer { launchTask = nil }
             do {
                 // stopped 也可能只是旧观测：daemon 可在两次菜单刷新之间启动隐藏实例。
@@ -282,6 +333,9 @@ public final class RuntimeStore: ObservableObject {
                     onStarted: { [weak self] in
                         guard let self else { return }
                         self.state = .running
+                        self.scheduleSWCLIAttach(enabled: AppPreferences.autoAttachSWCLI()) { [wine = self.wine] prefix in
+                            try await DocumentOpeningService(wine: wine).waitForHost(prefix: prefix)
+                        }
                         self.statusMessage = [
                             "SOLIDWORKS 正在运行。",
                             licensingWarning.map { "许可服务器未就绪：\($0)" }
@@ -289,6 +343,7 @@ public final class RuntimeStore: ObservableObject {
                     },
                     completion: { [weak self] success, message in
                         guard let self else { return }
+                        self.cancelPendingSWCLIAttach()
                         self.state = success
                             ? (self.paths.solidWorksInstalled ? .stopped : .unavailable)
                             : .failed(message)
@@ -380,6 +435,7 @@ public final class RuntimeStore: ObservableObject {
 
     public func requestQuit() {
         guard isRunning, !isPerformingContainerAction, !isOpeningDocument, !swcliDaemon.isOperating else { return }
+        cancelPendingSWCLIAttach()
         state = .stopping
         Task {
             let code = (try? await wine.requestSolidWorksQuit(prefix: paths.bottle)) ?? -1
@@ -427,6 +483,7 @@ public final class RuntimeStore: ObservableObject {
         guard !isMigratingWine else { throw runtimeError("Wine 迁移正在执行，请完成后再退出。") }
         let prefix = paths.bottle
         let runtimePath = wine.runtimeURL.path
+        cancelPendingSWCLIAttach()
         let cleanup = ContainerShutdownService(
             snapshot: { try await ProcessInventory.snapshotForUpdate(bottlePath: prefix.path, wineRuntimePath: runtimePath) },
             stopServer: { _ = try await WineRuntimeService.perform("stop", prefix: prefix) },
@@ -493,6 +550,7 @@ public final class RuntimeStore: ObservableObject {
             let wasRunning = ProcessInventory.isSolidWorksRunning(observed)
             guard !wasRunning || confirmStoppingSolidWorks() else { return }
             guard canPerformContainerAction else { return }
+            cancelPendingSWCLIAttach()
             shouldRelaunch = await operation(wasRunning)
         }
     }

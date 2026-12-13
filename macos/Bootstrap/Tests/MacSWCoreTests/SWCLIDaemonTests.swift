@@ -116,6 +116,79 @@ final class SWCLIDaemonStoreTests: XCTestCase {
         XCTAssertTrue(calls.isEmpty)
     }
 
+    private func runtime(_ backend: Backend, running: Bool) -> RuntimeStore {
+        let paths = AppPaths(appSupportDirectory: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+        return RuntimeStore(paths: paths, licenseServer: LicenseServerStore(paths: paths),
+            swcliDaemon: store(backend), processSnapshot: { _, _ in
+                running ? [WineProcess(name: "SLDWORKS.exe", pid: 42, residentKB: 10, elapsed: "00:04")] : []
+            })
+    }
+
+    func testAutoAttachOnlyAfterHostIsReadyAndOncePerLaunch() async throws {
+        let backend = Backend(.stopped)
+        let app = runtime(backend, running: true)
+        XCTAssertNil(app.scheduleSWCLIAttach(enabled: false) { _ in XCTFail("opted out") })
+        let prefix = app.paths.bottle
+        for _ in 0..<2 {
+            let task = try XCTUnwrap(app.scheduleSWCLIAttach(enabled: true) { url in
+                XCTAssertEqual(url, prefix)
+            })
+            XCTAssertTrue(app.isWaitingForSWCLI)
+            await task.value
+            await app.swcliDaemon.waitForOperation()
+            XCTAssertFalse(app.isWaitingForSWCLI)
+            XCTAssertEqual(app.swcliDaemon.state, .ready)
+            await backend.set(.stopped)
+        }
+        let commands = await backend.arguments
+        XCTAssertEqual(commands.count, 2)
+        for args in commands {
+            XCTAssertEqual(args.prefix(2), ["daemon", "start"])
+            XCTAssertTrue(args.contains("--attach-existing"))
+        }
+    }
+
+    func testCancellationOrTimeoutDuringCOMWaitNeverStartsDaemon() async throws {
+        let backend = Backend(.stopped)
+        let app = runtime(backend, running: true)
+        let task = try XCTUnwrap(app.scheduleSWCLIAttach(enabled: true) { _ in })
+        app.cancelPendingSWCLIAttach()
+        await task.value
+        XCTAssertFalse(app.isWaitingForSWCLI)
+        XCTAssertNil(app.swcliDaemon.failureMessage)
+        await app.scheduleSWCLIAttach(enabled: true) { _ in throw CocoaError(.fileReadUnknown) }?.value
+        XCTAssertNotNil(app.swcliDaemon.failureMessage)
+        XCTAssertFalse(app.isWaitingForSWCLI)
+        await app.swcliDaemon.waitForOperation()
+        let calls = await backend.arguments
+        XCTAssertTrue(calls.isEmpty)
+    }
+
+    func testLostHostCannotFallBackToHiddenInstance() async {
+        let backend = Backend(.stopped)
+        let app = runtime(backend, running: false)
+        await app.scheduleSWCLIAttach(enabled: true) { _ in }?.value
+        await app.swcliDaemon.waitForOperation()
+        let calls = await backend.arguments
+        XCTAssertTrue(calls.isEmpty)
+        XCTAssertNotNil(app.swcliDaemon.failureMessage)
+    }
+
+    func testAutomaticAttachDoesNotTakeOverExistingEndpoint() async {
+        for state in [SWCLIDaemonState.ready, .needsRecovery("lost"), .failed("foreign")] {
+            let backend = Backend(state)
+            let daemon = store(backend)
+            daemon.start(attachOnly: true) { _ in XCTFail("already occupied"); return true }
+            await daemon.waitForOperation()
+            await backend.set(.stopped)
+            daemon.start(attachOnly: true) { _ in await backend.set(state); return true }
+            await daemon.waitForOperation()
+            let calls = await backend.arguments
+            XCTAssertTrue(calls.isEmpty)
+            XCTAssertEqual(daemon.state, state)
+        }
+    }
+
     func testAttachRecoveryAndColdStart() async {
         for observed in [SWCLIDaemonState.stopped, .needsRecovery("lost host")] {
             let backend = Backend(observed)

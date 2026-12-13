@@ -9,6 +9,13 @@ public enum AppPreferences {
         defaults.object(forKey: retinaKey) as? Bool ?? retinaDefault
     }
 
+    public static let autoAttachSWCLIKey = "MacSW.autoAttachSWCLI"
+    public static let autoAttachSWCLIDefault = false
+
+    public static func autoAttachSWCLI(defaults: UserDefaults = .standard) -> Bool {
+        defaults.object(forKey: autoAttachSWCLIKey) as? Bool ?? autoAttachSWCLIDefault
+    }
+
     public static let autoLaunchSolidWorksKey = "MacSW.autoLaunchSolidWorks"
 
     /// 打开 MacSW 只为了看状态和改设置，因此默认不自动拉起 SOLIDWORKS。

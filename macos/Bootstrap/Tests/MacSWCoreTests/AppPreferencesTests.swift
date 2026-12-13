@@ -31,6 +31,15 @@ final class AppPreferencesTests: XCTestCase {
         XCTAssertFalse(AppPreferences.autoLaunchSolidWorks(defaults: suite))
     }
 
+    func testAutomaticAttachmentIsIndependentAndOptIn() {
+        suite.set(true, forKey: AppPreferences.autoLaunchSolidWorksKey)
+        XCTAssertFalse(AppPreferences.autoAttachSWCLI(defaults: suite))
+        suite.set(true, forKey: AppPreferences.autoAttachSWCLIKey)
+        XCTAssertTrue(AppPreferences.autoAttachSWCLI(defaults: suite))
+        suite.set(false, forKey: AppPreferences.autoAttachSWCLIKey)
+        XCTAssertFalse(AppPreferences.autoAttachSWCLI(defaults: suite))
+    }
+
     func testExplicitChoiceIsHonouredIncludingFalse() {
         let key = AppPreferences.autoLaunchSolidWorksKey
         suite.set(true, forKey: key)

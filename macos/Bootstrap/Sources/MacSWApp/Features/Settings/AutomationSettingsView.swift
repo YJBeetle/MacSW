@@ -8,22 +8,29 @@ struct AutomationSettingsView: View {
     let isSelected: Bool
     let mutationsBlocked: Bool
 
+    @AppStorage(AppPreferences.autoAttachSWCLIKey)
+    private var autoAttach = AppPreferences.autoAttachSWCLIDefault
+
     @State private var clipboardMessage: String?
 
     var body: some View {
         Form {
             Section("SWCLI 服务") {
                 HStack {
-                    Text(daemon.state.title)
+                    Text(runtime.isWaitingForSWCLI ? "正在等待 SOLIDWORKS 就绪…" : daemon.state.title)
                     Spacer()
-                    if daemon.isOperating { ProgressView().controlSize(.small) }
+                    if daemon.isOperating || runtime.isWaitingForSWCLI { ProgressView().controlSize(.small) }
                     Button(daemonActionTitle) { runtime.startSWCLIDaemon() }
                         .disabled(!canStartDaemon)
                 }
                 if let reason = daemon.failureMessage ?? daemon.state.reason {
                     Text(reason).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
                 }
-                Text("自动化需要 SWCLI 服务就绪。服务会接入已打开的 SOLIDWORKS，或在后台启动一个实例。")
+                Toggle("启动 SOLIDWORKS 时自动连接 SWCLI", isOn: $autoAttach)
+                    .onChange(of: autoAttach) { enabled in
+                        if !enabled { runtime.cancelPendingSWCLIAttach() }
+                    }
+                Text("自动连接只接入 MacSW 新启动的 SOLIDWORKS。手动启动服务时，如果没有运行中的 SOLIDWORKS，会在后台启动一个实例。")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section("AI 接入") {
@@ -53,7 +60,7 @@ struct AutomationSettingsView: View {
     private var canStartDaemon: Bool {
         !mutationsBlocked && runtime.isInstalled && runtime.wineRuntimeState.allowsLaunch
             && runtime.state != .starting && runtime.state != .stopping
-            && !daemon.isOperating && !daemon.state.isReady
+            && !runtime.isWaitingForSWCLI && !daemon.isOperating && !daemon.state.isReady
     }
 
     private var daemonActionTitle: String {

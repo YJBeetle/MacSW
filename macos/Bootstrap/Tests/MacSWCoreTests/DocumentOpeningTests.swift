@@ -169,6 +169,29 @@ final class RuntimeDocumentOpeningTests: XCTestCase {
         XCTAssertEqual(count, 2)
     }
 
+    func testAutomaticAttachWaitsUntilFinderReleasesHost() async throws {
+        let (paths, file) = try fixture()
+        let entered = expectation(description: "Finder bridge entered")
+        let ready = expectation(description: "COM ready")
+        let gate = OpeningGate()
+        let daemon = SWCLIDaemonStore(probe: { .ready }, startCommand: { _ in XCTFail() })
+        let store = RuntimeStore(paths: paths, licenseServer: LicenseServerStore(paths: paths),
+            fontLinkRepair: { _ in }, swcliPreparation: { _ in }, swcliDaemon: daemon,
+            processSnapshot: { _, _ in [WineProcess(name: "sldworks.exe", pid: 42, residentKB: 10, elapsed: "00:05")] },
+            documentOpener: { _, _ in entered.fulfill(); await gate.wait() })
+        let opening = Task { try await store.openDocument(file) }
+        await fulfillment(of: [entered], timeout: 2)
+        let attach = store.scheduleSWCLIAttach(enabled: true) { _ in ready.fulfill() }
+        await fulfillment(of: [ready], timeout: 2)
+        XCTAssertTrue(store.isWaitingForSWCLI)
+        XCTAssertFalse(daemon.isOperating)
+        await gate.release()
+        try await opening.value
+        await attach?.value
+        await daemon.waitForOperation()
+        XCTAssertEqual(daemon.state, .ready)
+    }
+
     func testOpeningBlocksDuplicateRequestsAndContainerShutdown() async throws {
         let (paths, file) = try fixture()
         let entered = expectation(description: "bridge entered")

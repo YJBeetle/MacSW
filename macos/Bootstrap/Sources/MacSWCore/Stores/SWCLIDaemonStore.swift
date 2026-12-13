@@ -34,9 +34,14 @@ public final class SWCLIDaemonStore: ObservableObject {
         if observed.isReady { failureMessage = nil }
     }
 
+    func reportAttachFailure(_ reason: String) {
+        guard !isOperating else { return }
+        failureMessage = "自动连接失败，待 SOLIDWORKS 就绪后可手动重试。\(reason)"
+    }
+
     /// prepare returns a fresh, container-scoped SW process observation.
     /// It runs only when a daemon actually needs starting or recovery.
-    func start(prepare: @escaping @MainActor (SWCLIDaemonState) async throws -> Bool) {
+    func start(attachOnly: Bool = false, prepare: @escaping @MainActor (SWCLIDaemonState) async throws -> Bool) {
         guard !isOperating else { return }
         generation += 1
         isOperating = true
@@ -46,13 +51,17 @@ public final class SWCLIDaemonStore: ObservableObject {
             defer { isOperating = false; operation = nil }
             do {
                 let observed = await probe()
-                if observed.isReady { state = observed; return }
+                if preserveEndpoint(observed, attachOnly: attachOnly) { return }
                 // Reject an unresponsive/foreign endpoint before preparation.
                 _ = try SWCLIDaemonService.startArguments(state: observed, solidWorksRunning: false)
                 let running = try await prepare(observed)
                 // Preparation can take time. Do not restart a daemon another
                 // client has recovered meanwhile, or use a stale port decision.
                 let current = await probe()
+                if preserveEndpoint(current, attachOnly: attachOnly) { return }
+                if attachOnly && !running {
+                    throw MacSWError.make("SOLIDWORKS 已退出，未启动后台实例。", domain: "MacSW.SWCLI")
+                }
                 if let arguments = try SWCLIDaemonService.startArguments(state: current, solidWorksRunning: running) {
                     try await startCommand(arguments)
                 }
@@ -62,10 +71,19 @@ public final class SWCLIDaemonStore: ObservableObject {
                 }
                 state = verified
             } catch {
-                failureMessage = error.localizedDescription
+                failureMessage = attachOnly ? "自动连接失败，可手动重试。\(error.localizedDescription)" : error.localizedDescription
                 state = .failed(error.localizedDescription)
             }
         }
+    }
+
+    /// Recovery may restart an existing daemon. Only the manual action can do that.
+    private func preserveEndpoint(_ observed: SWCLIDaemonState, attachOnly: Bool) -> Bool {
+        if observed.isReady { state = observed; return true }
+        guard attachOnly, case .needsRecovery = observed else { return false }
+        state = observed
+        failureMessage = "已有服务需要恢复，请手动恢复服务。"
+        return true
     }
 
     func waitForOperation() async {

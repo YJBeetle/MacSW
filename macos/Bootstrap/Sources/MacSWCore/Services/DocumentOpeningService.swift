@@ -12,9 +12,23 @@ public struct DocumentOpeningService: Sendable {
     }
 
     public func open(_ file: URL, prefix: URL) async throws {
+        try await runBridge(file, prefix: prefix)
+    }
+
+    /// Wait for the same COM registration the daemon will attach to. A Wine
+    /// process or splash window alone does not imply GetActiveObject succeeds.
+    func waitForHost(prefix: URL) async throws {
+        try await runBridge(nil, prefix: prefix)
+    }
+
+    private func runBridge(_ file: URL?, prefix: URL) async throws {
         try await withThrowingTaskGroup(of: Void.self) { group in
             group.addTask { try await openUsingBridge(file, prefix: prefix) }
             group.addTask {
+                if file == nil {
+                    try await Task.sleep(nanoseconds: 130_000_000_000)
+                    throw SolidWorksDocument.failure("等待 SOLIDWORKS 就绪超时。")
+                }
                 try await Task.sleep(nanoseconds: 600_000_000_000)
                 throw SolidWorksDocument.failure("打开文件超时。未终止 SOLIDWORKS，也未自动重试；请先在 SW 中确认文档和对话框状态。", code: 2)
             }
@@ -23,7 +37,7 @@ public struct DocumentOpeningService: Sendable {
         }
     }
 
-    private func openUsingBridge(_ file: URL, prefix: URL) async throws {
+    private func openUsingBridge(_ file: URL?, prefix: URL) async throws {
         let resource = bundleURL.appendingPathComponent("Contents/Resources/SWCLI/bin/open_document.py")
         let script = try String(contentsOf: resource, encoding: .utf8)
         // Keep the result inside the existing C: mapping, even with no Z: drive.
@@ -33,7 +47,9 @@ public struct DocumentOpeningService: Sendable {
             throw SolidWorksDocument.failure("无法创建文件打开结果记录。")
         }
         defer { try? FileManager.default.removeItem(at: result) }
-        let path = try await wine.windowsPath(for: file, prefix: prefix)
+        let path: String
+        if let file { path = try await wine.windowsPath(for: file, prefix: prefix) }
+        else { path = "--wait-for-host" }
         let output = try await wine.windowsPath(for: result, prefix: prefix)
         let process = wine.makeProcess(arguments: [#"C:\MacSW\Python311\pythonw.exe"#,
             "-B", "-c", script, path, output], prefix: prefix, solidWorks: true)

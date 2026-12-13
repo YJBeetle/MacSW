@@ -1,4 +1,4 @@
-"""Finder-only COM bridge. Attach strictly; never create, save, or close a host."""
+"""Finder and host readiness COM bridge. Attach strictly; never create, save, or close a host."""
 
 import json
 import ntpath
@@ -48,6 +48,13 @@ def open_document(app, path, byref):
     return {"success": True, "reused": reused, "api_warnings": int(warnings.value)}
 
 
+def run_request(path, get_active, byref):
+    app = attach(get_active)
+    if path == "--wait-for-host":
+        return {"success": True}
+    return open_document(app, path, byref)
+
+
 def main(path, output):
     # pythonw has no console streams. Some pywin32 diagnostics still write to
     # them; do not let that turn an otherwise valid import into an exception.
@@ -62,8 +69,7 @@ def main(path, output):
 
         pythoncom.CoInitialize()
         initialized = True
-        app = attach(win32com.client.GetActiveObject)
-        result = open_document(app, path, lambda: win32com.client.VARIANT(
+        result = run_request(path, win32com.client.GetActiveObject, lambda: win32com.client.VARIANT(
             pythoncom.VT_BYREF | pythoncom.VT_I4, 0))
     except Exception as error:
         result = {"success": False, "message": str(error)}
