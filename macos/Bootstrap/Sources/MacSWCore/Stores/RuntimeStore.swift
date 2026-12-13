@@ -18,25 +18,38 @@ public final class RuntimeStore: ObservableObject {
     /// 正在拉起但还没出现在容器进程里的 Wine 工具名；UI 用它把按钮变灰并转菊花。
     @Published public private(set) var pendingWineTool: String?
     @Published public private(set) var wineRuntimeState: WineRuntimeService.State = .unmanaged
+    @Published public private(set) var engine: WineEngine = .rosetta
     @Published public private(set) var maintenance: WineRuntimeService.Maintenance?
     public var isMigratingWine: Bool { maintenance != nil }
     @Published public private(set) var didUpgradeWine = false
     private var wineMigrationTask: Task<Void, Never>?
 
     public func refreshWineRuntime() {
+        let selected = WineEngine.selected(prefix: paths.bottle)
+        if selected != engine { engine = selected }
         let current = WineRuntimeService.status(prefix: paths.bottle)
         guard current != wineRuntimeState else { return }
         wineRuntimeState = current
         if current != .ready { didUpgradeWine = false }
     }
 
-    /// Called only after a UI confirmation that explicitly permits stopping SW.
+    public func permitsMaintenance(_ action: WineRuntimeService.Maintenance) -> Bool {
+        guard !isPerformingContainerAction, !isOpeningDocument, !isMigratingWine,
+              !licenseServer.isOperating, !swcliDaemon.isOperating,
+              state != .starting, state != .stopping, pendingWineTool == nil,
+              !wine.isInstalling(prefix: paths.bottle) else { return false }
+        guard let target = action.target else { return wineRuntimeState.maintenance == action }
+        guard !isRunning, !isWaitingForSWCLI, engine != target else { return false }
+        if target == .rosetta {
+            return [.ready, .upgrade, .missingFEX].contains(wineRuntimeState)
+        }
+        return wineRuntimeState == .ready && isInstalled && WineEngine.supportsFEX && WineEngine.includesFEX()
+    }
+
+    /// Called only after a UI confirmation. Switching requires an idle CAD session.
     public func maintainWineRuntime(_ action: WineRuntimeService.Maintenance) {
         refreshWineRuntime()
-        guard wineRuntimeState.maintenance == action, !isPerformingContainerAction,
-              !isOpeningDocument, !isMigratingWine, !licenseServer.isOperating,
-              !swcliDaemon.isOperating, state != .starting, state != .stopping,
-              !wine.isInstalling(prefix: paths.bottle), pendingWineTool == nil else { return }
+        guard permitsMaintenance(action) else { return }
         cancelPendingSWCLIAttach()
         maintenance = action
         didUpgradeWine = false
@@ -58,12 +71,18 @@ public final class RuntimeStore: ObservableObject {
             swcliTask = nil
             swcliTaskID = nil
             do {
-                _ = try await WineRuntimeService.perform(action.rawValue, prefix: paths.bottle)
+                _ = try await WineRuntimeService.perform(action == .recoverSwitch ? "recover" : action.rawValue, prefix: paths.bottle)
                 refreshWineRuntime()
                 if wineRuntimeState == .ready {
                     licenseServer.invalidateConfiguration()
-                    didUpgradeWine = action != .baseline
-                    statusMessage = ""
+                    didUpgradeWine = action == .upgrade || action == .recover
+                    if action == .recoverSwitch {
+                        statusMessage = "容器已恢复，当前使用 " + engine.title + "。"
+                    } else if let target = action.target {
+                        statusMessage = engine == target ? "已切换到 " + engine.title + "。" : "切换未完成，请查看维护记录。"
+                    } else {
+                        statusMessage = ""
+                    }
                 } else {
                     statusMessage = wineRuntimeState.message
                 }
@@ -107,7 +126,7 @@ public final class RuntimeStore: ObservableObject {
         self.documentOpener = documentOpener ?? { file, prefix in
             try await DocumentOpeningService(wine: wine).open(file, prefix: prefix)
         }
-        self.swcliDaemon = swcliDaemon ?? SWCLIDaemonStore(service: SWCLIDaemonService(bundleURL: Bundle.main.bundleURL, paths: paths))
+        self.swcliDaemon = swcliDaemon ?? SWCLIDaemonStore(service: SWCLIDaemonService(bundleURL: BuildInfo.bundleURL, paths: paths))
         self.fontLinkRepair = fontLinkRepair ?? { prefix in
             let registry = RegistryService(wine: wine)
             // Apply both values before SW starts, even if PingFang is unavailable.
@@ -117,7 +136,7 @@ public final class RuntimeStore: ObservableObject {
         }
         self.swcliPreparation = swcliPreparation ?? { prefix in
             try await Task.detached {
-                try PrerequisiteService.prepareSWCLI(bundleURL: Bundle.main.bundleURL, prefix: prefix)
+                try PrerequisiteService.prepareSWCLI(bundleURL: BuildInfo.bundleURL, prefix: prefix)
             }.value
         }
         self.state = paths.solidWorksInstalled ? .unknown : .unavailable
@@ -323,7 +342,7 @@ public final class RuntimeStore: ObservableObject {
                     statusMessage = "SOLIDWORKS 已在运行。"
                     return
                 }
-                guard FileManager.default.isExecutableFile(atPath: wine.wineBinary.path) else {
+                guard FileManager.default.isExecutableFile(atPath: wine.wineBinary(for: paths.bottle).path) else {
                     throw runtimeError("App 内置 Wine 运行时缺失，请重新打包。")
                 }
                 statusMessage = "正在启动 SOLIDWORKS（Wine \(BuildInfo.wineVersion)）…"
@@ -482,7 +501,7 @@ public final class RuntimeStore: ObservableObject {
         guard !swcliDaemon.isOperating else { throw runtimeError("SWCLI 正在启动，请完成后再退出。") }
         guard !isMigratingWine else { throw runtimeError("Wine 迁移正在执行，请完成后再退出。") }
         let prefix = paths.bottle
-        let runtimePath = wine.runtimeURL.path
+        let runtimePath = wine.runtimeURL(for: paths.bottle).path
         cancelPendingSWCLIAttach()
         let cleanup = ContainerShutdownService(
             snapshot: { try await ProcessInventory.snapshotForUpdate(bottlePath: prefix.path, wineRuntimePath: runtimePath) },
@@ -541,7 +560,7 @@ public final class RuntimeStore: ObservableObject {
             if let task = swcliTask { _ = try? await task.value }
             let observed: [WineProcess]
             do {
-                observed = try await snapshot(paths.bottle.path, wine.runtimeURL.path)
+                observed = try await snapshot(paths.bottle.path, wine.runtimeURL(for: paths.bottle).path)
             } catch {
                 statusMessage = "无法确认当前容器的进程状态，请重试。"
                 return
@@ -603,7 +622,7 @@ public final class RuntimeStore: ObservableObject {
         // Keep a completed result usable while a newer request is still in flight.
         snapshotRequest += 1
         let request = snapshotRequest
-        let snapshot = await processSnapshot(paths.bottle.path, wine.runtimeURL.path)
+        let snapshot = await processSnapshot(paths.bottle.path, wine.runtimeURL(for: paths.bottle).path)
         guard request > appliedSnapshot else { return }
         appliedSnapshot = request
         if snapshot != processes { processes = snapshot }

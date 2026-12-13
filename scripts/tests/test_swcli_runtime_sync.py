@@ -2,6 +2,7 @@ import importlib.util
 import json
 from pathlib import Path
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -146,7 +147,8 @@ class RuntimeSyncTests(unittest.TestCase):
         self.assertFalse(self.sync())
 
     def test_busy_probe_is_scoped_to_prefix_and_fails_closed(self):
-        with patch.object(SYNC.subprocess, "run") as run:
+        with patch.object(SYNC.subprocess, "run") as run, patch.dict("sys.modules", {
+                "wine_runtime": SimpleNamespace(selected_runtime=lambda prefix: "rosetta")}):
             captured = b'"pythonw.exe","123","Console","1","0 K"\r\n'
             def query(*args, **kwargs):
                 kwargs["stdout"].write(captured)
@@ -156,6 +158,12 @@ class RuntimeSyncTests(unittest.TestCase):
             run.return_value.returncode = 0
             self.assertTrue(SYNC.backend_in_use(self.contents, self.prefix))
             self.assertEqual(run.call_args.kwargs["env"]["WINEPREFIX"], str(self.prefix))
+            self.assertIn("Frameworks/wine/bin/wineloader", run.call_args.args[0][0])
+            with patch("wine_runtime.selected_runtime", return_value="fex"):
+                self.assertTrue(SYNC.backend_in_use(self.contents, self.prefix))
+                self.assertNotIn("WINELOADER", run.call_args.kwargs["env"])
+                self.assertEqual(run.call_args.args[0][0], str(self.contents / "Resources/WineFEX/bin/wine"))
+                self.assertEqual(run.call_args.kwargs["env"]["WINESERVER"], str(self.contents / "Resources/WineFEX/bin/wineserver"))
             captured = b"invalid tasklist output"
             with self.assertRaisesRegex(RuntimeError, "无法解析"):
                 SYNC.backend_in_use(self.contents, self.prefix)

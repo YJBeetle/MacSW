@@ -33,7 +33,14 @@ public final class WineService: @unchecked Sendable {
         if installing { try process.run() }
         else {
             try WineRuntimeService.withLaunchLock(prefix: URL(fileURLWithPath: path),
-                checkIdentity: process.executableURL?.lastPathComponent != "wineserver") { try process.run() }
+                checkIdentity: process.executableURL?.lastPathComponent != "wineserver") {
+                // An out-of-process switch may have completed after makeProcess().
+                if let expected = process.environment?["WINESERVER"],
+                   expected != wineServerBinary(for: URL(fileURLWithPath: path)).path {
+                    throw MacSWError.make("容器运行时已切换，请重试。", domain: "MacSW.WineService")
+                }
+                try process.run()
+            }
         }
     }
 
@@ -58,16 +65,21 @@ public final class WineService: @unchecked Sendable {
     /// 停止时必须覆盖整套进程，只杀主程序会留下文件服务。
     /// 名单与"哪些进程算 SOLIDWORKS 自己的"是同一件事，只在 ProcessInventory 里定义一次。
     public static let solidWorksProcessNames = ProcessInventory.solidWorksProcesses
-    public var runtimeURL: URL {
-        Bundle.main.bundleURL.appendingPathComponent("Contents/Frameworks/wine")
+    // Installer-only defaults. All per-prefix launch paths use the receipt.
+    public var runtimeURL: URL { WineEngine.rosetta.runtime(in: BuildInfo.bundleURL) }
+    public var wineBinary: URL { WineEngine.rosetta.executable(in: BuildInfo.bundleURL) }
+    public var wineServerBinary: URL { runtimeURL.appendingPathComponent("bin/wineserver") }
+
+    public func runtimeURL(for prefix: URL) -> URL {
+        WineEngine.selected(prefix: prefix).runtime(in: BuildInfo.bundleURL)
     }
 
-    public var wineBinary: URL {
-        runtimeURL.appendingPathComponent("lib/wine/x86_64-unix/MacSW")
+    public func wineBinary(for prefix: URL) -> URL {
+        WineEngine.selected(prefix: prefix).executable(in: BuildInfo.bundleURL)
     }
 
-    public var wineServerBinary: URL {
-        runtimeURL.appendingPathComponent("bin/wineserver")
+    private func wineServerBinary(for prefix: URL) -> URL {
+        runtimeURL(for: prefix).appendingPathComponent("bin/wineserver")
     }
 
     public func isRunning(prefix: URL) -> Bool {
@@ -101,29 +113,35 @@ public final class WineService: @unchecked Sendable {
     }
 
     public func environment(winePrefix: URL, solidWorks: Bool = false) -> [String: String] {
+        environment(winePrefix: winePrefix, solidWorks: solidWorks, engine: .selected(prefix: winePrefix))
+    }
+
+    private func environment(winePrefix: URL, solidWorks: Bool, engine: WineEngine) -> [String: String] {
         var environment = ProcessInfo.processInfo.environment
         for key in [
-            "WINEDLLPATH", "CX_ROOT", "CX_BOTTLE", "DYLD_LIBRARY_PATH", "DYLD_FALLBACK_LIBRARY_PATH",
+            "WINEARCH", "WINELOADER", "WINEDLLPATH", "CX_ROOT", "CX_BOTTLE", "DYLD_LIBRARY_PATH", "DYLD_FALLBACK_LIBRARY_PATH",
             "WINEDLLOVERRIDES", "MONO_ENV_OPTIONS", "MACSW_WINELOADER", "MACSW_APP_NAME"
         ] {
             environment.removeValue(forKey: key)
         }
         environment["WINEPREFIX"] = winePrefix.path
-        environment["WINELOADER"] = wineBinary.path
-        environment["WINESERVER"] = wineServerBinary.path
+        if engine == .rosetta { environment["WINELOADER"] = wineBinary.path }
+        environment["WINESERVER"] = engine.runtime(in: BuildInfo.bundleURL).appendingPathComponent("bin/wineserver").path
         environment["LANG"] = "zh_CN.UTF-8"
         environment["LC_ALL"] = "zh_CN.UTF-8"
         environment["WINEDEBUG"] = "-all"
         // MacSW owns host integration; menu-builder forks can stall document open/save.
         environment["WINEDLLOVERRIDES"] = "winemenubuilder.exe=d"
         environment["MACSW_NATIVE_FILE_MANAGER"] = "1"
-        let panel = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/MacSWFilePanel.app/Contents/MacOS/MacSWFilePanel")
+        let panel = BuildInfo.bundleURL.appendingPathComponent("Contents/Helpers/MacSWFilePanel.app/Contents/MacOS/MacSWFilePanel")
         environment.removeValue(forKey: "MACSW_NATIVE_FILE_PANEL")
         if FileManager.default.isExecutableFile(atPath: panel.path) {
             environment["MACSW_NATIVE_FILE_PANEL"] = panel.path
         }
         environment["WINE_MONO_AOT"] = solidWorks ? "none" : "interp"
-        if solidWorks {
+        if solidWorks && engine == .fex {
+            environment["WINEDLLOVERRIDES"] = "winemenubuilder.exe=d;concrt140=n,b"
+        } else if solidWorks {
             environment["WINEDLLOVERRIDES"] = (["atiadlxx=d", "winemenubuilder.exe=d"] + Self.vcLibraries.map { "\($0)=n,b" })
                 .joined(separator: ";")
         }
@@ -140,9 +158,10 @@ public final class WineService: @unchecked Sendable {
 
     public func makeProcess(arguments: [String], prefix: URL, solidWorks: Bool = false) -> Process {
         let process = Process()
-        process.executableURL = wineBinary
+        let engine = WineEngine.selected(prefix: prefix)
+        process.executableURL = engine.executable(in: BuildInfo.bundleURL)
         process.arguments = Self.resolvingSystemTool(in: arguments)
-        process.environment = environment(winePrefix: prefix, solidWorks: solidWorks)
+        process.environment = environment(winePrefix: prefix, solidWorks: solidWorks, engine: engine)
         return process
     }
 
@@ -280,10 +299,10 @@ public final class WineService: @unchecked Sendable {
     public func stopWineServerForCleanup(prefix: URL) async throws -> Bool {
         let log = logDirectory(prefix.path).appendingPathComponent("clean-install-wineserver.log")
         let kill = makeProcess(arguments: ["-k"], prefix: prefix)
-        kill.executableURL = wineServerBinary
+        kill.executableURL = wineServerBinary(for: prefix)
         let killStatus = try await runCancellable(kill, log: log)
         let wait = makeProcess(arguments: ["-w"], prefix: prefix)
-        wait.executableURL = wineServerBinary
+        wait.executableURL = wineServerBinary(for: prefix)
         let waitStatus = try await runCancellable(wait, log: log)
         return Self.isSuccessfulCleanupStop(killStatus: killStatus, waitStatus: waitStatus)
     }
@@ -301,7 +320,7 @@ public final class WineService: @unchecked Sendable {
         await withTaskGroup(of: Bool.self) { group in
             group.addTask {
                 let process = self.makeProcess(arguments: ["-w"], prefix: prefix)
-                process.executableURL = self.wineServerBinary
+                process.executableURL = self.wineServerBinary(for: prefix)
                 let status = try? await self.runCancellable(
                     process,
                     log: self.logDirectory(prefix.path).appendingPathComponent("wineserver.log")
@@ -423,12 +442,13 @@ public final class WineService: @unchecked Sendable {
             wineEnvironment[key].map { "\(key)=\(Self.shellQuote($0))" }
         }
         let cmd = Self.systemToolPaths["cmd"]!
-        let contents = Bundle.main.bundleURL.appendingPathComponent("Contents")
+        let contents = BuildInfo.bundleURL.appendingPathComponent("Contents")
         let python = contents.appendingPathComponent("Resources/SWCLI/runtime/PythonNative/bin/python3")
         let guardScript = contents.appendingPathComponent("Resources/SWCLI/bin/wine_runtime.py")
-        return (["env"] + assignments + [Self.shellQuote(python.path), "-I", "-B", Self.shellQuote(guardScript.path),
+        let commandEnv = wineEnvironment["WINELOADER"] == nil ? ["env", "-u", "WINEARCH", "-u", "WINELOADER"] : ["env"]
+        return (commandEnv + assignments + [Self.shellQuote(python.path), "-I", "-B", Self.shellQuote(guardScript.path),
                 "launch", "--contents", Self.shellQuote(contents.path), "--prefix", Self.shellQuote(prefix.path),
-                "--", Self.shellQuote(wineBinary.path), Self.shellQuote(cmd)]).joined(separator: " ")
+                "--", Self.shellQuote(wineBinary(for: prefix).path), Self.shellQuote(cmd)]).joined(separator: " ")
     }
 
     private static func shellQuote(_ value: String) -> String {

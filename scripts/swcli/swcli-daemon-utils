@@ -20,9 +20,6 @@ while [ -L "${SOURCE}" ]; do
 done
 SCRIPT_DIR="$(cd -P "$(dirname "${SOURCE}")" && pwd)"
 CONTENTS_DIR="$(cd "${SCRIPT_DIR}/../../.." && pwd)"
-WINE_ROOT="${CONTENTS_DIR}/Frameworks/wine"
-WINELOADER="${WINE_ROOT}/bin/wineloader"
-WINESERVER="${WINE_ROOT}/bin/wineserver"
 SWCLI_RESOURCES="${CONTENTS_DIR}/Resources/SWCLI"
 WINEPREFIX="${MACSW_WINEPREFIX:-${HOME}/Library/Application Support/MacSW/bottle}"
 WINDOWS_PYTHON='C:\MacSW\Python311\python.exe'
@@ -34,8 +31,7 @@ NATIVE_PATH_HELPER="${SWCLI_RESOURCES}/bin/swcli-path"
 
 export WINEPREFIX
 export WINEDEBUG="${WINEDEBUG:--all}"
-export WINELOADER
-export WINESERVER
+unset WINELOADER WINEARCH WINEDLLPATH
 export LANG="zh_CN.UTF-8"
 export LC_ALL="zh_CN.UTF-8"
 # Keep CLI-created SOLIDWORKS hosts on the same compatibility profile as
@@ -53,10 +49,6 @@ to_windows_path() {
     "${NATIVE_PATH_HELPER}" "$1"
 }
 
-if [ ! -x "${WINELOADER}" ] || [ ! -x "${WINESERVER}" ]; then
-    echo "MacSW Wine runtime is incomplete: ${WINE_ROOT}" >&2
-    exit 1
-fi
 if [ ! -x "${NATIVE_PYTHON}" ] || [ ! -x "${NATIVE_PATH_HELPER}" ]; then
     echo "MacSW native SWCLI runtime is incomplete; reinstall MacSW." >&2
     exit 1
@@ -104,7 +96,7 @@ run_windows_windowless_cli() {
         SWCLI_POSIX_CWD_WIN="$(to_windows_path "${PWD}")" \
         "${NATIVE_PYTHON}" -I -B "${SWCLI_RESOURCES}/bin/wine_runtime.py" launch \
         --contents "${CONTENTS_DIR}" --prefix "${WINEPREFIX}" -- \
-        "${WINELOADER}" "${WINDOWS_PYTHONW}" -c "${bootstrap}" "${output_windows}" "$@"; then
+        "${WINE_BINARY}" "${WINDOWS_PYTHONW}" -c "${bootstrap}" "${output_windows}" "$@"; then
         status=0
     else
         status=$?
@@ -130,6 +122,28 @@ case "${action}" in
     doctor) set -- doctor "$@" ;;
     *) echo "Unsupported daemon utility action: ${action}" >&2; exit 2 ;;
 esac
+# Choose only after entering the SWCLI lease. wine_runtime.py checks the
+# selection again under the launch lock before spawning a Windows process.
+engine="$("${NATIVE_PYTHON}" -I -B "${SWCLI_RESOURCES}/bin/wine_runtime.py" selected-runtime \
+    --contents "${CONTENTS_DIR}" --prefix "${WINEPREFIX}")"
+case "$engine" in
+    rosetta)
+        WINE_ROOT="${CONTENTS_DIR}/Frameworks/wine"
+        WINE_BINARY="${WINE_ROOT}/bin/wineloader"
+        export WINELOADER="${WINE_BINARY}"
+        ;;
+    fex)
+        WINE_ROOT="${CONTENTS_DIR}/Resources/WineFEX"
+        WINE_BINARY="${WINE_ROOT}/bin/wine"
+        export WINEDLLOVERRIDES="winemenubuilder.exe=d;concrt140=n,b"
+        ;;
+    *) echo "MacSW Wine runtime selection is invalid." >&2; exit 1 ;;
+esac
+export WINESERVER="${WINE_ROOT}/bin/wineserver"
+if [ ! -x "${WINE_BINARY}" ] || [ ! -x "${WINESERVER}" ]; then
+    echo "MacSW Wine runtime is incomplete: ${WINE_ROOT}" >&2
+    exit 1
+fi
 export SWCLI_DAEMON_UTILS_ACTIVE=1
 if [ "${action}" = serve ]; then
     require_windows_runtime
@@ -139,6 +153,6 @@ if [ "${action}" = serve ]; then
         SWCLI_POSIX_CWD_WIN="$(to_windows_path "${PWD}")" \
         "${NATIVE_PYTHON}" -I -B "${SWCLI_RESOURCES}/bin/wine_runtime.py" launch \
         --contents "${CONTENTS_DIR}" --prefix "${WINEPREFIX}" -- \
-        "${WINELOADER}" "${WINDOWS_PYTHON}" -m swcli "$@"
+        "${WINE_BINARY}" "${WINDOWS_PYTHON}" -m swcli "$@"
 fi
 run_windows_windowless_cli "$@"

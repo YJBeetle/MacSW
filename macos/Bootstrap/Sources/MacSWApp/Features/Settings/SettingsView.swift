@@ -80,11 +80,21 @@ struct SettingsView: View {
             }
             .disabled(mutationsBlocked || licenseServer.isOperating || runtime.pendingWineTool != nil
                       || runtime.state == .starting || runtime.state == .stopping
-                      || runtime.wineRuntimeState.maintenance != action)
+                      || !runtime.permitsMaintenance(action))
         } message: { action in
-            Text(action == .baseline
+            if let target = action.target {
+                Text(target == .fex
+                     ? "FEX 仍在测试中，部分插件或文件操作可能不兼容。请先备份文档，退出 SOLIDWORKS，停止 SWCLI 和其他容器进程。MacSW 会在 APFS 临时副本上验证 FEX，成功后切换。可在此切回 Rosetta。"
+                     : "请先保存文档，退出 SOLIDWORKS 并停止 SWCLI。MacSW 会将当前容器迁回 Rosetta，保留切换后写入的文件。这不会恢复更早的文件版本。")
+            } else if action == .upgrade && runtime.engine == .fex {
+                Text("请先备份文档，退出 SOLIDWORKS 并停止所有容器进程。MacSW 会在 APFS 临时副本上升级并验证 FEX，成功后替换当前容器。升级期间请勿退出 MacSW。")
+            } else if action == .recoverSwitch {
+                Text("MacSW 会检查上次切换的进度。若已完成切换，将清理临时副本，否则会恢复原容器。请勿退出 MacSW。")
+            } else {
+                Text(action == .baseline
                  ? "仅在当前 Wine 已经正常使用 SOLIDWORKS 时记录版本信息。不备份 App 或容器，也不会执行升级。"
                  : "请先将文档保存到容器外并退出 SOLIDWORKS。MacSW 会停止容器内所有 Windows 进程，原地更新运行环境并检查依赖。\n\n不会备份旧 App 或容器，也不会自动回退。失败后需重试或重新安装，设置和插件可能需要重新配置。升级期间请勿退出 MacSW。")
+            }
         }
     }
 
@@ -168,6 +178,9 @@ struct SettingsView: View {
         Form {
             ContainerOperationsSection(runtime: runtime, runtimeAction: $runtimeAction,
                                        mutationsBlocked: mutationsBlocked)
+            if runtime.engine == .fex || WineEngine.includesFEX() {
+                WineEngineSection(runtime: runtime, runtimeAction: $runtimeAction, blocked: mutationsBlocked)
+            }
             Section("Wine 工具") {
                 HStack(spacing: 10) {
                     wineToolButton("注册表编辑器", name: "regedit")
@@ -179,7 +192,7 @@ struct SettingsView: View {
                 }
             }
             resourceMonitorSection
-            if let lab = FEXLab.configured {
+            if runtime.engine == .rosetta, let lab = FEXLab.configured {
                 FEXLabSection(lab: lab, runtime: runtime)
             }
             Section("容器进程") {

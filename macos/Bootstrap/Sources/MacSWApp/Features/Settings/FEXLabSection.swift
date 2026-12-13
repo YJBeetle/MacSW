@@ -47,7 +47,7 @@ struct FEXLabSection: View {
         defer { checking = false }
         do {
             let url = try await lab.verifiedApplication(production: runtime.paths.bottle,
-                                                        runtime: WineService.shared.runtimeURL)
+                                                        runtime: WineService.shared.runtimeURL(for: runtime.paths.bottle))
             guard available, NSRunningApplication.runningApplications(
                 withBundleIdentifier: FEXLab.bundleID).isEmpty else {
                 status = "当前会话正在使用，请退出 SOLIDWORKS 和实验版后再试。"

@@ -79,7 +79,7 @@ final class AppUpdater: NSObject, ObservableObject, SPUUpdaterDelegate {
             defer { preparingTermination = false }
             do {
                 let snapshot = try await ProcessInventory.snapshotForUpdate(bottlePath: runtime.paths.bottle.path,
-                    wineRuntimePath: WineService.shared.runtimeURL.path)
+                    wineRuntimePath: WineService.shared.runtimeURL(for: runtime.paths.bottle).path)
                 if let reason = AppUpdatePolicy.blockingReason(maintenance: maintenance,
                                                                processes: forUpdate ? snapshot : []) {
                     throw NSError(domain: "MacSW.Update", code: 2, userInfo: [NSLocalizedDescriptionKey: reason])

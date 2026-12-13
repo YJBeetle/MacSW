@@ -75,11 +75,11 @@ public final class PrerequisiteService: @unchecked Sendable {
     }
 
     public func prepareManagedCOMDependencies(prefix: URL) throws {
-        try Self.prepareManagedCOMDependencies(bundleURL: Bundle.main.bundleURL, prefix: prefix)
+        try Self.prepareManagedCOMDependencies(bundleURL: BuildInfo.bundleURL, prefix: prefix)
     }
 
     public func prepareSWCLI(prefix: URL) throws {
-        try Self.prepareSWCLI(bundleURL: Bundle.main.bundleURL, prefix: prefix, installing: wine.isInstalling(prefix: prefix))
+        try Self.prepareSWCLI(bundleURL: BuildInfo.bundleURL, prefix: prefix, installing: wine.isInstalling(prefix: prefix))
     }
 
     public static func prepareSWCLI(bundleURL: URL, prefix: URL, installing: Bool = false) throws {
@@ -120,7 +120,7 @@ public final class PrerequisiteService: @unchecked Sendable {
     }
 
     public static func prepareManagedCOMDependencies(
-        bundleURL: URL = Bundle.main.bundleURL,
+        bundleURL: URL = BuildInfo.bundleURL,
         prefix: URL,
         expectedSHA256: String = BuildInfo.stdoleSHA256
     ) throws {
@@ -328,7 +328,7 @@ public final class PrerequisiteService: @unchecked Sendable {
     }
 
     private func extract(_ archive: URL, names: [String], to directory: URL, log: URL) async throws {
-        let executable = Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/7zz")
+        let executable = BuildInfo.bundleURL.appendingPathComponent("Contents/MacOS/7zz")
         guard FileManager.default.isExecutableFile(atPath: executable.path) else {
             throw failure("App 内缺少 7zz 解包工具，请重新打包。")
         }

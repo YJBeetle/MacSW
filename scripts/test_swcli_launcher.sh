@@ -80,6 +80,10 @@ if [[ "${1:-}" == */swcli_runtime.py ]]; then
     exit "${SWCLI_TEST_SYNC_STATUS:-0}"
 fi
 if [[ "${1:-}" == */wine_runtime.py ]]; then
+    if [[ "${2:-}" == "selected-runtime" ]]; then
+        echo "${SWCLI_TEST_ENGINE:-rosetta}"
+        exit 0
+    fi
     if [[ "${2:-}" == "check" ]]; then
         exit "${SWCLI_TEST_WINE_STATUS:-0}"
     fi
@@ -157,6 +161,17 @@ grep -Fq 'C:\MacSW\Python311\python.exe -m swcli daemon serve --port 18496' "${L
 "${LAUNCHER}" document list --json
 ! grep -Fq 'windows ' "${LOG_FILE}"
 grep -Fq -- '-m swcli document list --json' "${LOG_FILE}"
+
+# Never silently start the x64 host for a migrated container.
+: > "${LOG_FILE}"
+if SWCLI_TEST_ENGINE=fex "${UTILS}" serve; then echo "missing FEX accepted" >&2; exit 1; fi
+test ! -s "${LOG_FILE}"
+mkdir -p "${CONTENTS_DIR}/Resources/WineFEX/bin"
+cp "${CONTENTS_DIR}/Frameworks/wine/bin/wineloader" "${CONTENTS_DIR}/Resources/WineFEX/bin/wine"
+cp "${CONTENTS_DIR}/Frameworks/wine/bin/wineserver" "${CONTENTS_DIR}/Resources/WineFEX/bin/wineserver"
+WINELOADER=/stale SWCLI_TEST_ENGINE=fex "${UTILS}" serve --port 18496
+grep -Fq "loader= server=${CONTENTS_DIR}/Resources/WineFEX/bin/wineserver" "${LOG_FILE}"
+grep -Fq 'overrides=winemenubuilder.exe=d;concrt140=n,b lang=' "${LOG_FILE}"
 
 # Only explicit lifecycle start/serve/restart prepares the native prerequisite.
 : > "${LOG_FILE}"

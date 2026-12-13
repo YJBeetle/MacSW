@@ -67,6 +67,18 @@ bottle and updates it in place without automatic backup or rollback. Launch
 SOLIDWORKS once the upgrade finishes. The License pane reads the updated
 configuration on its next visit. Choose **重新读取** to retry a failed read.
 
+### Try FEX
+
+Dual-runtime builds default to Rosetta. On Apple silicon with macOS 27 or later
+and an APFS bottle, choose **设置 → 维护 → SOLIDWORKS 运行时 → FEX（实验性）**.
+Installation and reinstallation still require Rosetta.
+
+Back up important files outside the bottle, quit SOLIDWORKS, and stop SWCLI
+and other bottle processes. Allow space for temporary changes. MacSW tests
+the selected runtime on an APFS clone before swapping it into place.
+Use Maintenance to recover an interrupted switch. Switching back to Rosetta
+migrates current data and preserves edits made while using FEX.
+
 ### Open files from Finder
 
 MacSW registers as an alternative editor for `.sldprt` parts, `.sldasm` assemblies,

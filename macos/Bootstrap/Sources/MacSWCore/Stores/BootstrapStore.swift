@@ -331,6 +331,19 @@ public final class BootstrapStore: ObservableObject {
         }
     }
 
+    private func removeIdleBottle() async throws {
+        let state = WineRuntimeService.status(prefix: paths.bottle)
+        guard runtime?.isMigratingWine != true, ![.recovery, .switchRecovery, .invalid].contains(state),
+              WineEngine.selected(prefix: paths.bottle) == .rosetta else {
+            throw bootstrapError("请先在设置 → 维护中恢复容器并切回 Rosetta。")
+        }
+        try FileManager.default.removeItem(at: paths.bottle)
+        let receipt = WineRuntimeService.root(prefix: paths.bottle).appendingPathComponent("receipt.json")
+        if FileManager.default.fileExists(atPath: receipt.path) {
+            _ = try await WineRuntimeService.perform("reset-after-removal", prefix: paths.bottle)
+        }
+    }
+
     public func cleanIncompleteInstallation() async throws {
         guard paths.bottle.standardizedFileURL == paths.appSupportDirectory.appendingPathComponent("bottle").standardizedFileURL else {
             throw bootstrapError("容器路径异常，拒绝清理。")
@@ -343,7 +356,7 @@ public final class BootstrapStore: ObservableObject {
         defer { runtime?.resumeFontPreparationAfterBottleDeletion() }
         try await stopContainerBeforeDeletion()
         if FileManager.default.fileExists(atPath: paths.bottle.path) {
-            try FileManager.default.removeItem(at: paths.bottle)
+            try await removeIdleBottle()
         }
         try? FileManager.default.removeItem(at: installationReceipt)
         AppPaths.invalidateInstallationState()
@@ -361,7 +374,7 @@ public final class BootstrapStore: ObservableObject {
             try Task.checkCancellation()
             remaining = await ProcessInventory.snapshot(
                 bottlePath: paths.bottle.path,
-                wineRuntimePath: wine.runtimeURL.path
+                wineRuntimePath: wine.runtimeURL(for: paths.bottle).path
             )
             if remaining.isEmpty { return }
             if attempt < 4 { try await Task.sleep(nanoseconds: 500_000_000) }
@@ -379,9 +392,16 @@ public final class BootstrapStore: ObservableObject {
     ) async {
         defer { installationEndedAt = .now }
         let runtimeState = WineRuntimeService.status(prefix: paths.bottle)
+        guard WineEngine.selected(prefix: paths.bottle) != .fex else {
+            statusMessage = "请在设置 → 维护中切回 Rosetta，再安装或重新安装 SOLIDWORKS。"
+            state = .failed(statusMessage)
+            installationTask = nil
+            installationGeneration = nil
+            return
+        }
         guard runtime?.isPerformingContainerAction != true,
               runtime?.isMigratingWine != true,
-              runtimeState != .recovery, runtimeState != .invalid,
+              runtimeState != .recovery, runtimeState != .switchRecovery, runtimeState != .invalid,
               runtimeState != .upgrade || cleanInstall else {
             statusMessage = runtime?.isPerformingContainerAction == true
                 ? "容器操作正在进行，请稍后重试。"
@@ -445,7 +465,7 @@ public final class BootstrapStore: ObservableObject {
                 await runtime?.suspendFontPreparationForBottleDeletion()
                 try await stopContainerBeforeDeletion()
                 try Task.checkCancellation()
-                try FileManager.default.removeItem(at: paths.bottle)
+                try await removeIdleBottle()
                 try? FileManager.default.removeItem(at: installationReceipt)
                 AppPaths.invalidateInstallationState()
             }

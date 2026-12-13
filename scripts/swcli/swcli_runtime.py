@@ -73,13 +73,26 @@ def backend_in_use(contents, prefix):
     # tasklist is scoped by WINEPREFIX. Host ps names alone cannot distinguish
     # identical C:\\MacSW\\Python311 paths in independent Wine containers.
     environment = dict(os.environ, WINEPREFIX=str(prefix), WINEDEBUG="-all")
-    environment["WINELOADER"] = str(contents / "Frameworks/wine/bin/wineloader")
-    environment["WINESERVER"] = str(contents / "Frameworks/wine/bin/wineserver")
+    from wine_runtime import selected_runtime
+    engine = selected_runtime(prefix)
+    for name in ("WINELOADER", "WINEARCH", "WINEDLLPATH"):
+        environment.pop(name, None)
+    if engine == "fex":
+        wine = contents / "Resources/WineFEX/bin"
+        binary = wine / "wine"
+        environment["WINEDLLOVERRIDES"] = "winemenubuilder.exe=d;concrt140=n,b"
+    elif engine == "rosetta":
+        wine = contents / "Frameworks/wine/bin"
+        binary = wine / "wineloader"
+        environment["WINELOADER"] = str(binary)
+    else:
+        raise RuntimeError("无法确认 Wine 运行时，未执行升级。")
+    environment["WINESERVER"] = str(wine / "wineserver")
     # Wine's resident descendants inherit pipe handles. Wait for tasklist, not
     # pipe EOF; otherwise an already completed query times out on wineserver.
     with tempfile.TemporaryFile() as output, tempfile.TemporaryFile() as errors:
         result = subprocess.run(
-            [environment["WINELOADER"], r"C:\windows\system32\tasklist.exe", "/fo", "csv", "/nh"],
+            [str(binary), r"C:\windows\system32\tasklist.exe", "/fo", "csv", "/nh"],
             env=environment, stdout=output, stderr=errors, timeout=30, check=False,
         )
         output.seek(0)

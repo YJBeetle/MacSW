@@ -18,7 +18,7 @@ struct ContainerOperationsSection: View {
                     Spacer()
                     Button(action.title + "…") { runtimeAction = action }
                         .buttonStyle(.borderedProminent)
-                        .disabled(mutationsBlocked)
+                        .disabled(mutationsBlocked || !runtime.permitsMaintenance(action))
                 } else if runtime.wineRuntimeState == .ready {
                     Label(runtime.didUpgradeWine ? "容器升级完成" : "容器已就绪", systemImage: "checkmark.circle")
                     if runtime.didUpgradeWine && runtime.isInstalled && !runtime.isRunning {
@@ -45,7 +45,7 @@ struct ContainerOperationsSection: View {
             }
             HStack {
                 Button("安装或重新安装 SOLIDWORKS…") { AppShell.shared.showBootstrapWindow() }
-                    .disabled(mutationsBlocked)
+                    .disabled(mutationsBlocked || runtime.engine == .fex)
                 Spacer()
                 Button("查看记录与日志") {
                     NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath:

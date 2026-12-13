@@ -32,6 +32,110 @@ final class WineRuntimeTests: XCTestCase {
             .write(to: WineRuntimeService.root(prefix: prefix).appendingPathComponent("receipt.json"))
     }
 
+    func testFEXReceiptSelectsBothLaunchersAndNeverFallsBackWhenPayloadMissing() throws {
+        let (prefix, bundle, values) = try fixture()
+        let wine = WineService.shared
+        try record(prefix: prefix, identity: values)
+        XCTAssertEqual(WineEngine.selected(prefix: prefix), .rosetta)
+        let original = wine.makeProcess(arguments: ["reg"], prefix: prefix)
+        XCTAssertEqual(original.executableURL, wine.wineBinary)
+        let directory = WineRuntimeService.root(prefix: prefix)
+        let file = directory.appendingPathComponent("receipt.json")
+        var current = values
+        for key in WineRuntimeService.fexKeys {
+            current[key] = key.hasSuffix("SHA256") ? String(repeating: "a", count: 64) : "11.23"
+        }
+        try JSONSerialization.data(withJSONObject: ["format": 3, "runtime": "fex", "prefix_id": "prefix-id", "identity": current])
+            .write(to: file)
+        XCTAssertEqual(WineEngine.selected(prefix: prefix), .fex)
+        XCTAssertEqual(WineRuntimeService.status(prefix: prefix, bundle: bundle), .missingFEX)
+        XCTAssertFalse(WineRuntimeService.State.missingFEX.allowsLaunch)
+        XCTAssertEqual(WineRuntimeService.State.missingFEX.maintenance, .switchRosetta)
+        let sw = wine.makeProcess(arguments: ["SLDWORKS.exe"], prefix: prefix, solidWorks: true)
+        XCTAssertTrue(sw.executableURL!.path.hasSuffix("/Resources/WineFEX/bin/wine"))
+        XCTAssertTrue(sw.environment!["WINESERVER"]!.hasSuffix("/Resources/WineFEX/bin/wineserver"))
+        XCTAssertNil(sw.environment!["WINELOADER"])
+        XCTAssertNil(sw.environment!["WINEARCH"])
+        XCTAssertEqual(sw.environment!["WINEDLLOVERRIDES"], "winemenubuilder.exe=d;concrt140=n,b")
+        let command = wine.commandPromptTerminalCommand(prefix: prefix)
+        XCTAssertTrue(command.contains("-u WINELOADER"))
+        XCTAssertTrue(command.contains("/Resources/WineFEX/bin/wine'"))
+        XCTAssertFalse(command.contains("/Frameworks/wine/"))
+        let contents = bundle.appendingPathComponent("Contents")
+        XCTAssertThrowsError(try WineRuntimeService.identity(contents: contents, engine: .fex))
+        try PropertyListSerialization.data(fromPropertyList: current, format: .xml, options: 0)
+            .write(to: contents.appendingPathComponent("Resources/BuildManifest.plist"))
+        XCTAssertEqual(try WineRuntimeService.identity(contents: contents, engine: .fex), current)
+        XCTAssertEqual(try WineRuntimeService.identity(contents: contents), values)
+        for broken in ["", "deadbeef"] {
+            var partial = current
+            partial["FEXProbeX64SHA256"] = broken
+            try PropertyListSerialization.data(fromPropertyList: partial, format: .xml, options: 0)
+                .write(to: contents.appendingPathComponent("Resources/BuildManifest.plist"))
+            XCTAssertThrowsError(try WineRuntimeService.identity(contents: contents, engine: .fex))
+        }
+        try PropertyListSerialization.data(fromPropertyList: current, format: .xml, options: 0)
+            .write(to: contents.appendingPathComponent("Resources/BuildManifest.plist"))
+        let root = WineEngine.fex.runtime(in: bundle)
+        for name in ["bin/wine", "bin/wineserver", "lib/wine/aarch64-unix/wine.app/Contents/embedded.provisionprofile"] {
+            let target = root.appendingPathComponent(name)
+            try FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data().write(to: target)
+            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: target.path)
+        }
+        XCTAssertTrue(WineEngine.includesFEX(bundle: bundle))
+        XCTAssertEqual(WineRuntimeService.status(prefix: prefix, bundle: bundle), WineEngine.supportsFEX ? .ready : .missingFEX)
+        try Data("{}".utf8).write(to: directory.appendingPathComponent("pending.json"))
+        XCTAssertEqual(WineRuntimeService.status(prefix: prefix, bundle: bundle), .recovery)
+        XCTAssertThrowsError(try WineRuntimeService.withLaunchLock(prefix: prefix) { XCTFail("pending switch") })
+    }
+
+    func testSwitchedPrefixDoesNotFallBackToFreshOrBaseline() throws {
+        let (prefix, bundle, values) = try fixture()
+        let directory = WineRuntimeService.root(prefix: prefix)
+        try JSONSerialization.data(withJSONObject: ["format": 3, "runtime": "fex", "prefix_id": "other", "identity": values])
+            .write(to: directory.appendingPathComponent("receipt.json"))
+        XCTAssertEqual(WineRuntimeService.status(prefix: prefix, bundle: bundle), .invalid)
+        try FileManager.default.removeItem(at: prefix.appendingPathComponent("drive_c"))
+        XCTAssertEqual(WineRuntimeService.status(prefix: prefix, bundle: bundle), .invalid)
+        try Data(#"{"format":3,"runtime_switch":{}}"#.utf8).write(to: directory.appendingPathComponent("pending.json"))
+        let state = WineRuntimeService.status(prefix: prefix, bundle: bundle)
+        XCTAssertEqual(state, .switchRecovery)
+        XCTAssertEqual(state.maintenance, .recoverSwitch)
+        XCTAssertFalse(state.allowsLaunch)
+    }
+
+    func testUnknownOrConflictingEngineCannotLaunch() throws {
+        XCTAssertNil(WineEngine.recorded(in: ["format": 1, "runtime": "rosetta"]))
+        XCTAssertNil(WineEngine.recorded(in: ["format": 2, "runtime": "fex"]))
+        XCTAssertNil(WineEngine.recorded(in: ["format": 3]))
+        XCTAssertNil(WineEngine.recorded(in: ["format": 3, "runtime": "rosetta"]))
+        XCTAssertNil(WineEngine.recorded(in: ["format": 4, "runtime": "fex"]))
+        XCTAssertEqual(WineEngine.recorded(in: ["format": 1]), .rosetta)
+        XCTAssertEqual(WineEngine.recorded(in: ["format": 2]), .rosetta)
+    }
+
+    func testSignedBundleOverrideRequiresBothCIHelperAndIsolatedPaths() throws {
+        let (prefix, original, _) = try fixture()
+        let temp = prefix.deletingLastPathComponent().resolvingSymlinksInPath()
+        let root = temp.appendingPathComponent("MacSW-runtime")
+        let candidate = root.appendingPathComponent("MacSW.app")
+        let helper = root.appendingPathComponent("ci-helpers/MacSWCIRuntime")
+        let env = ["GITHUB_ACTIONS": "true", "RUNNER_TEMP": temp.path, "MACSW_CI_APP": candidate.path]
+        func resolve(_ exe: URL, _ overrides: [String: String] = [:]) -> URL {
+            BuildInfo.resolveBundle(original: original, executable: exe, environment: env.merging(overrides) { _, b in b })
+        }
+        XCTAssertEqual(resolve(helper), candidate)
+        XCTAssertEqual(resolve(helper.deletingLastPathComponent().appendingPathComponent("MacSWCI")), candidate)
+        XCTAssertEqual(resolve(helper, ["GITHUB_ACTIONS": "false"]), original)
+        XCTAssertEqual(resolve(helper, ["MACSW_CI_APP": "/Applications/MacSW.app"]), original)
+        XCTAssertEqual(resolve(original.appendingPathComponent("Contents/MacOS/MacSW")), original)
+        XCTAssertEqual(resolve(temp.appendingPathComponent("MacSWCI")), original)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: candidate, withDestinationURL: original)
+        XCTAssertEqual(resolve(helper), original)
+    }
+
     func testNoRecordRequiresExplicitBaseline() throws {
         let (prefix, bundle, _) = try fixture()
         XCTAssertEqual(WineRuntimeService.status(prefix: prefix, bundle: bundle), .baseline)
@@ -118,6 +222,27 @@ final class WineRuntimeTests: XCTestCase {
         manifest.removeValue(forKey: "WineWbemproxModuleSHA256")
         try PropertyListSerialization.data(fromPropertyList: manifest, format: .xml, options: 0).write(to: url)
         XCTAssertThrowsError(try WineRuntimeService.identity(contents: bundle.appendingPathComponent("Contents")))
+    }
+
+    func testWineD3DManifestRequiresBothArchitecturesAndPatch() throws {
+        let (prefix, bundle, values) = try fixture()
+        try record(prefix: prefix, identity: values)
+        let contents = bundle.appendingPathComponent("Contents")
+        let url = contents.appendingPathComponent("Resources/BuildManifest.plist")
+        let keys = ["WineD3DInitialDrawableClearPatchSHA256", "WineD3DX64ModuleSHA256", "WineD3DX86ModuleSHA256"]
+        var manifest = values
+        for key in keys {
+            manifest[key] = String(repeating: "a", count: 64)
+        }
+        try PropertyListSerialization.data(fromPropertyList: manifest, format: .xml, options: 0).write(to: url)
+        XCTAssertEqual(try WineRuntimeService.identity(contents: contents), manifest)
+        XCTAssertEqual(WineRuntimeService.status(prefix: prefix, bundle: bundle), .upgrade)
+        for key in keys {
+            var partial = manifest
+            partial.removeValue(forKey: key)
+            try PropertyListSerialization.data(fromPropertyList: partial, format: .xml, options: 0).write(to: url)
+            XCTAssertThrowsError(try WineRuntimeService.identity(contents: contents))
+        }
     }
 
     func testFinderManifestRequiresTheWholeModuleGroup() throws {

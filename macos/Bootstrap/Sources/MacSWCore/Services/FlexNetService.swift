@@ -128,7 +128,7 @@ public final class FlexNetService: @unchecked Sendable {
             let temporary = fileManager.temporaryDirectory.appendingPathComponent("MacSW-FlexNet-\(UUID().uuidString)")
             try fileManager.createDirectory(at: temporary, withIntermediateDirectories: true)
             extractionDirectory = temporary
-            let extractor = Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/7zz")
+            let extractor = BuildInfo.bundleURL.appendingPathComponent("Contents/MacOS/7zz")
             guard fileManager.isExecutableFile(atPath: extractor.path) else { throw failure("App 内缺少 7zz 解包工具。") }
             let process = Process()
             process.executableURL = extractor

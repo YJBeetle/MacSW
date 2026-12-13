@@ -7,25 +7,40 @@ public enum WineRuntimeService {
         MacSWError.make(message, domain: "MacSW.WineRuntime")
     }
     public enum Maintenance: String, Sendable {
-        case baseline, upgrade, recover
+        case baseline, upgrade, recover, recoverSwitch
+        case switchFEX = "switch-fex"
+        case switchRosetta = "switch-rosetta"
+
+        public var target: WineEngine? {
+            switch self {
+            case .switchFEX: return .fex
+            case .switchRosetta: return .rosetta
+            default: return nil
+            }
+        }
 
         public var title: String {
             switch self {
             case .baseline: return "记录当前可用版本"
             case .upgrade: return "升级容器"
             case .recover: return "重试升级"
+            case .recoverSwitch: return "恢复运行时切换"
+            case .switchFEX: return "切换到 FEX"
+            case .switchRosetta: return "切回 Rosetta"
             }
         }
     }
 
     public enum State: String, Sendable {
-        case unmanaged, fresh, baseline, ready, upgrade, recovery, invalid
+        case unmanaged, fresh, baseline, ready, upgrade, recovery, switchRecovery, invalid, missingFEX
 
         public var maintenance: Maintenance? {
             switch self {
             case .baseline: return .baseline
             case .upgrade: return .upgrade
             case .recovery: return .recover
+            case .switchRecovery: return .recoverSwitch
+            case .missingFEX: return .switchRosetta
             case .invalid, .ready, .fresh, .unmanaged: return nil
             }
         }
@@ -38,7 +53,9 @@ public enum WineRuntimeService {
             case .baseline: return "尚未记录已知可用的 Wine 版本。请确认当前版本可用后记录基线。"
             case .ready: return "容器已就绪。"
             case .upgrade: return "请先升级容器，再启动 SOLIDWORKS。"
-            case .recovery: return "上次升级未完成。请重试升级或重新安装。"
+            case .recovery: return "上次升级未完成。请重试升级。"
+            case .switchRecovery: return "上次运行时切换中断。请先恢复容器。"
+            case .missingFEX: return "当前系统或 App 无法运行 FEX。请切回 Rosetta。"
             case .invalid: return "Wine 版本记录无效；新版 Wine 已阻止启动，请检查升级日志。"
             }
         }
@@ -56,11 +73,20 @@ public enum WineRuntimeService {
         return String(cString: path)
     }
 
-    public static func identity(contents: URL) throws -> [String: String] {
+    static let fexKeys = [
+        "FEXVersion", "FEXRuntimeSHA256", "FEXRuntimeSourceCommit", "FEXEmulatorVersion",
+        "FEXToolchainSHA256", "FEXPatchSHA256", "FEXMonoVersion", "FEXMonoRuntimeSHA256",
+        "FEXLoaderSHA256", "FEXWineSHA256", "FEXWineserverSHA256", "FEXNtdllSHA256",
+        "FEXWin32uSHA256", "FEXWinemacSHA256", "FEXEmulatorAMD64SHA256", "FEXEmulatorX86SHA256",
+        "FEXProbeX64SHA256", "FEXMonoMSISHA256", "FEXMonoDLLSHA256", "FEXWineD3DARM64SHA256",
+        "FEXWineD3DX86SHA256"
+    ]
+
+    public static func identity(contents: URL, engine: WineEngine = .rosetta) throws -> [String: String] {
         let data = try Data(contentsOf: contents.appendingPathComponent("Resources/BuildManifest.plist"))
         let plist = try PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any] ?? [:]
         let values = plist.reduce(into: [String: String]()) { result, entry in
-            if (entry.key.hasPrefix("Wine") || entry.key.hasPrefix("Mono")), let value = entry.value as? String {
+            if (entry.key.hasPrefix("Wine") || entry.key.hasPrefix("Mono") || (engine == .fex && entry.key.hasPrefix("FEX"))), let value = entry.value as? String {
                 result[entry.key] = value
             }
         }
@@ -83,6 +109,11 @@ public enum WineRuntimeService {
            !wbemproxKeys.allSatisfy({ !(values[$0] ?? "").isEmpty }) {
             throw failure("WMI 运行时构建身份不完整。")
         }
+        let wineD3DKeys = ["WineD3DInitialDrawableClearPatchSHA256", "WineD3DX64ModuleSHA256", "WineD3DX86ModuleSHA256"]
+        if wineD3DKeys.contains(where: { values[$0] != nil }),
+           !wineD3DKeys.allSatisfy({ !(values[$0] ?? "").isEmpty }) {
+            throw failure("WineD3D 运行时构建身份不完整。")
+        }
         let toolboxKeys = ["MonoCCWModuleSHA256", "MonoBTLSModuleSHA256"]
         let fileManagerKeys = ["WineNativeFileManagerPatchSHA256", "WineShell32X64ModuleSHA256",
                                "WineShell32X86ModuleSHA256", "WineExplorerX64ModuleSHA256", "WineExplorerX86ModuleSHA256"]
@@ -99,29 +130,52 @@ public enum WineRuntimeService {
            !toolboxKeys.allSatisfy({ !(values[$0] ?? "").isEmpty }) {
             throw failure("Toolbox 运行时构建身份不完整。")
         }
+        if engine == .fex {
+            guard fexKeys.allSatisfy({ !(values[$0] ?? "").isEmpty }),
+                  values["FEXMonoVersion"]?.wholeMatch(of: #/[0-9]+(?:\.[0-9]+)+/#) != nil,
+                  values.allSatisfy({ key, value in
+                      !key.hasPrefix("FEX") || !key.hasSuffix("SHA256") || value.wholeMatch(of: #/[a-f0-9]{64}/#) != nil
+                  }) else {
+                throw failure("FEX 运行时构建身份不完整。")
+            }
+        }
         return values
     }
 
-    public static func status(prefix: URL, bundle: URL = Bundle.main.bundleURL) -> State {
+    public static func status(prefix: URL, bundle: URL = BuildInfo.bundleURL) -> State {
         let directory = root(prefix: prefix)
         let fm = FileManager.default
-        if fm.fileExists(atPath: directory.appendingPathComponent("pending.json").path) { return .recovery }
+        func linked(_ url: URL) -> Bool { (try? fm.destinationOfSymbolicLink(atPath: url.path)) != nil }
+        let pending = directory.appendingPathComponent("pending.json")
+        guard !linked(directory), !linked(pending) else { return .invalid }
+        if fm.fileExists(atPath: pending.path) {
+            if let data = try? Data(contentsOf: pending),
+               let journal = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               journal["runtime_switch"] != nil { return .switchRecovery }
+            return .recovery
+        }
         let main = fm.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/MacSW/bottle")
         guard prefix.standardizedFileURL == main || fm.fileExists(atPath: directory.path) else { return .unmanaged }
-        guard fm.fileExists(atPath: prefix.appendingPathComponent("drive_c").path) else { return .fresh }
+        let hasDrive = fm.fileExists(atPath: prefix.appendingPathComponent("drive_c").path)
         let receipt = directory.appendingPathComponent("receipt.json")
-        guard fm.fileExists(atPath: receipt.path) else { return .baseline }
+        guard !linked(receipt) else { return .invalid }
+        guard fm.fileExists(atPath: receipt.path) else { return hasDrive ? .baseline : .fresh }
         do {
             let value = try JSONSerialization.jsonObject(with: Data(contentsOf: receipt)) as? [String: Any] ?? [:]
+            guard let engine = WineEngine.recorded(in: value) else { return .invalid }
+            guard hasDrive else { return engine == .fex ? .invalid : .fresh }
             let marker = prefix.appendingPathComponent(".macsw-wine-prefix-id")
-            guard let id = try? String(contentsOf: marker, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines),
-                  id == value["prefix_id"] as? String else { return .baseline }
-            guard let format = value["format"] as? Int, [1, 2].contains(format),
-                  let recorded = value["identity"] as? [String: String] else { return .invalid }
+            guard !linked(marker),
+                  let id = try? String(contentsOf: marker, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines),
+                  !id.isEmpty, id == value["prefix_id"] as? String else { return engine == .fex ? .invalid : .baseline }
+            guard let recorded = value["identity"] as? [String: String] else { return .invalid }
+            if engine == .fex && (!WineEngine.supportsFEX || !WineEngine.includesFEX(bundle: bundle)) {
+                return .missingFEX
+            }
             let sameLocation = (value["active_app"] as? String).map {
                 canonicalAppPath(URL(fileURLWithPath: $0)) == canonicalAppPath(bundle)
             } ?? true
-            return recorded == (try identity(contents: bundle.appendingPathComponent("Contents"))) && sameLocation ? .ready : .upgrade
+            return recorded == (try identity(contents: bundle.appendingPathComponent("Contents"), engine: engine)) && sameLocation ? .ready : .upgrade
         } catch { return .invalid }
     }
 
@@ -145,7 +199,7 @@ public enum WineRuntimeService {
         return try operation()
     }
 
-    public static func perform(_ command: String, prefix: URL, bundle: URL = Bundle.main.bundleURL) async throws -> String {
+    public static func perform(_ command: String, prefix: URL, bundle: URL = BuildInfo.bundleURL) async throws -> String {
         let contents = bundle.appendingPathComponent("Contents")
         let resources = contents.appendingPathComponent("Resources/SWCLI")
         let process = Process()
