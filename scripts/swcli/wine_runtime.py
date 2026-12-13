@@ -508,6 +508,13 @@ def stage_file(source, target):
         staging.unlink(missing_ok=True)
 
 
+def windows_python_probe(script, *, isolated=False):
+    # Embedded Python can ignore PYTHONDONTWRITEBYTECODE. Keep probes
+    # from adding caches to the deployment checked after each switch.
+    flags = ["-I"] if isolated else []
+    return [r"C:\MacSW\Python311\python.exe", *flags, "-B", "-c", script]
+
+
 def boot(contents, prefix, log, *, runtime="rosetta", workspace=None):
     verify_seal(contents)
     values = identity(contents, runtime)
@@ -545,8 +552,8 @@ def boot(contents, prefix, log, *, runtime="rosetta", workspace=None):
     # Check protocol dependencies after wineboot, before allowing a launch.
     run(contents, prefix, [r"C:\windows\system32\reg.exe", "query", r"HKCR\SldWorks.Application\CLSID"],
         log, **options)
-    run(contents, prefix, [r"C:\MacSW\Python311\python.exe", "-c",
-                          "import pythoncom, win32com.client, swcli; print('backend imports OK')"], log, **options)
+    imports = windows_python_probe("import pythoncom, win32com.client, swcli; print('backend imports OK')")
+    run(contents, prefix, imports, log, **options)
     run(contents, prefix, [r"C:\windows\system32\reg.exe", "query",
                           r"HKLM\Software\Microsoft\Windows NT\CurrentVersion\FontLink\SystemLink",
                           "/v", "Tahoma"], log, **options)
@@ -843,7 +850,7 @@ def probe_switch(contents, candidate, target, workspace, log):
                  "ctypes.windll.kernel32.GetSystemInfo(info); "
                  "print('Reported architecture:', ctypes.c_ushort.from_buffer(info).value); "
                  "print('MacSW Windows x64 probe passed')")
-        arguments = [r"C:\MacSW\Python311\python.exe", "-I", "-c", query]
+        arguments = windows_python_probe(query, isolated=True)
     if pe_machine(path) != 0x8664:
         raise RuntimeError("运行时探针的 PE 架构不是 x64。")
     probe_log = workspace / "probe.log"

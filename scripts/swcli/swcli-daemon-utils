@@ -96,7 +96,7 @@ run_windows_windowless_cli() {
         SWCLI_POSIX_CWD_WIN="$(to_windows_path "${PWD}")" \
         "${NATIVE_PYTHON}" -I -B "${SWCLI_RESOURCES}/bin/wine_runtime.py" launch \
         --contents "${CONTENTS_DIR}" --prefix "${WINEPREFIX}" -- \
-        "${WINE_BINARY}" "${WINDOWS_PYTHONW}" -c "${bootstrap}" "${output_windows}" "$@"; then
+        "${WINE_BINARY}" "${WINDOWS_PYTHONW}" -B -c "${bootstrap}" "${output_windows}" "$@"; then
         status=0
     else
         status=$?
@@ -153,6 +153,6 @@ if [ "${action}" = serve ]; then
         SWCLI_POSIX_CWD_WIN="$(to_windows_path "${PWD}")" \
         "${NATIVE_PYTHON}" -I -B "${SWCLI_RESOURCES}/bin/wine_runtime.py" launch \
         --contents "${CONTENTS_DIR}" --prefix "${WINEPREFIX}" -- \
-        "${WINE_BINARY}" "${WINDOWS_PYTHON}" -m swcli "$@"
+        "${WINE_BINARY}" "${WINDOWS_PYTHON}" -B -m swcli "$@"
 fi
 run_windows_windowless_cli "$@"

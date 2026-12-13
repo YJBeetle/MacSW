@@ -190,7 +190,12 @@ def verify_swcli_deployment(app, prefix):
     # subject to exact comparison; a missing/invalid receipt never passes.
     installed.pop(marker)
     if installed != source:
-        raise RuntimeError("Installed SWCLI runtime differs from this run's App")
+        extra = installed.keys() - source.keys()
+        bytecode = sum(name.endswith(".pyc") for name in extra)
+        changed = sum(installed[name] != source[name] for name in installed.keys() & source.keys())
+        raise RuntimeError("Installed SWCLI runtime differs from this run's App "
+                           f"(extra={len(extra)}, extra_pyc={bytecode}, "
+                           f"missing={len(source.keys() - installed.keys())}, changed={changed})")
     digest = hashlib.sha256(json.dumps(source, sort_keys=True).encode()).hexdigest()
     return {"verified": True, "receipt_verified": True, "files": len(source), "sha256": digest,
             "version": manifest["version"], "source_commit": manifest["source_commit"]}
@@ -1135,7 +1140,7 @@ class RuntimeGate:
                         WINEDLLOVERRIDES="atiadlxx=d;winemenubuilder.exe=d;concrt140=n,b;msvcp140=n,b;msvcp140_1=n,b;msvcp140_2=n,b;msvcp140_atomic_wait=n,b;msvcp140_codecvt_ids=n,b;vcruntime140=n,b;vcruntime140_1=n,b;vcomp140=n,b;mfc140u=n,b")
         arguments = [resources / "runtime/PythonNative/bin/python3", "-I", "-B", resources / "bin/wine_runtime.py",
                      "launch", "--contents", contents, "--prefix", self.prefix, "--", loader,
-                     r"C:\MacSW\Python311\python.exe", self.windows_path(staged),
+                     r"C:\MacSW\Python311\python.exe", "-B", self.windows_path(staged),
                      "--source", self.windows_path(drawing), "--output-dir", self.windows_path(output),
                      "--work-dir", self.windows_path(self.cwd / "private-native-drawing"),
                      "--request-timeout", str(REQUEST_TIMEOUT_SECONDS), "--startup-timeout", str(STARTUP_TIMEOUT_SECONDS),

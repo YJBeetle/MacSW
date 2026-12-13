@@ -44,8 +44,8 @@ printf 'windows translator=%s aot=%s overrides=%s lang=%s lc_all=%s loader=%s se
     "${SWCLI_PATH_TRANSLATE_CMD:-}" "${WINE_MONO_AOT:-}" "${WINEDLLOVERRIDES:-}" \
     "${LANG:-}" "${LC_ALL:-}" "${WINELOADER:-}" "${WINESERVER:-}" "$*" >> "${SWCLI_TEST_LOG}"
 printf 'delegated=%s\n' "${SWCLI_DAEMON_UTILS_ACTIVE:-}" >> "${SWCLI_TEST_LOG}"
-if [[ "${1:-}" == *pythonw.exe && "${2:-}" == "-c" ]]; then
-    output="${4#Z:}"
+if [[ "${1:-}" == *pythonw.exe && "${2:-}" == "-B" && "${3:-}" == "-c" ]]; then
+    output="${5#Z:}"
     output="${output//\\//}"
     printf '{"mock":true}\n' > "${output}"
 fi
@@ -141,7 +141,7 @@ fi
 STATUS_OUTPUT="$("${UTILS}" start --endpoint 127.0.0.1:19500 --json)"
 test "${STATUS_OUTPUT}" = '{"mock":true}'
 grep -Fq 'windows translator=Z:' "${LOG_FILE}"
-grep -Fq 'pythonw.exe -c' "${LOG_FILE}"
+grep -Fq 'pythonw.exe -B -c' "${LOG_FILE}"
 grep -Fq 'daemon start --endpoint 127.0.0.1:19500 --json' "${LOG_FILE}"
 grep -Fq 'delegated=1' "${LOG_FILE}"
 grep -Fq "prepare prefix=${PREFIX} args=--prepare-swcli-daemon" "${LOG_FILE}"
@@ -155,7 +155,7 @@ grep -Fq "loader=${CONTENTS_DIR}/Frameworks/wine/bin/wineloader server=${CONTENT
 : > "${LOG_FILE}"
 "${UTILS}" serve --port 18496
 grep -Fq "prepare prefix=${PREFIX} args=--prepare-swcli-daemon" "${LOG_FILE}"
-grep -Fq 'C:\MacSW\Python311\python.exe -m swcli daemon serve --port 18496' "${LOG_FILE}"
+grep -Fq 'C:\MacSW\Python311\python.exe -B -m swcli daemon serve --port 18496' "${LOG_FILE}"
 ! grep -Fq 'pythonw.exe' "${LOG_FILE}"
 : > "${LOG_FILE}"
 "${LAUNCHER}" document list --json

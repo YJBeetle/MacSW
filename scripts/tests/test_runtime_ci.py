@@ -1026,6 +1026,25 @@ class RuntimeAdapterTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "symlink"):
             ci.verify_swcli_deployment(gate.app, gate.prefix)
 
+    def test_migration_import_keeps_deployed_runtime_exact(self):
+        from scripts.swcli.wine_runtime import windows_python_probe
+
+        gate, _, destination, manifest = self.deploy_public_runtime()
+        # Simulate embedded Python ignoring PYTHONDONTWRITEBYTECODE. Import a
+        # fixture from the deployed tree, then apply the real second-pass check.
+        module = destination / "Lib/site-packages/swcli/__main__.py"
+        script = ("import importlib.util as u; "
+                  f"s = u.spec_from_file_location('probe', {str(module)!r}); "
+                  "s.loader.get_code('probe')")
+        for isolated in (False, True):
+            with self.subTest(isolated=isolated):
+                probe = windows_python_probe(script, isolated=isolated)
+                flags = [] if isolated else ["-I"]
+                subprocess.run([sys.executable, *flags, *probe[1:]],
+                               env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}, check=True)
+                self.assertTrue(runtime_sync.current(destination, manifest))
+                self.assertTrue(ci.verify_swcli_deployment(gate.app, gate.prefix)["verified"])
+
     def test_runtime_receipt_does_not_hide_unknown_files_or_bytecode(self):
         gate, source, destination, manifest = self.deploy_public_runtime()
         for name in ("obsolete.py", ".unexpected-runtime.json",
@@ -1034,7 +1053,8 @@ class RuntimeAdapterTests(unittest.TestCase):
                 path = destination / name
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(b"unexpected")
-                with self.assertRaisesRegex(RuntimeError, "differs"):
+                expected = f"differs.*extra=1, extra_pyc={int(name.endswith('.pyc'))}, missing=0, changed=0"
+                with self.assertRaisesRegex(RuntimeError, expected):
                     ci.verify_swcli_deployment(gate.app, gate.prefix)
                 path.unlink()
 
@@ -1172,7 +1192,7 @@ class RuntimeAdapterTests(unittest.TestCase):
             self.assertIn("launch", arguments)
             self.assertIn("--prefix", arguments)
             self.assertEqual(arguments[arguments.index("--prefix") + 1], gate.prefix)
-            self.assertIn(r"C:\MacSW\Python311\python.exe", arguments)
+            self.assertEqual(arguments[arguments.index(r"C:\MacSW\Python311\python.exe") + 1], "-B")
             self.assertIn("WIN:" + str(gate.cwd / ci.NATIVE_DRAWING_GATE), arguments)
             self.assertNotIn(gate.cli, arguments)
             self.assertNotIn("daemon", arguments)
