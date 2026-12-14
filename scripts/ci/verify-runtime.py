@@ -253,24 +253,44 @@ def wine_process_metrics(output, app, *, preparation=False):
 # Standalone connectivity control using the already verified bundled x64 Python.
 # Bind only an ephemeral loopback port. Never contact a configured service.
 LOOPBACK_CONTROL = """
-import socket, sys
 print('python', flush=True)
+import sys
 if sys.maxsize <= 2**32:
     raise SystemExit(2)
+import socket
+print('socket-imported', flush=True)
 with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as server:
+    print('created', flush=True)
     server.settimeout(3)
     server.bind(('127.0.0.1', 0))
     print('bound', flush=True)
     server.listen(1)
     print('listening', flush=True)
     with socket.create_connection(server.getsockname(), timeout=3) as client:
+        print('connected', flush=True)
         with server.accept()[0] as peer:
+            print('accepted', flush=True)
             peer.settimeout(3)
             client.sendall(b'x')
             if peer.recv(1) != b'x':
                 raise SystemExit(3)
 print('received', flush=True)
 """
+
+
+def fex_control_modules(trace):
+    # Match only Wine load events for public modules. Never store lines, paths or unknown names.
+    public = {b"libarm64ecfex.dll", b"ntdll.dll", b"kernel32.dll", b"ucrtbase.dll",
+              b"concrt140.dll", b"vcruntime140.dll", b"python.exe", b"python311.dll",
+              b"_socket.pyd", b"ws2_32.dll", b"probe-x64.exe"}
+    loaded = []
+    for line in trace.splitlines():
+        match = re.search(rb':loaddll:\w+ Loaded L"([^"]+)"', line)
+        if match:
+            name = match[1].replace(b"\\", b"/").rsplit(b"/", 1)[-1].lower()
+            if name in public and name.decode("ascii") not in loaded:
+                loaded.append(name.decode("ascii"))
+    return loaded
 
 
 def signed_runtime_modules(output, app, prefix, architecture):
@@ -945,23 +965,34 @@ class RuntimeGate:
         except (OSError, ValueError, subprocess.SubprocessError) as error:
             report["process_error"] = type(error).__name__
         runtime = self.app / "Contents/Resources/WineFEX/bin"
-        env = dict(self.env, WINESERVER=str(runtime / "wineserver"), WINEDEBUG="-all",
+        env = dict(self.env, WINESERVER=str(runtime / "wineserver"), WINEDEBUG="-all,+loaddll",
                    WINEDLLOVERRIDES="winemenubuilder.exe=d", WINE_MONO_AOT="interp")
         env.pop("WINEARCH", None)
-        control = report["x64_loopback"] = {}
-        # Avoid pipe EOF waits on descendants. Only retain fixed stage markers.
-        with tempfile.TemporaryFile(dir=self.cwd / "tmp") as out:
+        control = report["x64_loopback"] = self.fex_control(
+            runtime, env, [r"C:\MacSW\Python311\python.exe", "-I", "-B", "-c", LOOPBACK_CONTROL],
+            ("python", "socket-imported", "created", "bound", "listening", "connected", "accepted", "received"))
+        if not control["stages"]:
+            # Compare to the signed PE used during migration. No Python, network or service retry.
+            report["x64_loader"] = self.fex_control(
+                runtime, env, [str(runtime.parent / "probe-x64.exe")],
+                ("Reported architecture: 9", "MacSW Windows x64 probe passed"))
+
+    def fex_control(self, runtime, env, arguments, markers):
+        control = {}
+        # Use anonymous files to avoid pipe EOF waits. Do not upload either stream.
+        with tempfile.TemporaryFile(dir=self.cwd / "tmp") as out, \
+                tempfile.TemporaryFile(dir=self.cwd / "tmp") as trace:
             try:
-                result = subprocess.run([str(runtime / "wine"), r"C:\MacSW\Python311\python.exe",
-                                         "-I", "-B", "-c", LOOPBACK_CONTROL],
+                result = subprocess.run([str(runtime / "wine"), *arguments],
                                         env=env, cwd=self.cwd, stdin=subprocess.DEVNULL,
-                                        stdout=out, stderr=subprocess.DEVNULL, timeout=30)
+                                        stdout=out, stderr=trace, timeout=30)
                 control["exit_code"] = result.returncode
             except (OSError, subprocess.SubprocessError) as error:
                 control["error"] = type(error).__name__
             stages = os.pread(out.fileno(), 1024, 0).splitlines()
-            control["stages"] = [s for s in ("python", "bound", "listening", "received")
-                                 if s.encode() in stages]
+            control["stages"] = [s for s in markers if s.encode() in stages]
+            control["modules"] = fex_control_modules(os.pread(trace.fileno(), 512 * 1024, 0))
+        return control
 
     def active_set_host(self, mode):
         path = self.cwd / mode / "runtime-sets/runtime-sets.json"

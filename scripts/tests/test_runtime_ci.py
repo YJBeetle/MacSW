@@ -912,7 +912,8 @@ class RuntimeAdapterTests(unittest.TestCase):
     def test_loopback_control_runs_on_ephemeral_local_port(self):
         result = subprocess.run([sys.executable, "-I", "-B", "-c", ci.LOOPBACK_CONTROL],
                                 timeout=10, capture_output=True, text=True, check=True)
-        self.assertEqual(result.stdout.splitlines(), ["python", "bound", "listening", "received"])
+        self.assertEqual(result.stdout.splitlines(), ["python", "socket-imported", "created", "bound",
+                                                      "listening", "connected", "accepted", "received"])
 
     def test_failed_fex_preparation_preserves_original_failure_and_limits_evidence(self):
         with patch.dict(os.environ, {"MACSW_CI_APP": str(self.app)}):
@@ -926,7 +927,10 @@ class RuntimeAdapterTests(unittest.TestCase):
                                         r"C:\MacSW\Python311\python.exe", "-I", "-B", "-c"])
             self.assertNotIn("SW_SERIAL_SOLIDWORKS", opts["env"])
             self.assertNotIn("WINELOADER", opts["env"])
-            self.assertEqual(opts["stderr"], subprocess.DEVNULL)
+            self.assertEqual(opts["env"]["WINEDEBUG"], "-all,+loaddll")
+            os.write(opts["stderr"].fileno(), b'0024:trace:loaddll:build_module Loaded L"C:\\\\private\\\\Python311.DLL"\n'
+                                               b'0024:trace:loaddll:build_module Loaded L"private.dll"\n'
+                                               b'ignored ws2_32.dll\n')
             os.write(opts["stdout"].fileno(), b"python\r\nprivate\nbound\r\n")
             raise subprocess.TimeoutExpired(args, 30)
         with patch.object(ci, "verify_swcli_deployment", return_value={"verified": True}), \
@@ -939,7 +943,33 @@ class RuntimeAdapterTests(unittest.TestCase):
         info = gate.record["fex_prepare_diagnostics"]
         self.assertEqual([p["name"] for p in info["processes"]], ["lmgrd.exe"])
         self.assertNotIn("private", json.dumps(info))
-        self.assertEqual(info["x64_loopback"], {"error": "TimeoutExpired", "stages": ["python", "bound"]})
+        self.assertNotIn("x64_loader", info)
+        self.assertEqual(info["x64_loopback"], {"error": "TimeoutExpired", "stages": ["python", "bound"],
+                                                "modules": ["python311.dll"]})
+
+    def test_no_python_marker_checks_minimal_signed_loader_without_service_retry(self):
+        with patch.dict(os.environ, {"MACSW_CI_APP": str(self.app)}):
+            gate = ci.RuntimeGate(self.app, self.root / "evidence/signed-fex",
+                                  profile="visible-release", architecture="fex")
+        def run(args, **opts):
+            if args[0] == "/bin/ps":
+                return SimpleNamespace(stdout="")
+            self.assertEqual(opts["timeout"], 30)
+            if args[1].endswith("python.exe"):
+                os.write(opts["stderr"].fileno(), b'0024:trace:loaddll:build_module Loaded L"libarm64ecfex.dll"\n')
+                raise subprocess.TimeoutExpired(args, 30)
+            self.assertEqual(args[1:], [str(self.app / "Contents/Resources/WineFEX/probe-x64.exe")])
+            os.write(opts["stdout"].fileno(), b"Reported architecture: 9\r\nMacSW Windows x64 probe passed\r\n")
+            return SimpleNamespace(returncode=0)
+        with patch.object(ci.subprocess, "run", side_effect=run) as spawn:
+            gate.diagnose_fex_prepare()
+        self.assertEqual(spawn.call_count, 3)
+        info = gate.record["fex_prepare_diagnostics"]
+        self.assertEqual(info["x64_loopback"], {"error": "TimeoutExpired", "stages": [],
+                                                "modules": ["libarm64ecfex.dll"]})
+        self.assertEqual(info["x64_loader"]["stages"], ["Reported architecture: 9", "MacSW Windows x64 probe passed"])
+        self.assertEqual(info["x64_loader"]["exit_code"], 0)
+        self.assertFalse(gate.record["completed"])
 
     def test_no_fex_control_on_ordinary_prepare_failure(self):
         gate = self.gate()
