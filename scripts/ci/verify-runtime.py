@@ -210,9 +210,12 @@ def runtime_record(path, label):
         raise RuntimeError(label + " is invalid") from error
 
 
-def wine_process_metrics(output, app):
+def wine_process_metrics(output, app, *, preparation=False):
     """Keep numeric metrics of known Wine processes, never their arguments."""
     processes = []
+    allowed = {"sldworks.exe", "python.exe", "pythonw.exe"}
+    if preparation:
+        allowed.update(("lmgrd.exe", "winedbg.exe", "services.exe", "start.exe", "conhost.exe", "werfault.exe"))
     server = app / "Contents/Frameworks/wine/bin/wineserver"
     fex_server = app / "Contents/Resources/WineFEX/bin/wineserver"
     server_paths = {str(server), str(server.resolve()), str(fex_server), str(fex_server.resolve())}
@@ -227,7 +230,7 @@ def wine_process_metrics(output, app):
         if command in server_paths:
             name = "wineserver"
         elif not (len(command) > 3 and command[1:3] == ":\\"
-                  and name in ("sldworks.exe", "python.exe", "pythonw.exe")):
+                  and name in allowed):
             continue
         try:
             pid, cpu, memory = int(fields[0]), float(fields[1]), int(fields[3])
@@ -245,6 +248,29 @@ def wine_process_metrics(output, app):
         processes.append({"name": name, "unix_pid": pid, "cpu_percent": cpu,
                           "cpu_seconds": cpu_seconds, "resident_kib": memory, "state": state})
     return processes
+
+
+# Standalone connectivity control using the already verified bundled x64 Python.
+# Bind only an ephemeral loopback port. Never contact a configured service.
+LOOPBACK_CONTROL = """
+import socket, sys
+print('python', flush=True)
+if sys.maxsize <= 2**32:
+    raise SystemExit(2)
+with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as server:
+    server.settimeout(3)
+    server.bind(('127.0.0.1', 0))
+    print('bound', flush=True)
+    server.listen(1)
+    print('listening', flush=True)
+    with socket.create_connection(server.getsockname(), timeout=3) as client:
+        with server.accept()[0] as peer:
+            peer.settimeout(3)
+            client.sendall(b'x')
+            if peer.recv(1) != b'x':
+                raise SystemExit(3)
+print('received', flush=True)
+"""
 
 
 def signed_runtime_modules(output, app, prefix, architecture):
@@ -895,11 +921,47 @@ class RuntimeGate:
         deployment = verify_swcli_deployment(self.app, self.prefix)
         self.record["swcli_deployments"].append(dict(deployment, mode=mode))
         self.checkpoint()
-        self.command([self.helper, "prepare"])
+        try:
+            self.command([self.helper, "prepare"])
+        except RuntimeError:
+            if self.architecture == "fex":
+                # Collect evidence after the failure, before cleanup. Never restart the service.
+                try:
+                    self.diagnose_fex_prepare()
+                except Exception as error:
+                    self.record["diagnostic_error"] = type(error).__name__
+            raise
         self.command([self.runtime_helper, "inspect", mode])
         if self.architecture is not None:
             for name in ("com-registration.json", f"{mode}-host-prepare.json", f"{mode}-host-inspect.json"):
                 shutil.copy2(self.root / "evidence" / name, self.evidence / name)
+
+    def diagnose_fex_prepare(self):
+        report = self.record["fex_prepare_diagnostics"] = {}
+        try:
+            ps = subprocess.run(["/bin/ps", "-axo", "pid=,pcpu=,time=,rss=,stat=,comm="],
+                                capture_output=True, text=True, timeout=5, check=True)
+            report["processes"] = wine_process_metrics(ps.stdout, self.app, preparation=True)
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            report["process_error"] = type(error).__name__
+        runtime = self.app / "Contents/Resources/WineFEX/bin"
+        env = dict(self.env, WINESERVER=str(runtime / "wineserver"), WINEDEBUG="-all",
+                   WINEDLLOVERRIDES="winemenubuilder.exe=d", WINE_MONO_AOT="interp")
+        env.pop("WINEARCH", None)
+        control = report["x64_loopback"] = {}
+        # Avoid pipe EOF waits on descendants. Only retain fixed stage markers.
+        with tempfile.TemporaryFile(dir=self.cwd / "tmp") as out:
+            try:
+                result = subprocess.run([str(runtime / "wine"), r"C:\MacSW\Python311\python.exe",
+                                         "-I", "-B", "-c", LOOPBACK_CONTROL],
+                                        env=env, cwd=self.cwd, stdin=subprocess.DEVNULL,
+                                        stdout=out, stderr=subprocess.DEVNULL, timeout=30)
+                control["exit_code"] = result.returncode
+            except (OSError, subprocess.SubprocessError) as error:
+                control["error"] = type(error).__name__
+            stages = os.pread(out.fileno(), 1024, 0).splitlines()
+            control["stages"] = [s for s in ("python", "bound", "listening", "received")
+                                 if s.encode() in stages]
 
     def active_set_host(self, mode):
         path = self.cwd / mode / "runtime-sets/runtime-sets.json"

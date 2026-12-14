@@ -909,6 +909,47 @@ class RuntimeAdapterTests(unittest.TestCase):
         self.assertEqual(gate.record["hosts"], [])
         self.assertFalse(gate.record["completed"])
 
+    def test_loopback_control_runs_on_ephemeral_local_port(self):
+        result = subprocess.run([sys.executable, "-I", "-B", "-c", ci.LOOPBACK_CONTROL],
+                                timeout=10, capture_output=True, text=True, check=True)
+        self.assertEqual(result.stdout.splitlines(), ["python", "bound", "listening", "received"])
+
+    def test_failed_fex_preparation_preserves_original_failure_and_limits_evidence(self):
+        with patch.dict(os.environ, {"MACSW_CI_APP": str(self.app)}):
+            gate = ci.RuntimeGate(self.app, self.root / "evidence/signed-fex",
+                                  profile="visible-release", architecture="fex")
+        def run(args, **opts):
+            if args[0] == "/bin/ps":
+                return SimpleNamespace(stdout="21 0.1 0:01 64 S C:\\private\\lmgrd.exe\n"
+                                              "22 0.1 0:01 64 S C:\\other.exe private\n")
+            self.assertEqual(args[:5], [str(self.app / "Contents/Resources/WineFEX/bin/wine"),
+                                        r"C:\MacSW\Python311\python.exe", "-I", "-B", "-c"])
+            self.assertNotIn("SW_SERIAL_SOLIDWORKS", opts["env"])
+            self.assertNotIn("WINELOADER", opts["env"])
+            self.assertEqual(opts["stderr"], subprocess.DEVNULL)
+            os.write(opts["stdout"].fileno(), b"python\r\nprivate\nbound\r\n")
+            raise subprocess.TimeoutExpired(args, 30)
+        with patch.object(ci, "verify_swcli_deployment", return_value={"verified": True}), \
+                patch.object(gate, "command", side_effect=["", RuntimeError("original")]) as command, \
+                patch.object(ci.subprocess, "run", side_effect=run):
+            with self.assertRaisesRegex(RuntimeError, "original"):
+                gate.prepare("visible")
+        self.assertEqual(command.call_count, 2)
+        self.assertFalse(gate.record["completed"])
+        info = gate.record["fex_prepare_diagnostics"]
+        self.assertEqual([p["name"] for p in info["processes"]], ["lmgrd.exe"])
+        self.assertNotIn("private", json.dumps(info))
+        self.assertEqual(info["x64_loopback"], {"error": "TimeoutExpired", "stages": ["python", "bound"]})
+
+    def test_no_fex_control_on_ordinary_prepare_failure(self):
+        gate = self.gate()
+        with patch.object(ci, "verify_swcli_deployment", return_value={"verified": True}), \
+                patch.object(gate, "command", side_effect=["", RuntimeError("original")]), \
+                patch.object(gate, "diagnose_fex_prepare") as probe:
+            with self.assertRaisesRegex(RuntimeError, "original"):
+                gate.prepare("visible")
+            probe.assert_not_called()
+
     def test_runtime_preparation_precedes_one_daemon_activation(self):
         gate = self.gate()
         host = {"platform": "macos-wine", "owned_by_daemon": True,
