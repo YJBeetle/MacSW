@@ -4,6 +4,60 @@ import XCTest
 
 @MainActor
 final class LicenseServerStoreOperationTests: XCTestCase {
+    func testFEXUsesWindowsPathsForExecutableConfigAndMappedLog() async throws {
+        let paths = AppPaths(appSupportDirectory: URL(fileURLWithPath: "/tmp/MacSW 测试"))
+        let installation = ManagedFlexNetInstallation(port: 12345, licenseFile: "测试 A.lic", vendorDaemon: "demo.exe")
+        let log = paths.logs.appendingPathComponent("flexnet.log")
+        let arguments = try await LicenseServerStore.launchArguments(
+            engine: .fex, paths: paths, installation: installation, log: log
+        ) { url in
+            XCTAssertEqual(url, log)
+            return #"M:\MacSW 测试\logs\flexnet.log"#
+        }
+        XCTAssertEqual(arguments, [#"C:\opt\FlexNet\lmgrd.exe"#, "-c", #"C:\opt\FlexNet\测试 A.lic"#,
+                                   "-l", #"M:\MacSW 测试\logs\flexnet.log"#])
+    }
+
+    func testRosettaPreservesExistingLaunchWithoutWinepath() async throws {
+        let paths = AppPaths(appSupportDirectory: URL(fileURLWithPath: "/tmp/MacSW Tests"))
+        let installation = ManagedFlexNetInstallation(port: 12345, licenseFile: "demo.lic", vendorDaemon: "demo.exe")
+        let log = paths.logs.appendingPathComponent("flexnet.log")
+        let arguments = try await LicenseServerStore.launchArguments(
+            engine: .rosetta, paths: paths, installation: installation, log: log
+        ) { _ in XCTFail("Rosetta should not spawn winepath"); return "" }
+        XCTAssertEqual(arguments, [paths.managedFlexNet.appendingPathComponent("lmgrd.exe").path,
+                                   "-c", paths.managedFlexNet.appendingPathComponent("demo.lic").path,
+                                   "-l", log.path])
+    }
+
+    func testFEXDoesNotLaunchWithUnmappedHostLog() async throws {
+        let paths = AppPaths(appSupportDirectory: URL(fileURLWithPath: "/tmp/no drive"))
+        let installation = ManagedFlexNetInstallation(port: 12345, licenseFile: "demo.lic", vendorDaemon: "demo.exe")
+        do {
+            _ = try await LicenseServerStore.launchArguments(
+                engine: .fex, paths: paths, installation: installation,
+                log: paths.logs.appendingPathComponent("flexnet.log")
+            ) { _ in throw CocoaError(.fileNoSuchFile) }
+            XCTFail("Expected conversion failure")
+        } catch let error as CocoaError {
+            XCTAssertEqual(error.code, .fileNoSuchFile)
+        }
+    }
+
+    func testTimeoutLogDiagnosticsDistinguishStaleAndFreshWithoutContents() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let initial = LicenseServerStore.LogStamp(file)
+        XCTAssertEqual(initial.change(at: file), "不可用")
+        try Data().write(to: file)
+        XCTAssertEqual(initial.change(at: file), "为空")
+        try Data("previous session".utf8).write(to: file)
+        let previous = LicenseServerStore.LogStamp(file)
+        XCTAssertEqual(previous.change(at: file), "未更新")
+        try Data("new session".utf8).write(to: file)
+        XCTAssertEqual(previous.change(at: file), "已更新")
+    }
+
     func testSlowListenerOnlyFitsFEXStartupBudget() async throws {
         for engine in [WineEngine.rosetta, .fex] {
             let start = ContinuousClock.now

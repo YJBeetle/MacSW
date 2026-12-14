@@ -289,13 +289,22 @@ public final class LicenseServerStore: ObservableObject {
         state = .starting
         statusMessage = "正在启动 FlexNet…"
         try service.prepareForLaunch()
-        let executable = paths.managedFlexNet.appendingPathComponent("lmgrd.exe")
-        let license = paths.managedFlexNet.appendingPathComponent(installation.licenseFile)
-        let process = wine.makeProcess(arguments: [
-            executable.path, "-c", license.path, "-l", paths.logs.appendingPathComponent("flexnet.log").path
-        ], prefix: paths.bottle)
+        let engine = WineEngine.selected(prefix: paths.bottle)
+        let serverLog = paths.logs.appendingPathComponent("flexnet.log")
+        let launchLog = paths.logs.appendingPathComponent("flexnet-launch.log")
+        try FileManager.default.createDirectory(at: paths.logs, withIntermediateDirectories: true)
+        let arguments = try await Self.launchArguments(
+            engine: engine, paths: paths, installation: installation, log: serverLog,
+            windowsPath: { try await self.wine.windowsPath(for: $0, prefix: self.paths.bottle) })
+        try Task.checkCancellation()
+        guard engine == WineEngine.selected(prefix: paths.bottle) else {
+            throw storeError("容器运行时已切换，请重试。")
+        }
+        let process = wine.makeProcess(arguments: arguments, prefix: paths.bottle)
         process.currentDirectoryURL = paths.managedFlexNet
-        let handle = try wine.logHandle(for: paths.logs.appendingPathComponent("flexnet-launch.log"))
+        let handle = try wine.logHandle(for: launchLog)
+        let launchBefore = LogStamp(launchLog)
+        let serverBefore = LogStamp(serverLog)
         process.standardOutput = handle ?? FileHandle.nullDevice
         process.standardError = handle ?? FileHandle.nullDevice
         process.terminationHandler = { _ in try? handle?.close() }
@@ -306,16 +315,52 @@ public final class LicenseServerStore: ObservableObject {
             throw error
         }
 
-        let engine = WineEngine.selected(prefix: paths.bottle)
         let timeout = Self.startupTimeoutSeconds(for: engine)
         guard try await Self.waitForListener(timeoutSeconds: timeout, probe: {
             await self.isPortOpen(installation.port)
         }) else {
             let launcher = process.isRunning ? "启动进程仍在运行" : "启动进程已退出（状态码 \(process.terminationStatus)）"
-            throw storeError("FlexNet 在 \(timeout) 秒内未监听端口 \(installation.port)，\(launcher)。请查看 flexnet-launch.log 和 flexnet.log。")
+            let logs = "flexnet-launch.log \(launchBefore.change(at: launchLog))，flexnet.log \(serverBefore.change(at: serverLog))"
+            throw storeError("FlexNet 在 \(timeout) 秒内未监听端口 \(installation.port)，\(launcher)。\(logs)。")
         }
         state = .running(installation.port)
         statusMessage = "FlexNet 正在运行（端口 \(installation.port)）。"
+    }
+
+    static func launchArguments(
+        engine: WineEngine, paths: AppPaths, installation: ManagedFlexNetInstallation, log: URL,
+        windowsPath: (URL) async throws -> String
+    ) async throws -> [String] {
+        if engine == .fex {
+            // Direct Windows executable path avoids the Unix-path shell launch.
+            // Only the log lives outside drive_c. CI maps its root to M:, not necessarily Z:.
+            let base = AppPaths.managedFlexNetWindowsPath
+            return [base + #"\lmgrd.exe"#, "-c", base + "\\" + installation.licenseFile,
+                    "-l", try await windowsPath(log)]
+        }
+        return [paths.managedFlexNet.appendingPathComponent("lmgrd.exe").path,
+                "-c", paths.managedFlexNet.appendingPathComponent(installation.licenseFile).path,
+                "-l", log.path]
+    }
+
+    // A previous runtime can leave both logs in place. Never include their contents in CI errors.
+    struct LogStamp: Equatable {
+        let size: Int?
+        let modified: Date?
+
+        init(_ url: URL) {
+            // URL resource values can remain cached across the entire listener wait.
+            let values = try? FileManager.default.attributesOfItem(atPath: url.path)
+            size = (values?[.size] as? NSNumber)?.intValue
+            modified = values?[.modificationDate] as? Date
+        }
+
+        func change(at url: URL) -> String {
+            let current = Self(url)
+            guard let size = current.size else { return "不可用" }
+            if size == 0 { return "为空" }
+            return current == self ? "未更新" : "已更新"
+        }
     }
 
     static func startupTimeoutSeconds(for engine: WineEngine) -> Int {
