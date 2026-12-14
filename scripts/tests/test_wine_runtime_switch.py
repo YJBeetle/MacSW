@@ -4,6 +4,7 @@ from pathlib import Path
 import plistlib
 import shutil
 import struct
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -240,6 +241,27 @@ class WineRuntimeSwitchTests(unittest.TestCase):
                 RUNTIME.reset_after_removal(self.prefix)
         self.assertTrue(self.receipt.exists())
 
+    def test_fex_network_requires_real_transfer_and_successful_exit(self):
+        trial = self.state / "trial"
+        trial.mkdir()
+        log = self.state / "migration.log"
+        def run(contents, candidate, args, output, **kwargs):
+            stop.assert_called_once_with(contents, candidate, log, runtime="fex", workspace=trial)
+            self.assertEqual(args[1:4], ["-I", "-B", "-c"])
+            self.assertEqual(kwargs, dict(runtime="fex", workspace=trial, timeout=30))
+            output.write_bytes(subprocess.check_output([sys.executable, *args[1:]], timeout=10))
+        with patch.object(RUNTIME, "stop") as stop, patch.object(RUNTIME, "run", side_effect=run):
+            RUNTIME.probe_fex_network(self.contents, self.prefix, trial, log)
+        output = trial / "network-probe.log"
+        with patch.object(RUNTIME, "stop"), patch.object(RUNTIME, "run") as launch:
+            launch.side_effect = subprocess.TimeoutExpired(["private"], 30)
+            with self.assertRaisesRegex(RuntimeError, "TimeoutExpired"):
+                RUNTIME.probe_fex_network(self.contents, self.prefix, trial, log)
+            launch.side_effect = lambda *a, **kw: output.write_bytes(b"python\r\nprivate\n")
+            with self.assertRaisesRegex(RuntimeError, "missing marker.*python") as error:
+                RUNTIME.probe_fex_network(self.contents, self.prefix, trial, log)
+            self.assertNotIn("private", str(error.exception))
+
     def test_probe_checks_x64_pe_and_a_matching_fex_trace(self):
         probe = RUNTIME.runtime_root(self.contents, "fex") / "probe-x64.exe"
         header = bytearray(64)
@@ -255,8 +277,9 @@ class WineRuntimeSwitchTests(unittest.TestCase):
         def run(*arguments, **_):
             arguments[3].write_bytes(program_output + b'0024:trace:loaddll:build_module Loaded L"libarm64ecfex.dll"\n')
 
-        with patch.object(RUNTIME, "run", side_effect=run):
+        with patch.object(RUNTIME, "run", side_effect=run), patch.object(RUNTIME, "probe_fex_network") as network:
             RUNTIME.probe_switch(self.contents, self.prefix, target, trial, log)
+            network.assert_called_once_with(self.contents, self.prefix, trial, log)
             program_output = program_output.replace(b": 9", b": 90")
             with self.assertRaisesRegex(RuntimeError, "未证实"):
                 RUNTIME.probe_switch(self.contents, self.prefix, target, trial, log)

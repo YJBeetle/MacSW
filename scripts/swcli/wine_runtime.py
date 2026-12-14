@@ -435,7 +435,7 @@ def environment(contents, prefix, runtime="rosetta"):
 
 
 def run(contents, prefix, arguments, log, *, server=False, runtime="rosetta", workspace=None,
-        trace=False):
+        trace=False, timeout=120):
     env = environment(contents, prefix, runtime)
     binary = env["WINESERVER"] if server else str(loader_path(contents, runtime))
     command = [binary, *arguments]
@@ -457,7 +457,7 @@ def run(contents, prefix, arguments, log, *, server=False, runtime="rosetta", wo
                    "-D", f"MACSW_TRIAL_SERVER={server_directory}", "-p", policy, *command]
     with log.open("ab") as output:
         subprocess.run(command, env=env, stdout=output, stderr=output,
-                       timeout=120, check=True)
+                       timeout=timeout, check=True)
 
 
 def stop(contents, prefix, log, *, runtime="rosetta", workspace=None):
@@ -835,6 +835,53 @@ def pe_machine(path):
     return None
 
 
+# Require working x64 Winsock before committing a FEX migration. Use a
+# fresh Wine session and no external server, configured port or credentials.
+FEX_NETWORK_PROBE = """
+import sys
+if sys.maxsize <= 2**32:
+    raise SystemExit(2)
+print("python", flush=True)
+import _socket
+print("winsock", flush=True)
+import socket
+print("socket", flush=True)
+with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+    listener.settimeout(3)
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(1)
+    print("listening", flush=True)
+    with socket.create_connection(listener.getsockname(), timeout=3) as client:
+        with listener.accept()[0] as peer:
+            peer.settimeout(3)
+            client.sendall(b"x")
+            if peer.recv(1) != b"x":
+                raise SystemExit(3)
+print("received", flush=True)
+"""
+
+
+def probe_fex_network(contents, candidate, workspace, log):
+    stop(contents, candidate, log, runtime="fex", workspace=workspace)
+    output = workspace / "network-probe.log"
+    output.unlink(missing_ok=True)
+    markers = (b"python", b"winsock", b"socket", b"listening", b"received")
+    try:
+        run(contents, candidate, windows_python_probe(FEX_NETWORK_PROBE, isolated=True),
+            output, runtime="fex", workspace=workspace, timeout=30)
+    except subprocess.SubprocessError as error:
+        reason = type(error).__name__
+    else:
+        reason = None
+    lines = output.read_bytes().splitlines() if output.is_file() else []
+    stages = [line for line in lines if line in markers]
+    last = stages[-1].decode() if stages else "start"
+    if reason or tuple(stages) != markers:
+        reason = reason or "missing marker"
+        raise RuntimeError(f"FEX x64 本机网络自检失败（{reason}，最后阶段 {last}），未切换容器。")
+    print("FEX x64 TCP loopback passed", flush=True)
+
+
 def probe_switch(contents, candidate, target, workspace, log):
     # The fallback must still work if the user installed a MacSW release
     # containing only Rosetta. Its bundled Windows Python is also a real x64 PE.
@@ -866,6 +913,8 @@ def probe_switch(contents, candidate, target, workspace, log):
             or (runtime == "fex" and not re.search(rb"(?m)^.*loaded .*libarm64ecfex\.dll", output))
             or (runtime == "rosetta" and b"libarm64ecfex.dll" in output)):
         raise RuntimeError("Windows x64 探针未证实目标运行时。")
+    if runtime == "fex":
+        probe_fex_network(contents, candidate, workspace, log)
 
 
 def remove_workspace(path, volume):
