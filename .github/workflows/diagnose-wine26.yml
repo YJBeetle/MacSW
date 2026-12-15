@@ -19,6 +19,11 @@ jobs:
           echo 'b6bcfe7279877088559f1ddd9feeaba1e063595bde35fc992314b345b9aa0914  input.zip' | shasum -a 256 -c -
           unzip -j input.zip '*MacSW-*-macOS.zip'
           ditto -x -k MacSW-*-macOS.zip .
+          mkdir control; cd control
+          gh api repos/YJBeetle/MacSW/actions/artifacts/16879324809/zip > input.zip
+          echo 'd291fadb87ab6d6c46bba21732a015fd4cd69f90b02ca427325e0ea23960d28d  input.zip' | shasum -a 256 -c -
+          unzip -j input.zip '*MacSW-*-macOS.zip'
+          ditto -x -k MacSW-*-macOS.zip .
       - name: Exercise fresh bootstrap without CAD
         run: |
           python3 - <<'PY'
@@ -31,18 +36,30 @@ jobs:
                      WINEDLLOVERRIDES='winemenubuilder.exe=d', MACSW_NATIVE_FILE_MANAGER='1',
                      WINE_MONO_AOT='interp', MACSW_NATIVE_FILE_PANEL=str(Path.cwd()/'MacSW.app/Contents/Helpers/MacSWFilePanel.app/Contents/MacOS/MacSWFilePanel'))
           Path(env['WINEPREFIX']).parent.mkdir(parents=True)
-          env['WINEDEBUG']='-all,+timestamp,+pid,+seh,+loaddll,+module'
-          cmd=[str(wine/'wine'),r'C:\windows\system32\wineboot.exe','-u']
-          with open('startup.log','w') as f:
-              p=subprocess.run(cmd,env=env,timeout=180,stderr=f)
-          print('returncode',p.returncode)
-          print(Path('startup.log').read_text(errors='replace')[-3700:])
-          if p.returncode:
-              subprocess.run([wine/'wineserver','-w'],env=env,timeout=60)
-              env['WINEPREFIX']+='-debug'
-              env['WINEDEBUG']='-all'
-              subprocess.run(['lldb','--batch','-o','settings set target.disable-aslr false','-o','run',
-                              '-k','thread backtrace all -c 16','-k','image lookup -a $pc',
-                              '-k','disassemble --pc --count 5','--',*cmd],env=env,timeout=180)
-              raise SystemExit(1)
+          import shutil, hashlib
+          base = wine.parent
+          control = Path.cwd()/'control/MacSW.app/Contents/Resources/Wine'
+          def probe(runtime, label):
+              local=dict(env,WINELOADER=str(runtime/'bin/wine'),WINESERVER=str(runtime/'bin/wineserver'),WINEPREFIX=env['WINEPREFIX']+label)
+              try:
+                  result=subprocess.run([local['WINELOADER'],r'C:\windows\system32\wineboot.exe','-u'],env=local,timeout=120)
+                  print(label,result.returncode,flush=True)
+                  subprocess.run([local['WINESERVER'],'-w'],env=local,timeout=60)
+              except subprocess.TimeoutExpired:
+                  print(label,'timeout',flush=True)
+                  raise
+              return result.returncode
+          for f in (base/'lib/wine/x86_64-unix').glob('*.so'):
+              other=control/f.relative_to(base)
+              if other.exists() and f.read_bytes()!=other.read_bytes(): print('diff',f.name)
+          a=probe(base,'original')
+          b=probe(control,'control')
+          rel='lib/wine/x86_64-unix/ntdll.so'
+          (base/rel).rename('saved.so')
+          shutil.copy2(control/rel,base/rel)
+          shutil.copy2('saved.so',control/rel)
+          c=probe(base,'original-with-26-ntdll')
+          e=probe(control,'control-with-27-ntdll')
+          print('matrix',a,b,c,e)
+          if b or c: raise SystemExit(1)
           PY
