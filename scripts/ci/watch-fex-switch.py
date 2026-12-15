@@ -56,11 +56,23 @@ def capture(pid):
         return {"threads": stacks(path.read_text(errors="replace"))}
 
 
+def try_capture(pid):
+    try:
+        return capture(pid)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return {"sample_error": type(exc).__name__}
+
+
 def observe(child, contents, emit):
     start = time.monotonic()
     seen = {}
     while child.poll() is None:
-        rows = list(snapshot())
+        try:
+            rows = list(snapshot())
+        except (OSError, subprocess.SubprocessError) as exc:
+            emit({"ps_error": type(exc).__name__})
+            time.sleep(0.5)
+            continue
         now = time.monotonic()
         for pid, parent, name in rows:
             if parent != child.pid or name not in CLIENTS:
@@ -72,21 +84,27 @@ def observe(child, contents, emit):
             if count >= 2 or now - since < (8, 19)[count]:
                 continue
             seen[pid][1] += 1
-            emit({"client": name, "pid": pid, "elapsed": round(now - since, 1), **capture(pid)})
+            emit({"client": name, "pid": pid, "elapsed": round(now - since, 1), **try_capture(pid)})
             # Detached services are not children. Match the exact signed FEX
             # runtime before observing them, even on a shared host.
             services = Counter()
             for other, _, role in rows:
                 if role not in SERVICES or other == pid:
                     continue
-                maps = subprocess.run(["/usr/sbin/lsof", "-nP", "-a", "-p", str(other),
-                                       "-d", "txt", "-Fn"], capture_output=True, timeout=2)
+                try:
+                    maps = subprocess.run(["/usr/sbin/lsof", "-nP", "-a", "-p", str(other),
+                                           "-d", "txt", "-Fn"], capture_output=True, timeout=2)
+                except (OSError, subprocess.SubprocessError) as exc:
+                    # Bound the entire failed scan, not one timeout per service.
+                    emit({"pid": pid, "lsof_error": type(exc).__name__})
+                    break
                 root = str(contents / "Resources/WineFEX").encode() + b"/"
                 if any(line.startswith(b"n" + root) for line in maps.stdout.splitlines()):
                     services[role] += 1
                     if role == "wineboot.exe" and services[role] == 1:
-                        emit({"parent_client": pid, "service": role, "pid": other, **capture(other)})
-            emit({"pid": pid, "fex_services": services})
+                        emit({"parent_client": pid, "service": role, "pid": other, **try_capture(other)})
+            else:
+                emit({"pid": pid, "fex_services": services})
         time.sleep(0.5)
 
 

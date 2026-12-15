@@ -58,6 +58,24 @@ Total number in stack
         self.assertEqual([call.args for call in sample.call_args_list], [(35,), (37,)])
         self.assertEqual(events[-1]["fex_services"], {"wineboot.exe": 1})
 
+    def test_tool_timeouts_do_not_hide_later_cold_start(self):
+        child = Mock(pid=24)
+        child.poll.side_effect = [None] * 5 + [1]
+        first = [(35, 24, "wine"), (36, 1, "wineboot.exe")]
+        second = [(40, 24, "reg.exe")]
+        timeout = observer.subprocess.TimeoutExpired("private", 2)
+        events = []
+        with (patch.object(observer.time, "sleep"),
+              patch.object(observer.time, "monotonic", side_effect=[0, 1, 10, 50, 59]),
+              patch.object(observer, "snapshot", side_effect=[first, first, timeout, second, second]),
+              patch.object(observer.subprocess, "run", side_effect=timeout),
+              patch.object(observer, "capture", side_effect=[timeout, {"threads": []}])):
+            observer.observe(child, ROOT, events.append)
+        for key in ("ps_error", "sample_error", "lsof_error"):
+            self.assertTrue(any(e.get(key) == "TimeoutExpired" for e in events))
+        self.assertNotIn("private", str(events))
+        self.assertTrue(any(e.get("pid") == 40 and "threads" in e for e in events))
+
     def test_observer_failure_preserves_signed_exit_and_arguments(self):
         with tempfile.TemporaryDirectory() as directory, patch.object(observer.subprocess, "Popen") as spawn:
             spawn.return_value.wait.return_value = 7
