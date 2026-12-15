@@ -247,20 +247,39 @@ class WineRuntimeSwitchTests(unittest.TestCase):
         log = self.state / "migration.log"
         def run(contents, candidate, args, output, **kwargs):
             stop.assert_called_once_with(contents, candidate, log, runtime="fex", workspace=trial)
+            if output == log:
+                self.assertEqual(args, [r"C:\windows\system32\reg.exe", "query",
+                                        r"HKCR\SldWorks.Application\CLSID"])
+                self.assertEqual(kwargs, dict(runtime="fex", workspace=trial, timeout=30))
+                return
             self.assertEqual(args[1:4], ["-I", "-B", "-c"])
-            self.assertEqual(kwargs, dict(runtime="fex", workspace=trial, timeout=30))
+            self.assertEqual(kwargs, dict(runtime="fex", workspace=trial, timeout=23))
             output.write_bytes(subprocess.check_output([sys.executable, *args[1:]], timeout=10))
         with patch.object(RUNTIME, "stop") as stop, patch.object(RUNTIME, "run", side_effect=run):
-            RUNTIME.probe_fex_network(self.contents, self.prefix, trial, log)
+            with patch.object(RUNTIME, "time") as clock:
+                clock.monotonic.side_effect = [10, 17]
+                RUNTIME.probe_fex_network(self.contents, self.prefix, trial, log)
         output = trial / "network-probe.log"
         with patch.object(RUNTIME, "stop"), patch.object(RUNTIME, "run") as launch:
             launch.side_effect = subprocess.TimeoutExpired(["private"], 30)
             with self.assertRaisesRegex(RuntimeError, "TimeoutExpired"):
                 RUNTIME.probe_fex_network(self.contents, self.prefix, trial, log)
+            launch.assert_called_once()
+            launch.reset_mock()
+            launch.side_effect = [None, subprocess.TimeoutExpired(["private"], 23)]
+            with self.assertRaisesRegex(RuntimeError, "TimeoutExpired.*start"):
+                RUNTIME.probe_fex_network(self.contents, self.prefix, trial, log)
             launch.side_effect = lambda *a, **kw: output.write_bytes(b"python\r\nprivate\n")
             with self.assertRaisesRegex(RuntimeError, "missing marker.*python") as error:
                 RUNTIME.probe_fex_network(self.contents, self.prefix, trial, log)
             self.assertNotIn("private", str(error.exception))
+
+    def test_cold_fex_start_cannot_extend_network_deadline(self):
+        with patch.object(RUNTIME, "stop"), patch.object(RUNTIME, "run") as launch, patch.object(RUNTIME, "time") as clock:
+            clock.monotonic.side_effect = [10, 40]
+            with self.assertRaisesRegex(RuntimeError, "原生会话启动超时"):
+                RUNTIME.probe_fex_network(self.contents, self.prefix, self.state, self.state / "migration.log")
+            launch.assert_called_once()
 
     def test_probe_checks_x64_pe_and_a_matching_fex_trace(self):
         probe = RUNTIME.runtime_root(self.contents, "fex") / "probe-x64.exe"

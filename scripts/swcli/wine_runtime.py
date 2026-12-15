@@ -22,6 +22,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import time
 import uuid
 
 MODULES = {
@@ -863,12 +864,24 @@ print("received", flush=True)
 
 def probe_fex_network(contents, candidate, workspace, log):
     stop(contents, candidate, log, runtime="fex", workspace=workspace)
+    # Match App startup: a native Wine registry query initializes the fresh
+    # session before its first emulated client. Share the original deadline.
+    deadline = time.monotonic() + 30
+    try:
+        run(contents, candidate, [r"C:\windows\system32\reg.exe", "query",
+                                  r"HKCR\SldWorks.Application\CLSID"], log,
+            runtime="fex", workspace=workspace, timeout=30)
+    except subprocess.SubprocessError as error:
+        raise RuntimeError(f"FEX 原生会话启动失败（{type(error).__name__}），未切换容器。") from error
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise RuntimeError("FEX 原生会话启动超时，未切换容器。")
     output = workspace / "network-probe.log"
     output.unlink(missing_ok=True)
     markers = (b"python", b"winsock", b"socket", b"listening", b"received")
     try:
         run(contents, candidate, windows_python_probe(FEX_NETWORK_PROBE, isolated=True),
-            output, runtime="fex", workspace=workspace, timeout=30)
+            output, runtime="fex", workspace=workspace, timeout=remaining)
     except subprocess.SubprocessError as error:
         reason = type(error).__name__
     else:
