@@ -91,6 +91,24 @@ class SignedDualRuntimeTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "requires successful Rosetta and FEX"):
                     publisher.validate_dual_runtime([dual], invalid, archive, values)
 
+    def test_hosted_runners_keep_legacy_bootstrap_and_fex_gates(self):
+        workflows = PROJECT / ".github/workflows"
+        build = (workflows / "build-app.yml").read_text()
+        sign = (workflows / "sign-app.yml").read_text()
+        updates = (workflows / "swcli-updates.yml").read_text()
+        self.assertNotIn("Xcode_16.2.app", build + sign + updates)
+        self.assertEqual(build.count("runs-on: macos-26"), 2)
+        self.assertIn("    env:\n      MACSW_VERIFY_SOLIDWORKS: 'true'", build)
+        self.assertIn("vars.MACSW_FEX_RUNNER || 'macos-26'", build)
+        self.assertIn("runs-on: macos-26", updates)
+        signing, rest = sign.split("  verify-signed-bootstrap:", 1)
+        bootstrap, dual = rest.split("  verify-signed-dual-runtime:", 1)
+        self.assertIn("runs-on: macos-26", signing.split("  sign-and-notarize:", 1)[1])
+        self.assertIn("runs-on: macos-15", bootstrap)
+        self.assertIn("vars.MACSW_FEX_RUNNER", dual)
+        self.assertIn('test -n "$MACSW_FEX_RUNNER"', dual)
+        self.assertIn('test "$(sw_vers -productVersion | cut -d. -f1)" -ge 27', dual)
+
     def test_signing_gates_dual_runtime_and_keeps_the_signed_bundle_sealed(self):
         workflow = (PROJECT / ".github/workflows/sign-app.yml").read_text()
         _, steps = workflow.split("  verify-signed-dual-runtime:\n", 1)

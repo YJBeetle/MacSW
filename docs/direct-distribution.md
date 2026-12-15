@@ -251,6 +251,7 @@ Wine 初始化使用与安装器一致的 `interp` 环境及绝对路径
 最终 ZIP 和 SHA-256。ZIP 本身不 staple。
 参考 [Apple 自定义公证流程](https://developer.apple.com/documentation/security/customizing-the-notarization-workflow)。
 
+Developer ID 签发和独立 SWCLI 更新使用 `macos-26` 镜像默认工具链。
 签发后另在 `macos-15` runner 下载同一工作流产生的最终签名 ZIP，校验
 SHA-256、Developer ID / Team / 权限及公证票据，执行上述 `--bootstrap-only`
 回归后再验签。该 job 不接触签名或公证凭据，不安装 SOLIDWORKS，不修改密封包；

@@ -105,10 +105,8 @@ jobs:
     if: >-
       github.repository == 'YJBeetle/MacSW' &&
       (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 20
-    env:
-      DEVELOPER_DIR: /Applications/Xcode_16.2.app/Contents/Developer
     steps:
       - name: Checkout MacSW Repository
         id: checkout
@@ -180,7 +178,7 @@ jobs:
       ((github.event_name == 'push' && !startsWith(github.ref, 'refs/tags/')) ||
        (github.event_name == 'workflow_dispatch' && ((!inputs.verify_solidworks && !inputs.include_wine_fex) || github.ref == 'refs/heads/master')) ||
        (startsWith(github.ref, 'refs/tags/v') && needs.tag-policy.result == 'success'))
-    runs-on: ${{ (needs.tag-policy.outputs.wine_fex == 'true' || inputs.include_wine_fex) && vars.MACSW_FEX_RUNNER || 'macos-15' }}
+    runs-on: ${{ (needs.tag-policy.outputs.wine_fex == 'true' || inputs.include_wine_fex) && vars.MACSW_FEX_RUNNER || 'macos-26' }}
     timeout-minutes: 120
     outputs:
       app_archive: ${{ steps.build-config.outputs.app_archive }}
@@ -233,9 +231,6 @@ jobs:
             test "$(sw_vers -productVersion | cut -d. -f1)" -ge 27
             sdk_major="$(xcrun --sdk macosx --show-sdk-version | cut -d. -f1)"
             test "$sdk_major" -ge 27 || { echo 'Dual-runtime build requires the macOS 27 SDK or newer' >&2; exit 1; }
-          else
-            export DEVELOPER_DIR=/Applications/Xcode_16.2.app/Contents/Developer
-            echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
           fi
           xcodebuild -version
           swift --version
@@ -258,7 +253,7 @@ jobs:
             dist/${{ steps.build-config.outputs.swcli_native_python_archive_asset }}
             dist/*.whl
             dist/7zz
-          key: macsw-runtime-assets-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.build-config.outputs.runtime_cache_identity }}
+          key: macsw-runtime-assets-v2-${{ env.MACSW_INCLUDE_WINE_FEX == '1' && 'fex27' || 'hosted26' }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.build-config.outputs.runtime_cache_identity }}
 
       - name: Prepare isolated SWCLI test dependencies
         id: test-dependencies
@@ -444,7 +439,7 @@ jobs:
       fail-fast: false
       matrix:
         profile: ${{ fromJSON(startsWith(github.ref, 'refs/tags/v') && needs.tag-policy.outputs.profiles || inputs.runtime_profile == 'release-candidate' && '["visible-release","hidden-release"]' || format('["{0}"]', inputs.runtime_profile || 'visible-smoke')) }}
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 360
     permissions:
       contents: read
@@ -452,7 +447,6 @@ jobs:
       group: macsw-solidworks-runtime-${{ matrix.profile }}
       cancel-in-progress: false
     env:
-      DEVELOPER_DIR: /Applications/Xcode_16.2.app/Contents/Developer
       MACSW_VERIFY_SOLIDWORKS: 'true'
 
     steps:
