@@ -100,7 +100,7 @@ jobs:
 
   sign-and-notarize:
     needs: verify-source
-    runs-on: macos-15
+    runs-on: macos-26
     environment: macsw-release
     timeout-minutes: 60
     concurrency:
@@ -109,8 +109,6 @@ jobs:
     outputs:
       signing_team_id: ${{ steps.distribution.outputs.signing_team_id }}
       source_sha: ${{ needs.verify-source.outputs.source_sha }}
-    env:
-      DEVELOPER_DIR: /Applications/Xcode_16.2.app/Contents/Developer
 
     steps:
       - name: Checkout the exact verified signing commit
@@ -272,7 +270,7 @@ jobs:
   verify-signed-dual-runtime:
     needs: [verify-source, sign-and-notarize]
     if: needs.verify-source.outputs.wine_fex == 'true'
-    runs-on: ${{ vars.MACSW_FEX_RUNNER || 'macos-15' }}
+    runs-on: ${{ vars.MACSW_FEX_RUNNER || 'macos-26' }}
     timeout-minutes: 300
     env:
       SIGNING_TEAM_ID: ${{ needs.sign-and-notarize.outputs.signing_team_id }}
