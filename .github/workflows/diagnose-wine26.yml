@@ -1,0 +1,48 @@
+name: Wine bootstrap on 26
+on:
+  push:
+    branches: [ci/diagnose-26-dad8484]
+permissions:
+  actions: read
+jobs:
+  bootstrap:
+    runs-on: macos-26
+    timeout-minutes: 15
+    steps:
+      - name: Verify fixed input and extract app
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eo pipefail
+          sudo softwareupdate --install-rosetta --agree-to-license
+          gh api repos/YJBeetle/MacSW/actions/artifacts/16906615023/zip > input.zip
+          echo 'b6bcfe7279877088559f1ddd9feeaba1e063595bde35fc992314b345b9aa0914  input.zip' | shasum -a 256 -c -
+          unzip -j input.zip 'MacSW-*-macOS.zip'
+          ditto -x -k MacSW-*-macOS.zip .
+      - name: Exercise fresh bootstrap without CAD
+        run: |
+          python3 - <<'PY'
+          import os, subprocess, json, time
+          from pathlib import Path
+          wine = Path.cwd()/'MacSW.app/Contents/Resources/Wine/bin'
+          env = dict(os.environ, WINEPREFIX=os.environ['RUNNER_TEMP']+'/MacSW-runtime/app-support/bottle',
+                     WINELOADER=str(wine/'wine'), WINESERVER=str(wine/'wineserver'),
+                     LC_ALL='zh_CN.UTF-8', LANG='zh_CN.UTF-8', WINEDEBUG='-all',
+                     WINEDLLOVERRIDES='winemenubuilder.exe=d', MACSW_NATIVE_FILE_MANAGER='1',
+                     WINE_MONO_AOT='interp', MACSW_NATIVE_FILE_PANEL=str(Path.cwd()/'MacSW.app/Contents/Helpers/MacSWFilePanel.app/Contents/MacOS/MacSWFilePanel'))
+          Path(env['WINEPREFIX']).parent.mkdir(parents=True)
+          p=subprocess.run([wine/'wine',r'C:\windows\system32\wineboot.exe','-u'],env=env,timeout=240)
+          print('returncode',p.returncode)
+          if p.returncode:
+              time.sleep(15)
+              for root in [Path.home()/'Library/Logs/DiagnosticReports',Path('/Library/Logs/DiagnosticReports')]:
+                  for path in root.glob('*.ips'):
+                      try:
+                          data=json.loads(path.read_text().split('\n',1)[1])
+                          if 'wine' not in data['procName'].lower(): continue
+                          print(data['procName'], data.get('exception',{}).get('type'),data.get('exception',{}).get('signal'))
+                          for frame in data['threads'][data['faultingThread']]['frames'][:15]:
+                              print(data['usedImages'][frame['imageIndex']].get('name'),frame.get('symbol'),frame.get('imageOffset'))
+                      except (ValueError,KeyError,IndexError,OSError): pass
+              raise SystemExit(1)
+          PY
