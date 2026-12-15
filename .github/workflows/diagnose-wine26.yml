@@ -31,18 +31,18 @@ jobs:
                      WINEDLLOVERRIDES='winemenubuilder.exe=d', MACSW_NATIVE_FILE_MANAGER='1',
                      WINE_MONO_AOT='interp', MACSW_NATIVE_FILE_PANEL=str(Path.cwd()/'MacSW.app/Contents/Helpers/MacSWFilePanel.app/Contents/MacOS/MacSWFilePanel'))
           Path(env['WINEPREFIX']).parent.mkdir(parents=True)
-          p=subprocess.run([wine/'wine',r'C:\windows\system32\wineboot.exe','-u'],env=env,timeout=240)
+          env['WINEDEBUG']='-all,+timestamp,+pid,+seh,+loaddll,+module'
+          cmd=[str(wine/'wine'),r'C:\windows\system32\wineboot.exe','-u']
+          with open('startup.log','w') as f:
+              p=subprocess.run(cmd,env=env,timeout=180,stderr=f)
           print('returncode',p.returncode)
+          print(Path('startup.log').read_text(errors='replace')[-3700:])
           if p.returncode:
-              time.sleep(15)
-              for root in [Path.home()/'Library/Logs/DiagnosticReports',Path('/Library/Logs/DiagnosticReports')]:
-                  for path in root.glob('*.ips'):
-                      try:
-                          data=json.loads(path.read_text().split('\n',1)[1])
-                          if 'wine' not in data['procName'].lower(): continue
-                          print(data['procName'], data.get('exception',{}).get('type'),data.get('exception',{}).get('signal'))
-                          for frame in data['threads'][data['faultingThread']]['frames'][:15]:
-                              print(data['usedImages'][frame['imageIndex']].get('name'),frame.get('symbol'),frame.get('imageOffset'))
-                      except (ValueError,KeyError,IndexError,OSError): pass
+              subprocess.run([wine/'wineserver','-w'],env=env,timeout=60)
+              env['WINEPREFIX']+='-debug'
+              env['WINEDEBUG']='-all'
+              subprocess.run(['lldb','--batch','-o','settings set target.disable-aslr false','-o','run',
+                              '-k','thread backtrace all -c 16','-k','image lookup -a $pc',
+                              '-k','disassemble --pc --count 5','--',*cmd],env=env,timeout=180)
               raise SystemExit(1)
           PY
