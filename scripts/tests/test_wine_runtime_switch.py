@@ -93,6 +93,30 @@ class WineRuntimeSwitchTests(unittest.TestCase):
         self.assertEqual(self.document.read_text(), "existing document")
         self.assertEqual(self.external.read_text(), "host document")
 
+    def test_fex_stages_verified_wineboot_before_cold_registry_query(self):
+        from scripts import wine_fex
+        key = "FEXWinebootARM64SHA256"
+        self.assertEqual(wine_fex.MODULES[key], RUNTIME.FEX_MODULES[key])
+        self.assertEqual(wine_fex.PE_MACHINES[wine_fex.MODULES[key]], 0xaa64)
+        old = self.system32 / "wineboot.exe"
+        old.write_bytes(b"old builtin")
+        (self.system32.parent / "syswow64").mkdir()
+        class QueryReached(Exception):
+            pass
+
+        def run(contents, prefix, args, log, **kw):
+            if args[1] == "-u":
+                self.assertEqual(Path(args[0]), RUNTIME.runtime_root(contents, "fex") / RUNTIME.FEX_MODULES[key])
+                return
+            self.assertEqual(RUNTIME.file_digest(old), self.values[key])
+            raise QueryReached()
+
+        with (patch.object(RUNTIME, "verify_seal"), patch.object(RUNTIME, "verify_app"),
+              patch.object(RUNTIME, "stop"), patch.object(RUNTIME, "run", side_effect=run),
+              self.assertRaises(QueryReached)):
+            RUNTIME.boot(self.contents, self.prefix, self.directory / "log",
+                         runtime="fex", workspace=self.directory)
+
     def test_switch_round_trip_without_fex_in_rollback_app(self):
         with self.switch_fixtures() as probe:
             RUNTIME.switch_runtime(self.contents, self.prefix, "fex")

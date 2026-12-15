@@ -68,6 +68,7 @@ MODULES = {
     "FEXEmulatorX86SHA256": f"{PE}/libwow64fex.dll",
     "FEXProbeX64SHA256": "probe-x64.exe",
     "FEXMonoDLLSHA256": MONO_DLL,
+    "FEXWinebootARM64SHA256": f"{PE}/wineboot.exe",
     "FEXWineD3DARM64SHA256": f"{PE}/wined3d.dll",
     "FEXWineD3DX86SHA256": "lib/wine/i386-windows/wined3d.dll",
 }
@@ -85,6 +86,7 @@ IDENTITY = {
 }
 PE_MACHINES = {MODULES["FEXEmulatorAMD64SHA256"]: 0x8664, MODULES["FEXEmulatorX86SHA256"]: 0xaa64,
                MODULES["FEXProbeX64SHA256"]: 0x8664, MONO_DLL: 0xaa64,
+               MODULES["FEXWinebootARM64SHA256"]: 0xaa64,
                MODULES["FEXWineD3DARM64SHA256"]: 0xaa64, MODULES["FEXWineD3DX86SHA256"]: 0x014c}
 
 

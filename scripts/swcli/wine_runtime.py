@@ -80,6 +80,7 @@ FEX_MODULES = {
     "FEXProbeX64SHA256": "probe-x64.exe",
     "FEXMonoMSISHA256": "share/wine/mono/wine-mono-{FEXMonoVersion}-arm64.msi",
     "FEXMonoDLLSHA256": "share/wine/mono/wine-mono-{FEXMonoVersion}/bin/libmono-2.0-arm64.dll",
+    "FEXWinebootARM64SHA256": "lib/wine/aarch64-windows/wineboot.exe",
     "FEXWineD3DARM64SHA256": "lib/wine/aarch64-windows/wined3d.dll",
     "FEXWineD3DX86SHA256": "lib/wine/i386-windows/wined3d.dll",
 }
@@ -534,10 +535,13 @@ def boot(contents, prefix, log, *, runtime="rosetta", workspace=None):
         deploy_file_manager(contents, prefix)
     if runtime == "fex":
         stop(contents, prefix, log, **options)
-        for key, directory in (("FEXWineD3DARM64SHA256", "system32"), ("FEXWineD3DX86SHA256", "syswow64")):
-            target = prefix / "drive_c/windows" / directory / "wined3d.dll"
+        # Same-version upgrades may retain old builtins in system32.
+        for key, directory in (("FEXWinebootARM64SHA256", "system32"),
+                               ("FEXWineD3DARM64SHA256", "system32"),
+                               ("FEXWineD3DX86SHA256", "syswow64")):
+            target = prefix / "drive_c/windows" / directory / Path(FEX_MODULES[key]).name
             if not target.parent.resolve().is_relative_to(prefix):
-                raise RuntimeError("WineD3D 目标目录指向容器外部。")
+                raise RuntimeError("FEX 模块目标目录指向容器外部。")
             stage_file(runtime_dir / FEX_MODULES[key], target)
     mono_version = values["FEXMonoVersion" if runtime == "fex" else "MonoVersion"]
     mono = runtime_dir / f"share/wine/mono/wine-mono-{mono_version}"

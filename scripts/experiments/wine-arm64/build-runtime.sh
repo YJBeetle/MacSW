@@ -73,13 +73,22 @@ CFLAGS="-O2" LDFLAGS="-Wl,-headerpad_max_install_names" \
 
 # Keep the SW UI, XML save path and WMI adapter handling in sync with master.
 pe_modules=(msxml3 user32 comctl32_v6 wbemprox wined3d)
-targets=(dlls/winemac.drv/winemac.so dlls/win32u/win32u.so)
+wineboot=programs/wineboot/aarch64-windows/wineboot.exe
+targets=(dlls/winemac.drv/winemac.so dlls/win32u/win32u.so "$wineboot")
 for arch in aarch64-windows i386-windows; do
     for module in "${pe_modules[@]}"; do
         targets+=("dlls/$module/$arch/$module.dll")
     done
 done
 make -j"${MAKE_JOBS:-3}" "${targets[@]}"
+
+/usr/bin/file "$wineboot" | grep -q 'PE32+ executable.*Aarch64'
+imports="$(llvm-readobj --coff-imports "$wineboot")"
+if [[ "$imports" != *"Symbol: gethostname "* || "$imports" == *"Symbol: getaddrinfo "* ]]; then
+    echo "Unexpected ARM64 wineboot hostname imports" >&2
+    exit 1
+fi
+cp "$wineboot" "$wine/lib/wine/aarch64-windows/wineboot.exe"
 
 for source in dlls/winemac.drv/winemac.so dlls/win32u/win32u.so; do
     name="${source##*/}"
