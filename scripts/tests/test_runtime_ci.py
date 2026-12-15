@@ -87,12 +87,12 @@ class RuntimeWorkflowTests(unittest.TestCase):
 
     def test_official_actions_use_node24_versions_and_keep_archive_layout(self):
         actions = {
-            "actions/checkout@v7": 4,
+            "actions/checkout@v7": 5,
             "actions/cache@v6": 1,
             "actions/cache/restore@v6": 1,
             "actions/cache/save@v6": 1,
-            "actions/upload-artifact@v7": 8,
-            "actions/download-artifact@v8": 2,
+            "actions/upload-artifact@v7": 9,
+            "actions/download-artifact@v8": 3,
         }
         for action, count in actions.items():
             self.assertEqual(self.workflow.count("uses: " + action + "\n"), count)
@@ -105,7 +105,7 @@ class RuntimeWorkflowTests(unittest.TestCase):
     def test_build_and_runtime_have_independent_results_and_concurrency(self):
         self.assertIn("run: make test", self.checks)
         self.assertNotIn("run: make test", self.build)
-        self.assertIn("needs: [checks, tag-policy]", self.build)
+        self.assertIn("needs: [checks, tag-policy, rosetta-modules]", self.build)
         self.assertIn("make archive", self.build)
         self.assertNotIn("make ci", self.build)
         self.assertIn("needs: [build, tag-policy]", self.runtime)
@@ -127,6 +127,18 @@ class RuntimeWorkflowTests(unittest.TestCase):
         self.assertNotIn("swift build", self.runtime)
         self.assertNotIn("make archive", self.runtime)
 
+    def test_dual_build_requires_same_run_rosetta_modules(self):
+        modules = self.workflow.split("\n  rosetta-modules:\n")[1].split("\n  checks:")[0]
+        for item in ("runs-on: macos-26", "make winemac", "--show-sdk-version", "inputs.include_wine_fex",
+                     "needs.tag-policy.outputs.wine_fex", 'test "$(git rev-parse HEAD)" = "$GITHUB_SHA"'):
+            self.assertIn(item, modules)
+        self.assertNotIn("secrets.", modules)
+        self.assertIn("needs.rosetta-modules.result == 'success'", self.build)
+        self.assertIn("needs.rosetta-modules.outputs.sha256", self.build)
+        self.assertEqual(self.workflow.count("name: MacSW-Rosetta-modules-${{ github.sha }}"), 2)
+        self.assertLess(self.build.index('= "$EXPECTED"'), self.build.index('tar -xzf "$archive"'))
+        self.assertLess(self.build.index("make archive"), self.build.index('shasum -a 256 -c "$RUNNER_TEMP/rosetta-ntdll.sha256"'))
+
     def test_master_push_builds_app_and_prepares_runtime_helpers(self):
         self.assertIn("github.event_name == 'push'", self.checks)
         self.assertIn("run: make test", self.checks)
@@ -136,7 +148,7 @@ class RuntimeWorkflowTests(unittest.TestCase):
         build_guard = self.build.split("    steps:", 1)[0]
         self.assertIn("github.event_name == 'workflow_dispatch'", build_guard)
         self.assertIn("github.event_name == 'push'", build_guard)
-        self.assertIn("needs: [checks, tag-policy]", build_guard)
+        self.assertIn("needs: [checks, tag-policy, rosetta-modules]", build_guard)
         self.assertIn("inputs.verify_solidworks", build_guard)
         self.assertNotIn("secrets.", build_guard)
 

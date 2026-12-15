@@ -100,6 +100,42 @@ jobs:
       - id: policy
         run: python3 scripts/ci/tag-policy.py
 
+  rosetta-modules:
+    name: Build Rosetta Wine modules with SDK 26
+    needs: [checks, tag-policy]
+    if: >-
+      always() && !cancelled() && github.repository == 'YJBeetle/MacSW' &&
+      needs.checks.result == 'success' &&
+      ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master' && inputs.include_wine_fex) ||
+       (needs.tag-policy.result == 'success' && needs.tag-policy.outputs.wine_fex == 'true'))
+    runs-on: macos-26
+    timeout-minutes: 60
+    outputs:
+      sha256: ${{ steps.modules.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Compile same-revision x86 Wine modules
+        id: modules
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(xcrun --sdk macosx --show-sdk-version | cut -d. -f1)" = 26
+          brew install bison mingw-w64 freetype
+          source scripts/lib/config.sh
+          make winemac
+          tar -czf rosetta-modules.tar.gz -C dist "$WINEMAC_OUTPUT_NAME"
+          echo "sha256=$(shasum -a 256 rosetta-modules.tar.gz | awk '{print $1}')" >> "$GITHUB_OUTPUT"
+      - name: Upload same-run Rosetta modules
+        uses: actions/upload-artifact@v7
+        with:
+          name: MacSW-Rosetta-modules-${{ github.sha }}
+          archive: true
+          path: rosetta-modules.tar.gz
+          if-no-files-found: error
+          retention-days: 14
+          overwrite: true
+
   checks:
     name: Lightweight checks
     if: >-
@@ -170,11 +206,13 @@ jobs:
 
   build:
     name: Build & package
-    needs: [checks, tag-policy]
+    needs: [checks, tag-policy, rosetta-modules]
     # The runtime job consumes this build and its verified helpers.
     if: >-
       always() && github.repository == 'YJBeetle/MacSW' &&
       needs.checks.result == 'success' &&
+      ((needs.tag-policy.outputs.wine_fex != 'true' && !inputs.include_wine_fex) ||
+       needs.rosetta-modules.result == 'success') &&
       ((github.event_name == 'push' && !startsWith(github.ref, 'refs/tags/')) ||
        (github.event_name == 'workflow_dispatch' && ((!inputs.verify_solidworks && !inputs.include_wine_fex) || github.ref == 'refs/heads/master')) ||
        (startsWith(github.ref, 'refs/tags/v') && needs.tag-policy.result == 'success'))
@@ -275,10 +313,32 @@ jobs:
             bash scripts/experiments/wine-arm64/fetch-release-inputs.sh
           fi
 
+      - name: Download same-run Rosetta modules
+        if: env.MACSW_INCLUDE_WINE_FEX == '1'
+        uses: actions/download-artifact@v8
+        with:
+          name: MacSW-Rosetta-modules-${{ github.sha }}
+          path: ${{ runner.temp }}/rosetta-input
+
+      - name: Verify Rosetta module archive before packaging
+        if: env.MACSW_INCLUDE_WINE_FEX == '1'
+        env:
+          EXPECTED: ${{ needs.rosetta-modules.outputs.sha256 }}
+        run: |
+          source scripts/lib/config.sh
+          archive="$RUNNER_TEMP/rosetta-input/rosetta-modules.tar.gz"
+          test -n "$EXPECTED"
+          test "$(shasum -a 256 "$archive" | awk '{print $1}')" = "$EXPECTED"
+          tar -xzf "$archive" -C dist
+          shasum -a 256 "dist/$WINEMAC_OUTPUT_NAME/ntdll.so" > "$RUNNER_TEMP/rosetta-ntdll.sha256"
+
       - name: Build, verify and archive MacSW.app
         id: archive-app
         run: |
           make archive
+          if [ "$MACSW_INCLUDE_WINE_FEX" = 1 ]; then
+            shasum -a 256 -c "$RUNNER_TEMP/rosetta-ntdll.sha256"
+          fi
           ls -lh build/archive/*.zip
 
       - name: Verify packaged Toolbox runtime primitives

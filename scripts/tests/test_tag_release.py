@@ -97,7 +97,7 @@ class SignedDualRuntimeTests(unittest.TestCase):
         sign = (workflows / "sign-app.yml").read_text()
         updates = (workflows / "swcli-updates.yml").read_text()
         self.assertNotIn("Xcode_16.2.app", build + sign + updates)
-        self.assertEqual(build.count("runs-on: macos-26"), 2)
+        self.assertEqual(build.count("runs-on: macos-26"), 3)
         self.assertIn("    env:\n      MACSW_VERIFY_SOLIDWORKS: 'true'", build)
         self.assertIn("vars.MACSW_FEX_RUNNER || 'macos-26'", build)
         self.assertIn("runs-on: macos-26", updates)

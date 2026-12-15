@@ -3,7 +3,7 @@
 `Build & Package MacSW.app` 的日常 `master` push 先运行 Swift/Python/SWCLI 单元测试和包装检查，再构建 App，以该产物执行可见真实 SW 冒烟。手动选择其他运行档时设置 `verify_solidworks=true`。未来 `v<APP_VERSION>` tag push 是发布入口：
 先由不接触秘密的 `tag-policy` 检查源码版本及 master 祖先，再自动运行两档 MacSW 集成门禁。
 
-常规检查、单运行时构建和可见冒烟使用 GitHub 托管的 Apple Silicon `macos-26` 及镜像默认 Xcode。双运行时打包使用配置的 macOS 27+ runner。两种构建缓存分别保存。验收使用仓库固定版本的
+常规检查、单运行时构建和可见冒烟使用 GitHub 托管的 Apple Silicon `macos-26` 及镜像默认 Xcode。双运行时构建先在 macOS 26 使用 SDK 26 编译同一提交的 Rosetta Wine 模块，再由配置的 macOS 27+ runner 构建 FEX 和打包。仅接收本轮 SHA 对应的模块归档，解包前校验摘要，打包后确认 x86-64 ntdll.so 未被重编译。原包交叉验证见 [macOS 26 初始化对照](https://github.com/YJBeetle/MacSW/actions/runs/49630692316)。两种构建缓存分别保存。验收使用仓库固定版本的
 Wine/Mono/SWCLI，以及同次运行打包后的原始 App。
 `runtime_stage=install` 只执行真实安装和私有夹具准备，不等待共享建模入口；
 `runtime_stage=full` 表示执行选定运行测试，并不表示 CAD full 档。
