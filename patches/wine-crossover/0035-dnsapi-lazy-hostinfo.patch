@@ -1,0 +1,64 @@
+diff --git a/dlls/dnsapi/dnsapi.h b/dlls/dnsapi/dnsapi.h
+index 6eebb1f..bb8fc56 100644
+--- a/dlls/dnsapi/dnsapi.h
++++ b/dlls/dnsapi/dnsapi.h
+@@ -97,7 +97,7 @@ static inline char *strdup_ua( const char *src )
+     return dst;
+ }
+
+-void init_hostinfo( void );
++extern BOOL resolver_available;
+ void free_host_entries( void );
+ void destroy_cache( void );
+ BOOL get_cache_data_table( DNS_CACHE_ENTRY ** );
+diff --git a/dlls/dnsapi/main.c b/dlls/dnsapi/main.c
+index e513e02..0826fce 100644
+--- a/dlls/dnsapi/main.c
++++ b/dlls/dnsapi/main.c
+@@ -40,8 +40,8 @@ BOOL WINAPI DllMain( HINSTANCE hinst, DWORD reason, void *reserved )
+     {
+     case DLL_PROCESS_ATTACH:
+         DisableThreadLibraryCalls( hinst );
+-        if (!__wine_init_unix_call()) init_hostinfo();
+-        else ERR( "No libresolv support, expect problems\n" );
++        resolver_available = !__wine_init_unix_call();
++        if (!resolver_available) ERR( "No libresolv support, expect problems\n" );
+         break;
+     case DLL_PROCESS_DETACH:
+         if (reserved) break;
+diff --git a/dlls/dnsapi/query.c b/dlls/dnsapi/query.c
+index 205b134..fadf065 100644
+--- a/dlls/dnsapi/query.c
++++ b/dlls/dnsapi/query.c
+@@ -805,7 +805,12 @@ static struct
+     IP6_ADDRESS ip6;
+ } hostinfo;
+
+-void init_hostinfo( void )
++/* Loading Winsock must not wait for DNS under the loader lock.
++ * Cache the host record once, on the first non-literal address query. */
++static INIT_ONCE hostinfo_once = INIT_ONCE_STATIC_INIT;
++BOOL resolver_available;
++
++static BOOL WINAPI init_hostinfo( INIT_ONCE *once, void *param, void **context )
+ {
+     struct get_hostinfo_params params;
+
+@@ -814,6 +819,7 @@ void init_hostinfo( void )
+     params.ip4   = &hostinfo.ip4;
+     params.ip6   = &hostinfo.ip6;
+     RESOLV_CALL( get_hostinfo, &params );
++    return TRUE;
+ }
+
+ static DNS_STATUS do_query_hostname( const char *name, WORD type, DNS_RECORDA **result )
+@@ -913,7 +919,8 @@ DNS_STATUS WINAPI DnsQuery_UTF8( const char *name, WORD type, DWORD options, voi
+
+     if ((ret = DnsValidateName_UTF8( name, DnsNameDomain )) && ret != DNS_ERROR_NON_RFC_NAME) return ret;
+
+-    if ((type == DNS_TYPE_A || type == DNS_TYPE_AAAA || type == DNS_TYPE_CNAME) && !stricmp( name, hostinfo.name ))
++    if ((type == DNS_TYPE_A || type == DNS_TYPE_AAAA || type == DNS_TYPE_CNAME) && resolver_available &&
++        InitOnceExecuteOnce( &hostinfo_once, init_hostinfo, NULL, NULL ) && !stricmp( name, hostinfo.name ))
+     {
+         return do_query_hostname( name, type, result );
+     }

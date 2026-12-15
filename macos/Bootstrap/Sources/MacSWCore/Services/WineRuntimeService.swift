@@ -79,7 +79,7 @@ public enum WineRuntimeService {
         "FEXLoaderSHA256", "FEXWineSHA256", "FEXWineserverSHA256", "FEXNtdllSHA256",
         "FEXWin32uSHA256", "FEXWinemacSHA256", "FEXEmulatorAMD64SHA256", "FEXEmulatorX86SHA256",
         "FEXProbeX64SHA256", "FEXMonoMSISHA256", "FEXMonoDLLSHA256", "FEXWineD3DARM64SHA256",
-        "FEXWineD3DX86SHA256", "FEXWinebootARM64SHA256"
+        "FEXWineD3DX86SHA256", "FEXWinebootARM64SHA256", "FEXDnsapiARM64SHA256", "FEXDnsapiX86SHA256"
     ]
 
     public static func identity(contents: URL, engine: WineEngine = .rosetta) throws -> [String: String] {

@@ -80,6 +80,8 @@ FEX_MODULES = {
     "FEXProbeX64SHA256": "probe-x64.exe",
     "FEXMonoMSISHA256": "share/wine/mono/wine-mono-{FEXMonoVersion}-arm64.msi",
     "FEXMonoDLLSHA256": "share/wine/mono/wine-mono-{FEXMonoVersion}/bin/libmono-2.0-arm64.dll",
+    "FEXDnsapiARM64SHA256": "lib/wine/aarch64-windows/dnsapi.dll",
+    "FEXDnsapiX86SHA256": "lib/wine/i386-windows/dnsapi.dll",
     "FEXWinebootARM64SHA256": "lib/wine/aarch64-windows/wineboot.exe",
     "FEXWineD3DARM64SHA256": "lib/wine/aarch64-windows/wined3d.dll",
     "FEXWineD3DX86SHA256": "lib/wine/i386-windows/wined3d.dll",
@@ -537,6 +539,8 @@ def boot(contents, prefix, log, *, runtime="rosetta", workspace=None):
         stop(contents, prefix, log, **options)
         # Same-version upgrades may retain old builtins in system32.
         for key, directory in (("FEXWinebootARM64SHA256", "system32"),
+                               ("FEXDnsapiARM64SHA256", "system32"),
+                               ("FEXDnsapiX86SHA256", "syswow64"),
                                ("FEXWineD3DARM64SHA256", "system32"),
                                ("FEXWineD3DX86SHA256", "syswow64")):
             target = prefix / "drive_c/windows" / directory / Path(FEX_MODULES[key]).name

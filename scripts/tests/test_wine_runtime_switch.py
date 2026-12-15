@@ -101,6 +101,12 @@ class WineRuntimeSwitchTests(unittest.TestCase):
         old = self.system32 / "wineboot.exe"
         old.write_bytes(b"old builtin")
         (self.system32.parent / "syswow64").mkdir()
+        dns = [(self.system32 / "dnsapi.dll", "FEXDnsapiARM64SHA256", 0xaa64),
+               (self.system32.parent / "syswow64/dnsapi.dll", "FEXDnsapiX86SHA256", 0x014c)]
+        for path, module, machine in dns:
+            self.assertEqual(wine_fex.MODULES[module], RUNTIME.FEX_MODULES[module])
+            self.assertEqual(wine_fex.PE_MACHINES[wine_fex.MODULES[module]], machine)
+            path.write_bytes(b"old dnsapi")
         class QueryReached(Exception):
             pass
 
@@ -109,6 +115,8 @@ class WineRuntimeSwitchTests(unittest.TestCase):
                 self.assertEqual(Path(args[0]), RUNTIME.runtime_root(contents, "fex") / RUNTIME.FEX_MODULES[key])
                 return
             self.assertEqual(RUNTIME.file_digest(old), self.values[key])
+            for path, module, _ in dns:
+                self.assertEqual(RUNTIME.file_digest(path), self.values[module])
             raise QueryReached()
 
         with (patch.object(RUNTIME, "verify_seal"), patch.object(RUNTIME, "verify_app"),

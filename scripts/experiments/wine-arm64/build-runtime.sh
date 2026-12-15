@@ -72,7 +72,7 @@ CFLAGS="-O2" LDFLAGS="-Wl,-headerpad_max_install_names" \
     ac_cv_lib_soname_vulkan=libvulkan.1.dylib
 
 # Keep the SW UI, XML save path and WMI adapter handling in sync with master.
-pe_modules=(msxml3 user32 comctl32_v6 wbemprox wined3d)
+pe_modules=(msxml3 user32 comctl32_v6 wbemprox wined3d dnsapi)
 wineboot=programs/wineboot/aarch64-windows/wineboot.exe
 targets=(dlls/winemac.drv/winemac.so dlls/win32u/win32u.so "$wineboot")
 for arch in aarch64-windows i386-windows; do
