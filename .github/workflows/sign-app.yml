@@ -382,7 +382,8 @@ jobs:
           prefix="$root/app-support/bottle"
           python="$contents/Resources/SWCLI/runtime/PythonNative/bin/python3"
           runtime="$contents/Resources/SWCLI/bin/wine_runtime.py"
-          "$python" -I -B "$runtime" switch-fex --contents "$contents" --prefix "$prefix"
+          python3 -I -B scripts/ci/watch-fex-switch.py "$contents" \
+            "$python" -I -B "$runtime" switch-fex --contents "$contents" --prefix "$prefix"
           test "$("$python" -I -B "$runtime" selected-runtime --contents "$contents" --prefix "$prefix")" = fex
           .venv/bin/python scripts/ci/verify-runtime.py --app "$MACSW_CI_APP" \
             --profile visible-release --architecture fex --evidence "$root/evidence/signed-fex"
