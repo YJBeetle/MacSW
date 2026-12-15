@@ -17,7 +17,7 @@ jobs:
           sudo softwareupdate --install-rosetta --agree-to-license
           gh api repos/YJBeetle/MacSW/actions/artifacts/16906615023/zip > input.zip
           echo 'b6bcfe7279877088559f1ddd9feeaba1e063595bde35fc992314b345b9aa0914  input.zip' | shasum -a 256 -c -
-          unzip -j input.zip 'MacSW-*-macOS.zip'
+          unzip -j input.zip '*MacSW-*-macOS.zip'
           ditto -x -k MacSW-*-macOS.zip .
       - name: Exercise fresh bootstrap without CAD
         run: |
