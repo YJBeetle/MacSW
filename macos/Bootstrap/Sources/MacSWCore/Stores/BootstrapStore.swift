@@ -478,7 +478,9 @@ public final class BootstrapStore: ObservableObject {
                 wineboot,
                 log: paths.logs.appendingPathComponent("wineboot.log")
             )
-            guard bootCode == 0 else { throw bootstrapError("Wine 初始化失败（\(bootCode)）。") }
+            if let failure = Self.winebootFailure(reason: wineboot.terminationReason, status: bootCode) {
+                throw bootstrapError(failure)
+            }
             try prerequisites.prepareShortNameAliases(prefix: paths.bottle)
             desktopRedirections = try prerequisites.redirectDesktopFolders(prefix: paths.bottle)
             try await prerequisites.configureMono(prefix: paths.bottle)
@@ -702,6 +704,13 @@ public final class BootstrapStore: ObservableObject {
                 throw bootstrapError("安装输入位于待删除的容器内，请先移到容器外。")
             }
         }
+    }
+
+    static func winebootFailure(reason: Process.TerminationReason, status: Int32) -> String? {
+        if reason == .uncaughtSignal {
+            return "Wine 初始化进程被信号 \(status) 终止。"
+        }
+        return status == 0 ? nil : "Wine 初始化失败（退出码 \(status)）。"
     }
 
     private func bootstrapError(_ message: String) -> NSError {

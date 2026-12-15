@@ -4,6 +4,12 @@ import XCTest
 
 @MainActor
 final class BootstrapStoreLifecycleTests: XCTestCase {
+    func testWinebootReportsSignalSeparatelyFromExitCode() {
+        XCTAssertNil(BootstrapStore.winebootFailure(reason: .exit, status: 0))
+        XCTAssertEqual(BootstrapStore.winebootFailure(reason: .exit, status: 11), "Wine 初始化失败（退出码 11）。")
+        XCTAssertEqual(BootstrapStore.winebootFailure(reason: .uncaughtSignal, status: 11), "Wine 初始化进程被信号 11 终止。")
+    }
+
     private var sandbox: URL!
     private let fileManager = FileManager.default
 
