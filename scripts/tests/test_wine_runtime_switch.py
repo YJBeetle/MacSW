@@ -69,7 +69,7 @@ class WineRuntimeSwitchTests(unittest.TestCase):
     def switch_fixtures(self, *, probe_error=None):
         stack = contextlib.ExitStack()
         with stack:
-            for helper in ("check_switch_host", "require_idle", "verify_switch_app", "stop"):
+            for helper in ("check_switch_host", "require_idle", "verify_switch_app", "stop", "finish_fex_trial"):
                 stack.enter_context(patch.object(RUNTIME, helper))
             stack.enter_context(patch.object(RUNTIME.os, "sync"))
             stack.enter_context(patch.object(RUNTIME, "darwin_clone",
@@ -241,12 +241,32 @@ class WineRuntimeSwitchTests(unittest.TestCase):
                 RUNTIME.reset_after_removal(self.prefix)
         self.assertTrue(self.receipt.exists())
 
+    def test_fex_trial_waits_without_killing_and_requires_idle(self):
+        log = self.state / "migration.log"
+        with patch.object(RUNTIME, "verify_seal"), patch.object(RUNTIME, "run") as run, \
+                patch.object(RUNTIME, "require_idle") as idle:
+            RUNTIME.finish_fex_trial(self.contents, self.prefix, self.state, log)
+            run.assert_called_once_with(self.contents, self.prefix, ["-w"], log,
+                                        server=True, runtime="fex", workspace=self.state, timeout=30)
+            idle.assert_called_once_with(self.prefix)
+
+    def test_fex_drain_timeout_prevents_exchange_and_cleans_up(self):
+        with self.switch_fixtures(), patch.object(RUNTIME, "finish_fex_trial",
+                side_effect=RuntimeError("未正常退出")), patch.object(RUNTIME, "stop") as cleanup:
+            with self.assertRaisesRegex(RuntimeError, "未正常退出"):
+                RUNTIME.switch_runtime(self.contents, self.prefix, "fex")
+            cleanup.assert_called_once()
+            self.assertNotEqual(cleanup.call_args.args[1], self.prefix)
+        self.assertEqual(self.prefix.stat().st_ino, self.initial_inode)
+        self.assertEqual(RUNTIME.read_json(self.receipt), self.initial_receipt)
+        self.assert_clean()
+
     def test_fex_network_requires_real_transfer_and_successful_exit(self):
         trial = self.state / "trial"
         trial.mkdir()
         log = self.state / "migration.log"
         def run(contents, candidate, args, output, **kwargs):
-            stop.assert_called_once_with(contents, candidate, log, runtime="fex", workspace=trial)
+            stop.assert_called_once_with(contents, candidate, trial, log)
             if output == log:
                 self.assertEqual(args, [r"C:\windows\system32\reg.exe", "query",
                                         r"HKCR\SldWorks.Application\CLSID"])
@@ -255,12 +275,12 @@ class WineRuntimeSwitchTests(unittest.TestCase):
             self.assertEqual(args[1:4], ["-I", "-B", "-c"])
             self.assertEqual(kwargs, dict(runtime="fex", workspace=trial, timeout=23))
             output.write_bytes(subprocess.check_output([sys.executable, *args[1:]], timeout=10))
-        with patch.object(RUNTIME, "stop") as stop, patch.object(RUNTIME, "run", side_effect=run):
+        with patch.object(RUNTIME, "finish_fex_trial") as stop, patch.object(RUNTIME, "run", side_effect=run):
             with patch.object(RUNTIME, "time") as clock:
                 clock.monotonic.side_effect = [10, 17]
                 RUNTIME.probe_fex_network(self.contents, self.prefix, trial, log)
         output = trial / "network-probe.log"
-        with patch.object(RUNTIME, "stop"), patch.object(RUNTIME, "run") as launch:
+        with patch.object(RUNTIME, "finish_fex_trial"), patch.object(RUNTIME, "run") as launch:
             launch.side_effect = subprocess.TimeoutExpired(["private"], 30)
             with self.assertRaisesRegex(RuntimeError, "TimeoutExpired"):
                 RUNTIME.probe_fex_network(self.contents, self.prefix, trial, log)
@@ -275,7 +295,7 @@ class WineRuntimeSwitchTests(unittest.TestCase):
             self.assertNotIn("private", str(error.exception))
 
     def test_cold_fex_start_cannot_extend_network_deadline(self):
-        with patch.object(RUNTIME, "stop"), patch.object(RUNTIME, "run") as launch, patch.object(RUNTIME, "time") as clock:
+        with patch.object(RUNTIME, "finish_fex_trial"), patch.object(RUNTIME, "run") as launch, patch.object(RUNTIME, "time") as clock:
             clock.monotonic.side_effect = [10, 40]
             with self.assertRaisesRegex(RuntimeError, "原生会话启动超时"):
                 RUNTIME.probe_fex_network(self.contents, self.prefix, self.state, self.state / "migration.log")

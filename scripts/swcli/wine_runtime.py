@@ -862,8 +862,20 @@ print("received", flush=True)
 """
 
 
+def finish_fex_trial(contents, candidate, workspace, log):
+    # No interactive clients are allowed in the trial. Let Wine finish its
+    # services and flush the registry before starting another session.
+    verify_seal(contents)
+    try:
+        run(contents, candidate, ["-w"], log, server=True, runtime="fex",
+            workspace=workspace, timeout=30)
+    except subprocess.SubprocessError as error:
+        raise RuntimeError(f"FEX 试运行会话未正常退出（{type(error).__name__}），未切换容器。") from error
+    require_idle(candidate)
+
+
 def probe_fex_network(contents, candidate, workspace, log):
-    stop(contents, candidate, log, runtime="fex", workspace=workspace)
+    finish_fex_trial(contents, candidate, workspace, log)
     # Match App startup: a native Wine registry query initializes the fresh
     # session before its first emulated client. Share the original deadline.
     deadline = time.monotonic() + 30
@@ -1060,15 +1072,17 @@ def switch_runtime_locked(contents, prefix, runtime, *, update=False):
         try:
             boot(contents, candidate, log, runtime=runtime, workspace=workspace)
             probe_switch(contents, candidate, target, workspace, log)
+            if runtime == "fex":
+                finish_fex_trial(contents, candidate, workspace, log)
         except Exception as error:
             try:
                 stop(contents, candidate, log, runtime=runtime, workspace=workspace)
             except Exception as cleanup:
                 raise RuntimeError(f"{error}；临时 Wine 会话清理失败：{cleanup}") from error
             raise
-        else:
+        if runtime != "fex":
             stop(contents, candidate, log, runtime=runtime, workspace=workspace)
-        require_idle(candidate)
+            require_idle(candidate)
         if runtime == "fex" and wow64_registry(candidate / "system.reg") != fex_registry_entries():
             raise RuntimeError("探针结束后，FEX Wow64 注册项未按预期写入。")
         os.sync()
