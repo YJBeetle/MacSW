@@ -21,7 +21,9 @@ def listener(port):
     result = sp.run(["/usr/sbin/lsof", "-nP", f"-iTCP:{port}", "-sTCP:LISTEN", "-Fpcnt"],
                     capture_output=True, text=True, timeout=5)
     fields = result.stdout.splitlines()
-    return {"lsof": result.returncode, "wine_server": "cwineserver" in fields,
+    owners = [int(fields[i-1][1:]) for i, value in enumerate(fields)
+              if i and value == "cwineserver" and re.fullmatch(r"p\d+", fields[i-1])]
+    return {"lsof": result.returncode, "wine_server": "cwineserver" in fields, "owners": owners,
             "loopback": f"n{HOST}:{port}" in fields, "wildcard": f"n*:{port}" in fields,
             "family": [s[1:] for s in fields if s in ("tIPv4", "tIPv6")]}
 
@@ -96,6 +98,121 @@ def passed(row):
             and row.get("nc") == 0 and "accepted" in row["stages"])
 
 
+def save(report, row):
+    print(json.dumps(row), flush=True)
+    with report.open("a") as f:
+        print(json.dumps(row), file=f)
+
+
+def dual_passed(row):
+    only = row["mode"] == "only"
+    times = row["observed_ms"]
+    return (not row.get("error") and row.get("exit") == 0 and row.get("done")
+            and row.get("widths") == [row["bits"]] * (2 if row["mode"] == "parent" else 1)
+            and row.get("v6only") == int(only) and row.get("lsof") == 0
+            and row.get("wildcard") and "IPv6" in row.get("family", [])
+            and row.get("nc6") == 0 and "accepted-v6" in times
+            and (row.get("nc4") == 1 and "accepted-v4" not in times if only
+                 else row.get("nc4") == 0 and "accepted-v4" in times)
+            and all(k in times for k in ("entry", "winsock", "bind", "listen", "launcher-exit"))
+            and (row["mode"] != "parent" or "spawn" in times)
+            and (row["phase"] == "cold" or row.get("same_server"))
+            and times["listen"] < 90000)
+
+
+def dual(loader, env, work, arch, row):
+    output = work / "progress.txt"
+    start = time.monotonic()
+    observed = row["observed_ms"] = {}
+    def ms():
+        return round((time.monotonic() - start) * 1000)
+
+    with output.open("wb") as stdout:
+        proc = sp.Popen([loader, rf"C:\loopback-ci\{arch}.exe", row["mode"]],
+                        env=env, cwd=work, stdin=sp.DEVNULL, stdout=stdout, stderr=sp.DEVNULL)
+    observed["exec"] = ms()
+    try:
+        # Keep watching past launcher exit and the real 90 s deadline for evidence only.
+        while ms() < 105000:
+            if proc.poll() is not None:
+                observed.setdefault("launcher-exit", ms())
+            text = output.read_text(errors="replace")
+            lines = text.splitlines()
+            ticks = {}
+            for line in lines:
+                if match := re.fullmatch(r"time ([a-z0-9-]+) (\d+)", line):
+                    observed.setdefault(match[1], ms())
+                    ticks[match[1]] = int(match[2])
+                if re.fullmatch(r"failed [a-z0-9-]+ \d+|accept-timeout", line):
+                    row["error"] = line
+            if "entry" in ticks:
+                row["guest_ms"] = {name: t - ticks["entry"] for name, t in ticks.items()}
+            row["widths"] = [int(s.split()[1]) for s in lines if s in ("bits 32", "bits 64")]
+            row["done"] = "done" in lines
+            if row.get("error") or (row["done"] and proc.returncode is not None):
+                break
+            if proc.returncode is not None and (proc.returncode or row["mode"] != "parent"):
+                if not row["done"]:
+                    row["error"] = "incomplete"
+                break
+            ready = re.search(r"^ready (\d+)\r?\n", text, re.M)
+            if ready and "port" not in row:
+                port = row["port"] = int(ready[1])
+                row["v6only"] = next((int(s[-1]) for s in lines if s in ("v6only 0", "v6only 1")), None)
+                for family, host in [("4", HOST), ("6", "::1")]:
+                    # Probe IPv4 first, before lsof can hide an early connection failure.
+                    if family == "6":
+                        try:
+                            row.update(listener(port))
+                        except sp.TimeoutExpired:
+                            row["lsof"] = "timeout"
+                    observed["nc" + family] = ms()
+                    row["nc" + family] = sp.run(
+                        ["/usr/bin/nc", "-z", "-w", "1", host, str(port)],
+                        capture_output=True, timeout=4).returncode
+                observed["checked"] = ms()
+            time.sleep(0.02)
+        else:
+            row["error"] = "timeout"
+    finally:
+        if proc.poll() is None:
+            try:
+                proc.wait(timeout=2)
+            except sp.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=5)
+        row["exit"] = proc.returncode
+        row["seconds"] = round(time.monotonic() - start, 3)
+
+
+def idle(env, prefix):
+    sp.run([env["WINESERVER"], "-w"], env=env, timeout=60, check=True)
+    wine.require_server_idle(prefix)
+
+
+def dual_matrix(loader, env, prefix, work, arch, engine, bits, report):
+    ok = True
+    for kind in ("dual", "parent"):
+        idle(env, prefix)
+        owner = None
+        for phase, mode in [("cold", kind), ("warm", kind), ("control", "only")]:
+            if phase == "control" and kind == "parent":
+                continue
+            row = dict(engine=engine, bits=bits, mode=mode, phase=phase)
+            try:
+                dual(loader, env, work, arch, row)
+            except (OSError, sp.TimeoutExpired) as exc:
+                row["error"] = type(exc).__name__
+            if phase == "cold":
+                owner = row.get("owners")
+            else:
+                row["same_server"] = bool(owner and owner == row.get("owners"))
+            row["passed"] = bool(dual_passed(row))
+            save(report, row)
+            ok &= row["passed"]
+    return ok
+
+
 def probe(contents, prefix, engine, binaries, report):
     env = wine.environment(contents, prefix, engine)
     env["WINE_MONO_AOT"] = "interp"
@@ -110,6 +227,7 @@ def probe(contents, prefix, engine, binaries, report):
             if wine.pe_machine(exe) != machine:
                 raise ValueError("Unexpected PE architecture")
             shutil.copy2(exe, work / exe.name)
+            ok &= dual_matrix(loader, env, prefix, work, arch, engine, bits, report)
             for mode in ("mac-to-wine", "wine-to-mac"):
                 row = dict(engine=engine, bits=bits, mode=mode)
                 start = time.monotonic()
@@ -119,13 +237,10 @@ def probe(contents, prefix, engine, binaries, report):
                     row["error"] = type(exc).__name__
                 row["seconds"] = round(time.monotonic() - start, 3)
                 row["passed"] = bool(passed(row))
-                print(json.dumps(row), flush=True)
-                with report.open("a") as f:
-                    print(json.dumps(row), file=f)
+                save(report, row)
                 ok &= row["passed"]
     finally:
-        sp.run([env["WINESERVER"], "-w"], env=env, timeout=60, check=True)
-        wine.require_server_idle(prefix)
+        idle(env, prefix)
         shutil.rmtree(work)
     return ok
 
@@ -161,7 +276,9 @@ def main(contents, binaries, report):
         prefix = root / "bottle"
         for engine in ("rosetta", "fex"):
             print("Initializing", engine, flush=True)
+            start = time.monotonic()
             initialize(contents, prefix, engine)
+            save(report, dict(engine=engine, phase="initialize", seconds=round(time.monotonic() - start, 3)))
             ok &= probe(contents, prefix, engine, binaries, report)
     return 0 if ok else 1
 

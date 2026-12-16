@@ -1,5 +1,6 @@
-/* Test only ephemeral IPv4 loopback sockets in this runner. */
+/* Only connect to loopback. Use ephemeral ports, never read or serve remote data. */
 #include <winsock2.h>
+#include <ws2tcpip.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -36,6 +37,66 @@ static SOCKET accept_one(SOCKET listener)
     return peer;
 }
 
+static void mark(const char *name)
+{
+    printf("time %s %llu\n", name, (unsigned long long)GetTickCount64());
+}
+
+/* One AF_INET6 socket must actually accept both mapped v4 and native v6. */
+static void dual_listener(int only)
+{
+    struct sockaddr_in6 addr = {0};
+    int len = sizeof(addr);
+    DWORD value = only;
+    int size = sizeof(value);
+    SOCKET sock = socket(AF_INET6, SOCK_STREAM, IPPROTO_TCP);
+    check(sock != INVALID_SOCKET, "ipv6-socket");
+    check(!setsockopt(sock, IPPROTO_IPV6, IPV6_V6ONLY, (const char *)&value, size), "set-v6only");
+    check(!getsockopt(sock, IPPROTO_IPV6, IPV6_V6ONLY, (char *)&value, &size), "get-v6only");
+    printf("v6only %lu\n", (unsigned long)value);
+    addr.sin6_family = AF_INET6;
+    check(!bind(sock, (struct sockaddr *)&addr, len), "bind");
+    mark("bind");
+    check(!listen(sock, 4), "listen");
+    mark("listen");
+    check(!getsockname(sock, (struct sockaddr *)&addr, &len), "getsockname");
+    printf("ready %u\n", (unsigned)ntohs(addr.sin6_port));
+    for (int i = 0; i < (only ? 1 : 2); ++i) {
+        SOCKET peer = accept_one(sock);
+        len = sizeof(addr);
+        check(!getpeername(peer, (struct sockaddr *)&addr, &len), "peer");
+        closesocket(peer);
+        static const unsigned char mapped[] = {0,0,0,0,0,0,0,0,0,0,255,255,127,0,0,1};
+        if (!memcmp(&addr.sin6_addr, mapped, sizeof(mapped))) mark("accepted-v4");
+        else if (IN6_IS_ADDR_LOOPBACK(&addr.sin6_addr)) mark("accepted-v6");
+        else exit(6);
+    }
+    closesocket(sock);
+}
+
+/* Exercise a short-lived launcher. Observe the child independently of its exit. */
+static int spawn_child(void)
+{
+    char cmd[] = "probe.exe dual";
+    char path[MAX_PATH];
+    STARTUPINFOA si = {0};
+    PROCESS_INFORMATION pi = {0};
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESTDHANDLES;
+    si.hStdOutput = GetStdHandle(STD_OUTPUT_HANDLE);
+    si.hStdError = GetStdHandle(STD_ERROR_HANDLE);
+    si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+    if (!GetModuleFileNameA(NULL, path, MAX_PATH)) return 7;
+    mark("spawn");
+    if (!CreateProcessA(path, cmd, NULL, NULL, TRUE, 0, NULL, NULL, &si, &pi)) {
+        printf("failed spawn %lu\n", (unsigned long)GetLastError());
+        return 8;
+    }
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     WSADATA data;
@@ -44,7 +105,16 @@ int main(int argc, char **argv)
     setvbuf(stdout, NULL, _IONBF, 0);
     printf("bits %u\n", (unsigned)(8 * sizeof(void *)));
     if (argc != 2) return 3;
+    if (!strcmp(argv[1], "parent")) return spawn_child();
+    mark("entry");
     if (WSAStartup(MAKEWORD(2, 2), &data)) return 4;
+    mark("winsock");
+    if (!strcmp(argv[1], "dual") || !strcmp(argv[1], "only")) {
+        dual_listener(!strcmp(argv[1], "only"));
+        WSACleanup();
+        puts("done");
+        return 0;
+    }
     addr.sin_family = AF_INET;
     addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     SOCKET sock = stream();
