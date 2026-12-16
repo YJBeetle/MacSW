@@ -34,7 +34,7 @@ NSUnbufferedIO=YES swift test \
 (
     cd "${WORKSPACE_ROOT}/Dependencies/SWCLI"
     case "${MACSW_SWCLI_TESTS:-full}" in
-        full) PYTHONPATH="$PWD/src" python3 -m unittest discover -s tests -p 'test_*.py' ;;
+        full) bash "${WORKSPACE_ROOT}/scripts/ci/test-swcli-full.sh" ;;
         host)
             PYTHONPATH="$PWD/src:$PWD/tests" python3 -m unittest \
                 test_installed_command test_cli test_protocol test_secure_transport \

@@ -81,9 +81,35 @@ class RuntimeWorkflowTests(unittest.TestCase):
         common, modes = bootstrap.split('case "${MACSW_SWCLI_TESTS:-full}" in')
         for command in ("scripts/test_swcli_launcher.sh", "scripts/tests", "swift test"):
             self.assertIn(command, common)
-        self.assertIn("unittest discover -s tests", modes)
+        self.assertIn("scripts/ci/test-swcli-full.sh", modes.split("host)", 1)[0])
         for name in ("test_cli", "test_mcp", "test_daemon", "test_runtime_sets"):
             self.assertIn(name, modes.split("host)", 1)[1])
+
+    def test_full_swcli_ignores_parent_push_and_preserves_failures(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            runner = root / "scripts/ci/run-portable-tests.py"
+            runner.parent.mkdir(parents=True)
+            runner.write_text(
+                "import os, sys\n"
+                "assert 'GITHUB_EVENT_NAME' not in os.environ\n"
+                "assert os.environ['PYTHONPATH'] == os.path.join(os.getcwd(), 'src')\n"
+                "print('detail from runner', file=sys.stderr)\n"
+                "print('Ran 3 tests in 1.0s\\nOK (skipped=1)\\nRan 2 tests in 2.0s\\nOK')\n"
+                "sys.exit(int(os.environ['RUNNER_RESULT']))\n")
+            for code in (0, 9):
+                result = subprocess.run(
+                    ["bash", PROJECT / "scripts/ci/test-swcli-full.sh"], cwd=root,
+                    env=dict(os.environ, GITHUB_REF="refs/heads/master", GITHUB_EVENT_NAME="push",
+                             RUNNER_RESULT=str(code), TMPDIR=directory), capture_output=True, text=True)
+                self.assertEqual(result.returncode, code, result.stderr)
+                self.assertEqual(list(root.glob("macsw-swcli-tests.*")), [])
+                if code:
+                    self.assertIn("detail from runner", result.stderr)
+                else:
+                    self.assertNotIn("detail from runner", result.stdout + result.stderr)
+                    self.assertEqual(result.stdout.splitlines(),
+                                     ["Ran 3 tests in 1.0s", "OK (skipped=1)", "Ran 2 tests in 2.0s", "OK"])
 
     def test_official_actions_use_node24_versions_and_keep_archive_layout(self):
         actions = {
