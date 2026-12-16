@@ -34,3 +34,4 @@ both	0032-wbemprox-report-ip-enabled.patch	wbemprox
 both	0033-wined3d-clear-defined-drawable.patch	wined3d
 fex	0035-dnsapi-lazy-hostinfo.patch	dnsapi
 fex	0036-native-local-resolver.patch	dnsapi,ws2_32
+fex	0037-winemac-use-bundle-name-for-app-menu.patch	winemac.drv

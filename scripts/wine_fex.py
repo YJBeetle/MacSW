@@ -56,6 +56,7 @@ LOADER = f"{UNIX}/wine.app"
 LOADER_BIN = f"{LOADER}/Contents/MacOS/wine"
 PROFILE = f"{LOADER}/Contents/embedded.provisionprofile"
 LOADER_ID = "com.yjbeetle.macsw.winearm64lab.loader"
+LOADER_NAME = "MacSW"
 CAPABILITY = "com.apple.developer.cross-architecture-support"
 TEAM = "com.apple.developer.team-identifier"
 APP = "com.apple.application-identifier"
@@ -129,6 +130,12 @@ def runtime_info(runtime):
     return plistlib.loads(info.read_bytes())
 
 
+def brand_loader(runtime):
+    info = runtime_info(runtime)
+    info.update(CFBundleIdentifier=LOADER_ID, CFBundleName=LOADER_NAME, CFBundleDisplayName=LOADER_NAME)
+    (runtime / LOADER / "Contents/Info.plist").write_bytes(plistlib.dumps(info))
+
+
 def native_arm64(path):
     with path.open("rb") as stream:
         return stream.read(8) == bytes.fromhex("cffaedfe0c000001")
@@ -169,6 +176,8 @@ def verify_payload(app):
     info = runtime_info(runtime)
     if info.get("CFBundleIdentifier") != LOADER_ID or info.get("CFBundleExecutable") != "wine":
         raise RuntimeError("Unexpected FEX loader bundle identity")
+    if any(info.get(key) != LOADER_NAME for key in ("CFBundleName", "CFBundleDisplayName")):
+        raise RuntimeError("Unexpected FEX loader display name")
     require_file(app / SOURCE_NOTICE)
     if digest(require_file(app / LICENSE)) != FEX_LICENSE_SHA256:
         raise RuntimeError("Bundled FEX license checksum mismatch")
@@ -311,9 +320,7 @@ def stage(app, dist, work):
         subprocess.run([toolchain_bin / "x86_64-w64-mingw32-clang",
                         "-Os", "-o", runtime / "probe-x64.exe", EXPERIMENT / "probe-x64.c"],
                        check=True, env=environment)
-        info = runtime_info(runtime)
-        info["CFBundleIdentifier"] = LOADER_ID
-        (runtime / LOADER / "Contents/Info.plist").write_bytes(plistlib.dumps(info))
+        brand_loader(runtime)
         # Provisioning arrives only in the protected signing step. A profile
         # carried by an input archive is outside that trust boundary.
         if (runtime / PROFILE).exists() or (runtime / PROFILE).is_symlink():

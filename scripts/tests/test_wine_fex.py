@@ -89,7 +89,14 @@ class FEXPackagingTests(unittest.TestCase):
         self.put(source, b"source")
         self.put(license_file, b"license")
         self.put(self.runtime / wine_fex.LOADER / "Contents/Info.plist", plistlib.dumps({
-            "CFBundleIdentifier": wine_fex.LOADER_ID, "CFBundleExecutable": "wine"}))
+            "CFBundleIdentifier": "org.winehq.wine", "CFBundleExecutable": "wine",
+            "CFBundleName": "Wine", "LSUIElement": "1"}))
+        wine_fex.brand_loader(self.runtime)
+        info = wine_fex.runtime_info(self.runtime)
+        self.assertEqual(info, {
+            "CFBundleIdentifier": wine_fex.LOADER_ID, "CFBundleExecutable": "wine",
+            "CFBundleName": "MacSW", "CFBundleDisplayName": "MacSW", "LSUIElement": "1",
+        })
         modules = {}
         for key, relative in wine_fex.MODULES.items():
             data = b"test payload"

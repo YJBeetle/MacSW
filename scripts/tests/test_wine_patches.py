@@ -12,7 +12,7 @@ class PatchPlanTests(unittest.TestCase):
         rosetta, fex = (patches.plan(r) for r in ("rosetta", "fex"))
         x, arm = ({path.name[:4] for path, _ in entries} for entries in (rosetta, fex))
         self.assertEqual(x - arm, {"0001", "0015", "0019"})
-        self.assertEqual(arm - x, {"0035", "0036"})
+        self.assertEqual(arm - x, {"0035", "0036", "0037"})
         outputs = {"lib/wine/" + path for _, modules in fex for module in modules
                    for path in patches.outputs("fex", module)}
         # FEX rebuilds upstream wineboot even when no downstream patch touches it.

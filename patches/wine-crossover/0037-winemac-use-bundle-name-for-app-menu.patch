@@ -1,0 +1,24 @@
+--- a/dlls/winemac.drv/cocoa_app.m
++++ b/dlls/winemac.drv/cocoa_app.m
+@@ -230,4 +230,5 @@
+             NSMenu* submenu;
+             NSString* bundleName;
++            NSString* appMenuTitle;
+             NSString* title;
+             NSMenuItem* item;
+@@ -247,6 +248,7 @@
+
+             // Application menu
+-            submenu = [[[NSMenu alloc] initWithTitle:WineLocalizedString(STRING_MENU_WINE)] autorelease];
+             bundleName = [[NSBundle mainBundle] objectForInfoDictionaryKey:(NSString*)kCFBundleNameKey];
++            appMenuTitle = [bundleName length] ? bundleName : WineLocalizedString(STRING_MENU_WINE);
++            submenu = [[[NSMenu alloc] initWithTitle:appMenuTitle] autorelease];
+
+             if ([bundleName length])
+@@ -274,5 +276,5 @@
+             [item setKeyEquivalentModifierMask:NSEventModifierFlagCommand | NSEventModifierFlagOption];
+             item = [[[NSMenuItem alloc] init] autorelease];
+-            [item setTitle:WineLocalizedString(STRING_MENU_WINE)];
++            [item setTitle:appMenuTitle];
+             [item setSubmenu:submenu];
+             [mainMenu addItem:item];
