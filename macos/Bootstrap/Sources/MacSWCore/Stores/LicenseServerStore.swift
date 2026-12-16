@@ -293,9 +293,7 @@ public final class LicenseServerStore: ObservableObject {
         let serverLog = paths.logs.appendingPathComponent("flexnet.log")
         let launchLog = paths.logs.appendingPathComponent("flexnet-launch.log")
         try FileManager.default.createDirectory(at: paths.logs, withIntermediateDirectories: true)
-        let arguments = try await Self.launchArguments(
-            engine: engine, paths: paths, installation: installation, log: serverLog,
-            windowsPath: { try await self.wine.windowsPath(for: $0, prefix: self.paths.bottle) })
+        let arguments = Self.launchArguments(installation: installation, log: serverLog)
         try Task.checkCancellation()
         guard engine == WineEngine.selected(prefix: paths.bottle) else {
             throw storeError("容器运行时已切换，请重试。")
@@ -327,19 +325,11 @@ public final class LicenseServerStore: ObservableObject {
         statusMessage = "FlexNet 正在运行（端口 \(installation.port)）。"
     }
 
-    static func launchArguments(
-        engine: WineEngine, paths: AppPaths, installation: ManagedFlexNetInstallation, log: URL,
-        windowsPath: (URL) async throws -> String
-    ) async throws -> [String] {
-        if engine == .fex {
-            // Direct Windows executable path avoids the Unix-path shell launch.
-            // Only the log lives outside drive_c. CI maps its root to M:, not necessarily Z:.
-            let base = AppPaths.managedFlexNetWindowsPath
-            return [base + #"\lmgrd.exe"#, "-c", base + "\\" + installation.licenseFile,
-                    "-l", try await windowsPath(log)]
-        }
-        return [paths.managedFlexNet.appendingPathComponent("lmgrd.exe").path,
-                "-c", paths.managedFlexNet.appendingPathComponent(installation.licenseFile).path,
+    static func launchArguments(installation: ManagedFlexNetInstallation, log: URL) -> [String] {
+        // Both runtimes share the same C: layout. Pass the host log as one argv element,
+        // including spaces, without a shell or a separate winepath process.
+        let base = AppPaths.managedFlexNetWindowsPath
+        return [base + #"\lmgrd.exe"#, "-c", base + "\\" + installation.licenseFile,
                 "-l", log.path]
     }
 
