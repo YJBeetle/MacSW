@@ -5,6 +5,8 @@ on:
     paths:
       - '.github/workflows/gai.yml'
       - 'scripts/ci/gai.*'
+      - 'scripts/ci/gai-build.sh'
+      - 'scripts/ci/0036-native-local-resolver.patch'
 
 permissions:
   contents: read
