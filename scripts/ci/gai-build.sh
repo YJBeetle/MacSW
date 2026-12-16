@@ -40,7 +40,7 @@ CFLAGS="-O2" LDFLAGS="-Wl,-headerpad_max_install_names" \
 
 make -j3 dlls/ws2_32/ws2_32.so dlls/dnsapi/dnsapi.so >"$work/build.log" 2>&1 || { tail -30 "$work/build.log"; exit 1; }
 cp dlls/ws2_32/ws2_32.so dlls/dnsapi/dnsapi.so "$target/helper/"
-clang -arch arm64 -O2 -Wall -Wextra -Werror -x c -DMACSW_RESOLVER_MAIN "$work/source/include/wine/macsw_local.h" -o "$target/helper/macsw-resolver"
+/usr/bin/clang -arch arm64 -O2 -Wall -Wextra -Werror -x c -DMACSW_RESOLVER_MAIN "$work/source/include/wine/macsw_local.h" -o "$target/helper/macsw-resolver"
 for module in "$target"/helper/*; do
     codesign --force --sign - "$module"
     codesign --verify --strict "$module"
