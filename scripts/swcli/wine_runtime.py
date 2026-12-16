@@ -68,6 +68,23 @@ D3D_MODULES = {
 }
 D3D_IDENTITY_KEYS = ("WineD3DInitialDrawableClearPatchSHA256", *D3D_MODULES)
 
+FEX_PE_MODULES = {
+    "FEXWinebootARM64SHA256": "lib/wine/aarch64-windows/wineboot.exe",
+    **{f"FEX{label}{cpu}SHA256": f"lib/wine/{arch}/{filename}"
+       for label, filename in (
+           ("COMBase", "combase.dll"),
+           ("Shell32", "shell32.dll"),
+           ("Comdlg32", "comdlg32.dll"),
+           ("Explorer", "explorer.exe"),
+           ("MSXML3", "msxml3.dll"),
+           ("User32", "user32.dll"),
+           ("Comctl32V6", "comctl32_v6.dll"),
+           ("Wbemprox", "wbemprox.dll"),
+           ("Dnsapi", "dnsapi.dll"),
+           ("WineD3D", "wined3d.dll"),
+       )
+       for cpu, arch in (("ARM64", "aarch64-windows"), ("X86", "i386-windows"))},
+}
 FEX_MODULES = {
     "FEXLoaderSHA256": "lib/wine/aarch64-unix/wine.app/Contents/MacOS/wine",
     "FEXWineSHA256": "bin/wine",
@@ -80,11 +97,7 @@ FEX_MODULES = {
     "FEXProbeX64SHA256": "probe-x64.exe",
     "FEXMonoMSISHA256": "share/wine/mono/wine-mono-{FEXMonoVersion}-arm64.msi",
     "FEXMonoDLLSHA256": "share/wine/mono/wine-mono-{FEXMonoVersion}/bin/libmono-2.0-arm64.dll",
-    "FEXDnsapiARM64SHA256": "lib/wine/aarch64-windows/dnsapi.dll",
-    "FEXDnsapiX86SHA256": "lib/wine/i386-windows/dnsapi.dll",
-    "FEXWinebootARM64SHA256": "lib/wine/aarch64-windows/wineboot.exe",
-    "FEXWineD3DARM64SHA256": "lib/wine/aarch64-windows/wined3d.dll",
-    "FEXWineD3DX86SHA256": "lib/wine/i386-windows/wined3d.dll",
+    **FEX_PE_MODULES,
 }
 FEX_IDENTITY_KEYS = ("FEXVersion", "FEXRuntimeSHA256", "FEXRuntimeSourceCommit", "FEXEmulatorVersion",
                      "FEXToolchainSHA256", "FEXPatchSHA256", "FEXMonoVersion", "FEXMonoRuntimeSHA256",
@@ -519,6 +532,27 @@ def windows_python_probe(script, *, isolated=False):
     return [r"C:\MacSW\Python311\python.exe", *flags, "-B", "-c", script]
 
 
+def fex_builtin_targets(prefix):
+    windows = prefix / "drive_c/windows"
+    for key, relative in FEX_PE_MODULES.items():
+        directory = "system32" if "ARM64" in key else "syswow64"
+        targets = [windows / directory / Path(relative).name]
+        if key == "FEXExplorerARM64SHA256":
+            targets.append(windows / "explorer.exe")
+        for target in targets:
+            if not target.parent.resolve().is_relative_to(prefix.resolve()):
+                raise RuntimeError("FEX 模块目标目录指向容器外部。")
+            yield key, target
+
+
+def verify_fex_builtins(prefix, values):
+    # Startup may refresh builtins after staging. Recheck the idle trial
+    # before committing the prefix swap, including the Windows explorer copy.
+    for key, target in fex_builtin_targets(prefix):
+        if target.is_symlink() or not target.is_file() or file_digest(target) != values[key]:
+            raise RuntimeError(f"FEX 试运行后模块与发布包不一致：{target.name}，未切换容器。")
+
+
 def boot(contents, prefix, log, *, runtime="rosetta", workspace=None):
     verify_seal(contents)
     values = identity(contents, runtime)
@@ -538,15 +572,9 @@ def boot(contents, prefix, log, *, runtime="rosetta", workspace=None):
     if runtime == "fex":
         stop(contents, prefix, log, **options)
         # Same-version upgrades may retain old builtins in system32.
-        for key, directory in (("FEXWinebootARM64SHA256", "system32"),
-                               ("FEXDnsapiARM64SHA256", "system32"),
-                               ("FEXDnsapiX86SHA256", "syswow64"),
-                               ("FEXWineD3DARM64SHA256", "system32"),
-                               ("FEXWineD3DX86SHA256", "syswow64")):
-            target = prefix / "drive_c/windows" / directory / Path(FEX_MODULES[key]).name
-            if not target.parent.resolve().is_relative_to(prefix):
-                raise RuntimeError("FEX 模块目标目录指向容器外部。")
-            stage_file(runtime_dir / FEX_MODULES[key], target)
+        verify_modules(runtime_dir, values, FEX_PE_MODULES)
+        for key, target in fex_builtin_targets(prefix):
+            stage_file(runtime_dir / FEX_PE_MODULES[key], target)
     mono_version = values["FEXMonoVersion" if runtime == "fex" else "MonoVersion"]
     mono = runtime_dir / f"share/wine/mono/wine-mono-{mono_version}"
     run(contents, prefix, [r"C:\windows\system32\reg.exe", "add", r"HKCU\Software\Wine\Mono",
@@ -1082,6 +1110,7 @@ def switch_runtime_locked(contents, prefix, runtime, *, update=False):
             probe_switch(contents, candidate, target, workspace, log)
             if runtime == "fex":
                 finish_fex_trial(contents, candidate, workspace, log)
+                verify_fex_builtins(candidate, values)
         except Exception as error:
             try:
                 stop(contents, candidate, log, runtime=runtime, workspace=workspace)

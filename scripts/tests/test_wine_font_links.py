@@ -8,13 +8,11 @@ PATCH = "0012-win32u-preserve-custom-font-links.patch"
 
 class FontLinkPatchTests(unittest.TestCase):
     def test_patch_is_built_cached_and_verified(self):
-        build = (PROJECT / 'scripts/build_winemac.sh').read_text()
+        series = (PROJECT / "patches/wine-crossover/series.tsv").read_text()
         package = (PROJECT / 'scripts/package_app.sh').read_text()
         verify = (PROJECT / 'scripts/verify_app.sh').read_text()
-        for script in (build, package, verify):
+        for script in (series, package, verify):
             self.assertIn(PATCH, script)
-        self.assertIn('${FONTLINK_PATCH_SHA256}', build.split('BUILD_KEY=', 1)[1].split('\n', 1)[0])
-        self.assertIn('git -C "${SOURCE_DIR}" apply --check "${FONTLINK_PATCH}"', build)
         for script in (package, verify):
             self.assertIn('WineFontLinkPatchSHA256', script)
             self.assertIn('WineInputModuleSHA256', script)

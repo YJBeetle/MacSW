@@ -8,13 +8,12 @@ PATCH_NAME = "0010-comctl32-treeview-image-spacing.patch"
 
 class TreeViewLayoutTests(unittest.TestCase):
     def test_v6_module_is_built_cached_packaged_and_verified(self):
+        series = (PROJECT / "patches/wine-crossover/series.tsv").read_text()
         build = (PROJECT / "scripts/build_winemac.sh").read_text()
         package = (PROJECT / "scripts/package_app.sh").read_text()
         verify = (PROJECT / "scripts/verify_app.sh").read_text()
-        for script in (build, package, verify):
+        for script in (series, package, verify):
             self.assertIn(PATCH_NAME, script)
-        self.assertIn('${TREEVIEW_PATCH_SHA256}', build.split('BUILD_KEY=', 1)[1].split('\n', 1)[0])
-        self.assertIn('git -C "${SOURCE_DIR}" apply --check "${TREEVIEW_PATCH}"', build)
         self.assertIn('dlls/comctl32_v6/x86_64-windows/comctl32_v6.dll', build)
         self.assertIn('[ -f "${COMCTL32_V6_OUTPUT}" ]', build)
         self.assertIn('cp "${COMCTL32_V6_PATCH}" "${COMCTL32_V6_TARGET}"', package)

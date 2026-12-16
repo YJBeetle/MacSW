@@ -86,6 +86,10 @@ class WineRuntimeSwitchTests(unittest.TestCase):
         self.assertEqual((candidate / "drive_c/important.CAD").read_text(), "existing document")
         self.assertEqual(os.readlink(candidate / "dosdevices/c:"), "../drive_c")
         (candidate / "user.reg").write_text(runtime)
+        if runtime == "fex":
+            for key, target in RUNTIME.fex_builtin_targets(candidate):
+                target.parent.mkdir(exist_ok=True, parents=True)
+                target.write_bytes(key.encode())
 
     def assert_clean(self):
         self.assertFalse(self.pending.exists())
@@ -101,12 +105,16 @@ class WineRuntimeSwitchTests(unittest.TestCase):
         old = self.system32 / "wineboot.exe"
         old.write_bytes(b"old builtin")
         (self.system32.parent / "syswow64").mkdir()
-        dns = [(self.system32 / "dnsapi.dll", "FEXDnsapiARM64SHA256", 0xaa64),
-               (self.system32.parent / "syswow64/dnsapi.dll", "FEXDnsapiX86SHA256", 0x014c)]
-        for path, module, machine in dns:
+        builtins = []
+        for key_name, relative in RUNTIME.FEX_PE_MODULES.items():
+            arm = "ARM64" in key_name
+            folder = self.system32 if arm else self.system32.parent / "syswow64"
+            builtins.append((folder / Path(relative).name, key_name, 0xaa64 if arm else 0x014c))
+        builtins.append((self.system32.parent / "explorer.exe", "FEXExplorerARM64SHA256", 0xaa64))
+        for path, module, machine in builtins:
             self.assertEqual(wine_fex.MODULES[module], RUNTIME.FEX_MODULES[module])
             self.assertEqual(wine_fex.PE_MACHINES[wine_fex.MODULES[module]], machine)
-            path.write_bytes(b"old dnsapi")
+            path.write_bytes(b"old builtin")
         class QueryReached(Exception):
             pass
 
@@ -115,7 +123,7 @@ class WineRuntimeSwitchTests(unittest.TestCase):
                 self.assertEqual(Path(args[0]), RUNTIME.runtime_root(contents, "fex") / RUNTIME.FEX_MODULES[key])
                 return
             self.assertEqual(RUNTIME.file_digest(old), self.values[key])
-            for path, module, _ in dns:
+            for path, module, _ in builtins:
                 self.assertEqual(RUNTIME.file_digest(path), self.values[module])
             raise QueryReached()
 
@@ -146,6 +154,16 @@ class WineRuntimeSwitchTests(unittest.TestCase):
         self.assertEqual(RUNTIME.read_json(self.receipt), self.initial_receipt)
         self.assertEqual(RUNTIME.wow64_registry(self.prefix / "system.reg"), self.original_wow64)
         self.assertFalse((self.system32 / "libarm64ecfex.dll").exists())
+        self.assert_clean()
+
+    def test_wineboot_replacing_file_panel_aborts_before_swap(self):
+        def overwrite(contents, candidate, *args):
+            (candidate / "drive_c/windows/system32/comdlg32.dll").write_bytes(b"old builtin")
+
+        with self.switch_fixtures(probe_error=overwrite), self.assertRaisesRegex(RuntimeError, "comdlg32"):
+            RUNTIME.switch_runtime(self.contents, self.prefix, "fex")
+        self.assertEqual(self.prefix.stat().st_ino, self.initial_inode)
+        self.assertEqual(RUNTIME.read_json(self.receipt), self.initial_receipt)
         self.assert_clean()
 
     def test_probe_failure_retains_original_bottle_and_receipt(self):

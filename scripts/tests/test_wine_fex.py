@@ -32,18 +32,22 @@ class FEXPackagingTests(unittest.TestCase):
         source.mkdir(parents=True)
         patches.mkdir(parents=True)
         subprocess.run(["git", "init", "-q", str(root)], check=True)
-        target = source / "file"
+        (root / "scripts").mkdir()
+        (root / "scripts/wine_patches.py").write_bytes((PROJECT / "scripts/wine_patches.py").read_bytes())
+        (patches / "series.tsv").write_text("both\t0023.patch\tuser32\nfex\t0025.patch\tuser32\n")
+        target = source / "dlls/user32/file"
+        target.parent.mkdir(parents=True)
         target.write_text("original\n")
         (patches / "0023.patch").write_text(
-            "diff --git a/file b/file\n--- a/file\n+++ b/file\n@@ -1 +1 @@\n-original\n+first\n")
+            "diff --git a/dlls/user32/file b/dlls/user32/file\n--- a/dlls/user32/file\n+++ b/dlls/user32/file\n@@ -1 +1 @@\n-original\n+first\n")
         (patches / "0025.patch").write_text(
-            "--- a/file\n+++ b/file\n@@ -1 +1 @@\n-first\n+second\n")
+            "--- a/dlls/user32/file\n+++ b/dlls/user32/file\n@@ -1 +1 @@\n-first\n+second\n")
         script = (PROJECT / "scripts/experiments/wine-arm64/build-runtime.sh").read_text()
         patch_stage = script.split('tar -xf "$archive"', 1)[1].split("\n", 1)[1].split('cd "$work/build"', 1)[0]
         subprocess.run(["/bin/bash", "-euc", 'root="$1"; work="$2"\n' + patch_stage,
                         "patch-stage", str(root), str(source.parent)], check=True)
         self.assertEqual(target.read_text(), "second\n")
-        self.assertFalse((root / "file").exists())
+        self.assertFalse((root / "dlls/user32/file").exists())
 
     def put(self, path, contents):
         path.parent.mkdir(parents=True, exist_ok=True)

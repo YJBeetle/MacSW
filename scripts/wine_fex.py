@@ -9,7 +9,13 @@ import re
 import shutil
 import struct
 import subprocess
+import sys
 import tempfile
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import wine_patches
+sys.path.insert(0, str(Path(__file__).resolve().parent / "swcli"))
+from wine_runtime import FEX_PE_MODULES
 
 PROJECT = Path(__file__).resolve().parents[1]
 EXPERIMENT = PROJECT / "scripts/experiments/wine-arm64"
@@ -68,11 +74,7 @@ MODULES = {
     "FEXEmulatorX86SHA256": f"{PE}/libwow64fex.dll",
     "FEXProbeX64SHA256": "probe-x64.exe",
     "FEXMonoDLLSHA256": MONO_DLL,
-    "FEXDnsapiARM64SHA256": f"{PE}/dnsapi.dll",
-    "FEXDnsapiX86SHA256": "lib/wine/i386-windows/dnsapi.dll",
-    "FEXWinebootARM64SHA256": f"{PE}/wineboot.exe",
-    "FEXWineD3DARM64SHA256": f"{PE}/wined3d.dll",
-    "FEXWineD3DX86SHA256": "lib/wine/i386-windows/wined3d.dll",
+    **FEX_PE_MODULES,
 }
 SIGNED_MODULES = {key: relative for key, relative in MODULES.items()
                   if relative in EXECUTABLES or relative.startswith(UNIX + "/")}
@@ -88,9 +90,8 @@ IDENTITY = {
 }
 PE_MACHINES = {MODULES["FEXEmulatorAMD64SHA256"]: 0x8664, MODULES["FEXEmulatorX86SHA256"]: 0xaa64,
                MODULES["FEXProbeX64SHA256"]: 0x8664, MONO_DLL: 0xaa64,
-               MODULES["FEXDnsapiARM64SHA256"]: 0xaa64, MODULES["FEXDnsapiX86SHA256"]: 0x014c,
-               MODULES["FEXWinebootARM64SHA256"]: 0xaa64,
-               MODULES["FEXWineD3DARM64SHA256"]: 0xaa64, MODULES["FEXWineD3DX86SHA256"]: 0x014c}
+               **{path: 0xaa64 if "ARM64" in key else 0x014c
+                  for key, path in FEX_PE_MODULES.items()}}
 
 
 def digest(path):
@@ -108,9 +109,7 @@ def require_file(path):
 
 
 def patch_digest():
-    digest_list = "".join(f"{digest(path)}  {path.name}\n"
-                          for path in sorted((PROJECT / "patches/wine-crossover").glob("[0-9]*.patch")))
-    return hashlib.sha256(digest_list.encode()).hexdigest()
+    return wine_patches.digest(wine_patches.plan("fex"))
 
 
 def manifest_for(app):

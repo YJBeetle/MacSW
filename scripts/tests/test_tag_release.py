@@ -254,6 +254,8 @@ class VersionTagTests(unittest.TestCase):
         values = dict(previous, APP_VERSION="1.2.4", MACSW_TAG_RUNTIME_PROFILE="desktop-auto")
         for path, extra, hidden in [
                 ("docs/test.md", {}, False), ("macos/Bootstrap/Sources/MacSWApp/Menu.swift", {}, False),
+                ("scripts/wine_patches.py", {}, True), ("scripts/wine_fex.py", {}, True),
+                ("scripts/experiments/wine-arm64/build-runtime.sh", {}, True),
                 ("patches/wine-crossover/test.patch", {}, True), ("native/renderer.c", {}, True),
                 ("scripts/swcli/swcli", {}, True), ("Dependencies/SWCLI", {}, True),
                 ("config/versions.env", {"WINE_VERSION": "12.0"}, True),

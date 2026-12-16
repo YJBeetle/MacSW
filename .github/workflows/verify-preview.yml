@@ -120,7 +120,7 @@ jobs:
           SW_SERIAL_SOLIDWORKS: ${{ secrets.SW_SERIAL_SOLIDWORKS }}
           # Installation source stays conservative; SWCLI/App release identity
           # is filtered separately because it is redeployed from this run's App.
-          MACSW_INSTALLER_HASH: ${{ hashFiles('macos/Bootstrap/Sources/MacSWCore/**', 'macos/Bootstrap/Sources/MacSWCI/**', 'scripts/ci/cache-identity.py', 'scripts/ci/bottle-cache.py', 'scripts/build_winemac.sh', 'patches/wine-crossover/**') }}
+          MACSW_INSTALLER_HASH: ${{ hashFiles('macos/Bootstrap/Sources/MacSWCore/**', 'macos/Bootstrap/Sources/MacSWCI/**', 'scripts/ci/cache-identity.py', 'scripts/ci/bottle-cache.py', 'scripts/wine_patches.py', 'scripts/wine_fex.py', 'scripts/experiments/wine-arm64/build-runtime.sh', 'scripts/build_winemac.sh', 'patches/wine-crossover/**') }}
         run: |
           base_context="$(python3 scripts/ci/cache-identity.py installed-base)"
           echo "MACSW_BASE_CONTEXT=$base_context" >> "$GITHUB_ENV"

@@ -9,12 +9,10 @@ PATCH_NAME = "0008-winemac-bitmap-framebuffer.patch"
 
 class BitmapFramebufferTests(unittest.TestCase):
     def test_patch_is_built_cached_packaged_and_verified(self):
-        build = (PROJECT / "scripts/build_winemac.sh").read_text()
+        series = (PROJECT / "patches/wine-crossover/series.tsv").read_text()
         package = (PROJECT / "scripts/package_app.sh").read_text()
         verify = (PROJECT / "scripts/verify_app.sh").read_text()
-        self.assertIn(PATCH_NAME, build)
-        self.assertIn('${BITMAP_PATCH_SHA256}', build.split('BUILD_KEY=', 1)[1].split('\n', 1)[0])
-        self.assertIn('git -C "${SOURCE_DIR}" apply --check "${BITMAP_PATCH}"', build)
+        self.assertIn(PATCH_NAME, series)
         self.assertIn(PATCH_NAME, package)
         self.assertIn(PATCH_NAME, verify)
         for script in (package, verify):

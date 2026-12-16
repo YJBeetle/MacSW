@@ -12,13 +12,13 @@ PATCH = PROJECT / "patches/wine-crossover/0007-combase-wait-solidworks-registrat
 
 class WineCOMActivationTests(unittest.TestCase):
     def test_module_build_package_and_verification_are_connected(self):
+        series = (PROJECT / "patches/wine-crossover/series.tsv").read_text()
         build = (PROJECT / "scripts/build_winemac.sh").read_text()
         package = (PROJECT / "scripts/package_app.sh").read_text()
         verify = (PROJECT / "scripts/verify_app.sh").read_text()
+        self.assertIn(PATCH.name, series)
         workflow = (PROJECT / ".github/workflows/build-app.yml").read_text()
-        self.assertIn('git -C "${SOURCE_DIR}" apply --check "${COM_PATCH}"', build)
         self.assertIn("dlls/combase/x86_64-windows/combase.dll", build)
-        self.assertIn("${COM_PATCH_SHA256}:${SCRIPT_SHA256}", build)
         self.assertIn('[ -f "${COMBASE_OUTPUT}" ]', build)
         self.assertIn('cp "${COMBASE_PATCH}" "${COMBASE_TARGET}"', package)
         self.assertIn("lib/wine/x86_64-windows/combase.dll", package)

@@ -14,14 +14,13 @@ spec.loader.exec_module(probe)
 
 class PEMappingPatchTests(unittest.TestCase):
     def test_patched_ntdll_is_built_cached_packaged_and_checked(self):
+        series = (PROJECT / "patches/wine-crossover/series.tsv").read_text()
         build = (PROJECT/'scripts/build_winemac.sh').read_text()
         package = (PROJECT/'scripts/package_app.sh').read_text()
         verify = (PROJECT/'scripts/verify_app.sh').read_text()
-        for text in (build, package, verify):
+        for text in (series, package, verify):
             self.assertIn(PATCH, text)
-        self.assertIn('${PE_MAPPING_PATCH_SHA256}', build.split('BUILD_KEY=', 1)[1].split('\n', 1)[0])
         self.assertIn('[ -f "${NTDLL_OUTPUT}" ]', build)
-        self.assertIn('apply --check "${PE_MAPPING_PATCH}"', build)
         self.assertIn('dlls/ntdll/ntdll.so', build)
         self.assertIn('cp "${NTDLL_PATCH}" "${NTDLL_TARGET}"', package)
         self.assertIn("Print :WineNtdllModuleSHA256", verify)

@@ -45,7 +45,8 @@ def needs_hidden(paths, previous, current):
            if key.startswith(("WINE_", "SWCLI_", "MONO_", "STDOLE_"))):
         return True
     return any(path.startswith(("Dependencies/SWCLI", "patches/", "native/", "scripts/swcli/",
-                                "scripts/build_wine", "scripts/package_", "scripts/ci/verify-runtime.py",
+                                "scripts/build_wine", "scripts/wine_patches.py", "scripts/wine_fex.py",
+                                "scripts/experiments/wine-arm64/build-runtime.sh", "scripts/package_", "scripts/ci/verify-runtime.py",
                                 "scripts/ci/verify-release-model.py", "macos/Bootstrap/Sources/MacSWCore/",
                                 "macos/Bootstrap/Sources/MacSWCIRuntime/"))
                or re.search(r"renderer|opengl|swclidaemon", path, re.I) for path in paths)

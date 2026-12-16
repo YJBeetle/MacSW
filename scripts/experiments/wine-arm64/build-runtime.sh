@@ -44,13 +44,7 @@ mkdir "$work/source" "$work/build"
 tar -xf "$archive" -C "$work/source" --strip-components=1
 LC_ALL=C
 export LC_ALL
-# Packaging stages Wine inside the MacSW checkout. Without a separate root
-# git apply silently skips "diff --git" paths outside the staging prefix.
-git -C "$work/source" init -q
-for patch in "$root"/patches/wine-crossover/[0-9]*.patch; do
-    git -C "$work/source" apply --check "$patch"
-    git -C "$work/source" apply "$patch"
-done
+python3 "$root/scripts/wine_patches.py" fex apply "$work/source"
 
 cd "$work/build"
 export MACOSX_DEPLOYMENT_TARGET=27.0
@@ -72,10 +66,11 @@ CFLAGS="-O2" LDFLAGS="-Wl,-headerpad_max_install_names" \
     ac_cv_lib_soname_vulkan=libvulkan.1.dylib
 
 # Keep the SW UI, XML save path and WMI adapter handling in sync with master.
-pe_modules=(msxml3 user32 comctl32_v6 wbemprox wined3d dnsapi)
+pe_modules=(msxml3 user32 comctl32_v6 wbemprox wined3d dnsapi combase shell32 comdlg32)
 wineboot=programs/wineboot/aarch64-windows/wineboot.exe
 targets=(dlls/winemac.drv/winemac.so dlls/win32u/win32u.so "$wineboot")
 for arch in aarch64-windows i386-windows; do
+    targets+=("programs/explorer/$arch/explorer.exe")
     for module in "${pe_modules[@]}"; do
         targets+=("dlls/$module/$arch/$module.dll")
     done
@@ -104,13 +99,18 @@ for source in dlls/winemac.drv/winemac.so dlls/win32u/win32u.so; do
 done
 
 for arch in aarch64-windows i386-windows; do
-    for module in "${pe_modules[@]}"; do
+    for module in "${pe_modules[@]}" explorer; do
         source="dlls/$module/$arch/$module.dll"
+        if [[ "$module" == explorer ]]; then
+            source="programs/explorer/$arch/explorer.exe"
+        fi
         if [[ "$arch" == aarch64-windows ]]; then
             /usr/bin/file "$source" | grep -q 'PE32+ executable.*Aarch64'
         else
             /usr/bin/file "$source" | grep -q 'PE32 executable.*Intel 80386'
         fi
-        cp "$source" "$wine/lib/wine/$arch/$module.dll"
+        cp "$source" "$wine/lib/wine/$arch/${source##*/}"
     done
 done
+
+python3 "$root/scripts/wine_patches.py" fex verify "$wine/lib/wine" "$work/build"

@@ -12,15 +12,13 @@ PATCH = "0033-wined3d-clear-defined-drawable.patch"
 
 class WineInitialDrawableTests(unittest.TestCase):
     def test_build_and_manifest_include_both_architectures(self):
+        series = (ROOT / "patches/wine-crossover/series.tsv").read_text()
         build, package, verify = (
             (ROOT / "scripts" / script).read_text()
             for script in ("build_winemac.sh", "package_app.sh", "verify_app.sh")
         )
-        for script in (build, package, verify):
+        for script in (series, package, verify):
             self.assertIn(PATCH, script)
-        self.assertIn('${INITIAL_DRAWABLE_CLEAR_PATCH_SHA256}', build.split("BUILD_KEY=", 1)[1].splitlines()[0])
-        self.assertIn('apply --check "${INITIAL_DRAWABLE_CLEAR_PATCH}"', build)
-        self.assertIn('apply "${INITIAL_DRAWABLE_CLEAR_PATCH}"', build)
         for arch, key in (("x86_64-windows", "WineD3DX64ModuleSHA256"),
                           ("i386-windows", "WineD3DX86ModuleSHA256")):
             self.assertIn(f"dlls/wined3d/{arch}/wined3d.dll", build)

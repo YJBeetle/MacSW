@@ -7,15 +7,15 @@ PROJECT = Path(__file__).resolve().parents[2]
 
 class MSXMLSchemaPatchTests(unittest.TestCase):
     def test_module_is_built_cached_packaged_and_verified(self):
+        series = (PROJECT / "patches/wine-crossover/series.tsv").read_text()
         build = (PROJECT/'scripts/build_winemac.sh').read_text()
         package = (PROJECT/'scripts/package_app.sh').read_text()
         verify = (PROJECT/'scripts/verify_app.sh').read_text()
-        for script in (build, package, verify):
+        for script in (series, package, verify):
             self.assertIn('0014-msxml-schema-cache-namespace.patch', script)
+        for script in (build, package, verify):
             self.assertIn('msxml3.dll', script)
-        self.assertIn('${MSXML_SCHEMA_PATCH_SHA256}', build.split('BUILD_KEY=',1)[1].split('\n',1)[0])
         self.assertIn('[ -f "${MSXML3_OUTPUT}" ]', build)
-        self.assertIn('apply --check "${MSXML_SCHEMA_PATCH}"', build)
         self.assertIn('dlls/msxml3/x86_64-windows/msxml3.dll', build)
         for script in (package, verify):
             self.assertIn('WineMSXMLSchemaPatchSHA256', script)

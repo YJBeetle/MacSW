@@ -19,16 +19,12 @@ def postimage():
 
 class SoftwareRendererTests(unittest.TestCase):
     def test_patch_is_built_cached_packaged_and_verified_after_bitmap_patch(self):
-        build = (PROJECT / "scripts/build_winemac.sh").read_text()
+        series = (PROJECT / "patches/wine-crossover/series.tsv").read_text()
         package = (PROJECT / "scripts/package_app.sh").read_text()
         verify = (PROJECT / "scripts/verify_app.sh").read_text()
         workflow = (PROJECT / ".github/workflows/build-app.yml").read_text()
-        self.assertIn(PATCH_NAME, build)
-        key = build.split("BUILD_KEY=", 1)[1].split("\n", 1)[0]
-        self.assertIn("${SOFTWARE_RENDERER_PATCH_SHA256}", key)
-        self.assertIn('git -C "${SOURCE_DIR}" apply --check "${SOFTWARE_RENDERER_PATCH}"', build)
-        self.assertLess(build.index('apply "${BITMAP_PATCH}"'),
-                        build.index('apply "${SOFTWARE_RENDERER_PATCH}"'))
+        self.assertIn(PATCH_NAME, series)
+        self.assertLess(series.index("0008-"), series.index(PATCH_NAME))
         for script in (package, verify):
             self.assertIn(PATCH_NAME, script)
             self.assertIn("WineMacSoftwareRendererPatchSHA256", script)
