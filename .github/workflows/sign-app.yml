@@ -368,35 +368,35 @@ jobs:
 
       - name: Verify signed Rosetta CAD runtime
         run: |
-          .venv/bin/python scripts/ci/verify-runtime.py --app "$MACSW_CI_APP" \
+          python3 -I -B scripts/ci/runtime-timeline.py "$RUNNER_TEMP/MacSW-runtime/evidence/runtime-timeline.log" rosetta .venv/bin/python scripts/ci/verify-runtime.py --app "$MACSW_CI_APP" \
             --profile visible-release --architecture rosetta \
             --evidence "$RUNNER_TEMP/MacSW-runtime/evidence/signed-rosetta"
 
       - name: Switch to FEX and verify signed CAD runtime
         run: |
           root="$RUNNER_TEMP/MacSW-runtime"
-          "$root/ci-helpers/MacSWCI" cleanup
+          python3 -I -B scripts/ci/runtime-timeline.py "$RUNNER_TEMP/MacSW-runtime/evidence/runtime-timeline.log" before-fex-cleanup "$root/ci-helpers/MacSWCI" cleanup
           contents="$MACSW_CI_APP/Contents"
           prefix="$root/app-support/bottle"
           python="$contents/Resources/SWCLI/runtime/PythonNative/bin/python3"
           runtime="$contents/Resources/SWCLI/bin/wine_runtime.py"
-          python3 -I -B scripts/ci/watch-fex-switch.py "$contents" \
+          python3 -I -B scripts/ci/runtime-timeline.py "$RUNNER_TEMP/MacSW-runtime/evidence/runtime-timeline.log" switch-fex python3 -I -B scripts/ci/watch-fex-switch.py "$contents" \
             "$python" -I -B "$runtime" switch-fex --contents "$contents" --prefix "$prefix"
           test "$("$python" -I -B "$runtime" selected-runtime --contents "$contents" --prefix "$prefix")" = fex
-          .venv/bin/python scripts/ci/verify-runtime.py --app "$MACSW_CI_APP" \
+          python3 -I -B scripts/ci/runtime-timeline.py "$RUNNER_TEMP/MacSW-runtime/evidence/runtime-timeline.log" fex .venv/bin/python scripts/ci/verify-runtime.py --app "$MACSW_CI_APP" \
             --profile visible-release --architecture fex --evidence "$root/evidence/signed-fex"
 
       - name: Verify rollback and signed archive integrity
         run: |
           root="$RUNNER_TEMP/MacSW-runtime"
-          "$root/ci-helpers/MacSWCI" cleanup
+          python3 -I -B scripts/ci/runtime-timeline.py "$RUNNER_TEMP/MacSW-runtime/evidence/runtime-timeline.log" before-rollback-cleanup "$root/ci-helpers/MacSWCI" cleanup
           contents="$MACSW_CI_APP/Contents"
           prefix="$root/app-support/bottle"
           python="$contents/Resources/SWCLI/runtime/PythonNative/bin/python3"
           runtime="$contents/Resources/SWCLI/bin/wine_runtime.py"
-          "$python" -I -B "$runtime" switch-rosetta --contents "$contents" --prefix "$prefix"
+          python3 -I -B scripts/ci/runtime-timeline.py "$RUNNER_TEMP/MacSW-runtime/evidence/runtime-timeline.log" rollback "$python" -I -B "$runtime" switch-rosetta --contents "$contents" --prefix "$prefix"
           test "$("$python" -I -B "$runtime" selected-runtime --contents "$contents" --prefix "$prefix")" = rosetta
-          .venv/bin/python scripts/ci/verify-runtime.py --app "$MACSW_CI_APP" \
+          python3 -I -B scripts/ci/runtime-timeline.py "$RUNNER_TEMP/MacSW-runtime/evidence/runtime-timeline.log" rollback-smoke .venv/bin/python scripts/ci/verify-runtime.py --app "$MACSW_CI_APP" \
             --profile visible-smoke --architecture rosetta --evidence "$root/evidence/signed-rosetta-rollback"
           python3 -B scripts/sign_app.py verify --app "$MACSW_CI_APP" --team "$SIGNING_TEAM_ID"
           cd "$RUNNER_TEMP/macsw-signed-runtime-input"
@@ -410,7 +410,7 @@ jobs:
 
       - name: Clean up signed runtime bottle
         if: always() && steps.signed-runtime-root.outcome == 'success'
-        run: python3 scripts/ci/verify-runtime.py --cleanup-private
+        run: python3 -I -B scripts/ci/runtime-timeline.py "$RUNNER_TEMP/MacSW-runtime/evidence/runtime-timeline.log" cleanup python3 scripts/ci/verify-runtime.py --cleanup-private
 
       - name: Redact signed runtime evidence
         id: redact-signed-runtime
