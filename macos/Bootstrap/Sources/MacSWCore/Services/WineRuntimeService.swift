@@ -77,6 +77,7 @@ public enum WineRuntimeService {
         "FEXVersion", "FEXRuntimeSHA256", "FEXRuntimeSourceCommit", "FEXEmulatorVersion",
         "FEXToolchainSHA256", "FEXPatchSHA256", "FEXMonoVersion", "FEXMonoRuntimeSHA256",
         "FEXLoaderSHA256", "FEXWineSHA256", "FEXWineserverSHA256", "FEXNtdllSHA256",
+        "FEXWinsockSHA256", "FEXDnsUnixSHA256", "FEXLocalResolverSHA256",
         "FEXWin32uSHA256", "FEXWinemacSHA256", "FEXEmulatorAMD64SHA256", "FEXEmulatorX86SHA256",
         "FEXProbeX64SHA256", "FEXMonoMSISHA256", "FEXMonoDLLSHA256", "FEXWineD3DARM64SHA256",
         "FEXWineD3DX86SHA256", "FEXWinebootARM64SHA256", "FEXDnsapiARM64SHA256", "FEXDnsapiX86SHA256",

@@ -68,7 +68,9 @@ CFLAGS="-O2" LDFLAGS="-Wl,-headerpad_max_install_names" \
 # Keep the SW UI, XML save path and WMI adapter handling in sync with master.
 pe_modules=(msxml3 user32 comctl32_v6 wbemprox wined3d dnsapi combase shell32 comdlg32)
 wineboot=programs/wineboot/aarch64-windows/wineboot.exe
-targets=(dlls/winemac.drv/winemac.so dlls/win32u/win32u.so "$wineboot")
+native_modules=(dlls/winemac.drv/winemac.so dlls/win32u/win32u.so
+                dlls/ws2_32/ws2_32.so dlls/dnsapi/dnsapi.so)
+targets=("${native_modules[@]}" "$wineboot")
 for arch in aarch64-windows i386-windows; do
     targets+=("programs/explorer/$arch/explorer.exe")
     for module in "${pe_modules[@]}"; do
@@ -85,7 +87,7 @@ if [[ "$imports" != *"Symbol: gethostname "* || "$imports" == *"Symbol: getaddri
 fi
 cp "$wineboot" "$wine/lib/wine/aarch64-windows/wineboot.exe"
 
-for source in dlls/winemac.drv/winemac.so dlls/win32u/win32u.so; do
+for source in "${native_modules[@]}"; do
     name="${source##*/}"
     target="$wine/lib/wine/aarch64-unix/$name"
     /usr/bin/file "$source" | grep -q 'dynamically linked shared library arm64'
@@ -97,6 +99,12 @@ for source in dlls/winemac.drv/winemac.so dlls/win32u/win32u.so; do
     /usr/bin/codesign --force --sign - "$target"
     /usr/bin/codesign --verify --strict "$target"
 done
+
+resolver="$wine/lib/wine/aarch64-unix/macsw-resolver"
+/usr/bin/clang -arch arm64 -O2 -Wall -Wextra -Werror -DMACSW_RESOLVER_MAIN -x c \
+    "$work/source/include/wine/macsw_local.h" -o "$resolver"
+/usr/bin/codesign --force --sign - "$resolver"
+/usr/bin/codesign --verify --strict "$resolver"
 
 for arch in aarch64-windows i386-windows; do
     for module in "${pe_modules[@]}" explorer; do

@@ -62,12 +62,16 @@ APP = "com.apple.application-identifier"
 FOREIGN_LIBS = "com.apple.security.cs.disable-library-validation"
 SOURCE_NOTICE = "Contents/Resources/licenses/WineFEX/SOURCE.txt"
 LICENSE = "Contents/Resources/licenses/WineFEX/FEX-MIT.txt"
-EXECUTABLES = {"bin/wine": "wine", "bin/wineserver": "default", LOADER_BIN: "fex-loader"}
+EXECUTABLES = {"bin/wine": "wine", "bin/wineserver": "default", LOADER_BIN: "fex-loader",
+               f"{UNIX}/macsw-resolver": "default"}
 MODULES = {
     "FEXLoaderSHA256": LOADER_BIN,
     "FEXWineSHA256": "bin/wine",
     "FEXWineserverSHA256": "bin/wineserver",
     "FEXNtdllSHA256": f"{UNIX}/ntdll.so",
+    "FEXWinsockSHA256": f"{UNIX}/ws2_32.so",
+    "FEXDnsUnixSHA256": f"{UNIX}/dnsapi.so",
+    "FEXLocalResolverSHA256": f"{UNIX}/macsw-resolver",
     "FEXWin32uSHA256": f"{UNIX}/win32u.so",
     "FEXWinemacSHA256": f"{UNIX}/winemac.so",
     "FEXEmulatorAMD64SHA256": f"{PE}/libarm64ecfex.dll",

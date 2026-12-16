@@ -47,6 +47,12 @@ def digest(entries):
 
 
 def outputs(runtime, module):
+    if runtime == "fex" and module == "ws2_32":
+        yield "aarch64-unix/ws2_32.so"
+        yield "aarch64-unix/macsw-resolver"
+        return
+    if runtime == "fex" and module == "dnsapi":
+        yield "aarch64-unix/dnsapi.so"
     if module in NATIVE:
         yield ("aarch64-unix/" if runtime == "fex" else "") + NATIVE[module]
         return
@@ -68,7 +74,7 @@ def verify(runtime, entries, stage, build=None):
             target = stage / name
             if target.is_symlink() or not target.is_file() or not target.stat().st_size:
                 raise ValueError(f"{runtime}: missing patched {name}")
-            if build and module not in NATIVE:
+            if build and name.endswith((".dll", ".exe")):
                 folder = "programs" if name.endswith(".exe") else "dlls"
                 arch = Path(name).parent.name or "x86_64-windows"
                 source = build / folder / module / arch / target.name
