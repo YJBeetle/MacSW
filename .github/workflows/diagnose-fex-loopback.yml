@@ -1,0 +1,82 @@
+name: Wine loopback diagnostic
+on:
+  push:
+    branches: [diag/fex-loopback-030]
+    paths:
+      - '.github/workflows/diagnose-fex-loopback.yml'
+      - 'scripts/ci/loopback/**'
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  compile:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Build standalone x86 and x64 Windows probes
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install --no-install-recommends -y gcc-mingw-w64-i686-posix gcc-mingw-w64-x86-64-posix
+          mkdir probes
+          for arch in i686 x86_64; do
+            "${arch}-w64-mingw32-gcc-posix" -Os -Wall -Wextra -Werror -static -s \
+              scripts/ci/loopback/probe.c -o "probes/$arch.exe" -lws2_32
+          done
+          file probes/*.exe
+      - uses: actions/upload-artifact@v7
+        with:
+          name: loopback-probes
+          path: probes/*.exe
+          if-no-files-found: error
+          retention-days: 1
+
+  diagnose:
+    needs: compile
+    runs-on: ${{ vars.MACSW_FEX_RUNNER }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Check the same runner class as signed FEX acceptance
+        run: |
+          sw_vers
+          test "$(uname -m)" = arm64
+          test "$(sw_vers -productVersion | cut -d. -f1)" -ge 27
+          if ! /usr/bin/arch -x86_64 /usr/bin/true; then
+            sudo softwareupdate --install-rosetta --agree-to-license
+          fi
+      - uses: actions/download-artifact@v8
+        with:
+          name: loopback-probes
+          path: ${{ runner.temp }}/probes
+      # Diagnostic only. No CAD media, private fixtures, signing or publication.
+      - uses: actions/download-artifact@v8
+        with:
+          name: MacSW-Developer-ID-candidate-preview
+          github-token: ${{ github.token }}
+          run-id: '49677255662'
+          path: ${{ runner.temp }}/preview
+      - name: Verify original Build 24 from 6464595
+        run: |
+          cd "$RUNNER_TEMP/preview"
+          echo '5ef320e4f1a7b566dc1660c40b59e2bdd864efe48cc9a1604267ae2da016ffb0  MacSW-0.3.0-macOS-signed.zip' | shasum -a 256 -c -
+          ditto -x -k MacSW-0.3.0-macOS-signed.zip .
+          codesign --verify --strict --deep MacSW.app
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' MacSW.app/Contents/Info.plist)" = 24
+      - name: Compare Wine and macOS loopback in both directions
+        run: |
+          python3 -I -B scripts/ci/loopback/check.py "$RUNNER_TEMP/preview/MacSW.app/Contents" \
+            "$RUNNER_TEMP/probes" "$RUNNER_TEMP/loopback.jsonl"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: wine-loopback-results
+          path: ${{ runner.temp }}/loopback.jsonl
+          retention-days: 7
+          if-no-files-found: warn
