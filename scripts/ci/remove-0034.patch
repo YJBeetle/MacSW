@@ -1,0 +1,77 @@
+diff --git a/patches/wine-crossover/0034-wineboot-local-hostname.patch b/patches/wine-crossover/0034-wineboot-local-hostname.patch
+deleted file mode 100644
+index abbf7bc..0000000
+--- a/patches/wine-crossover/0034-wineboot-local-hostname.patch
++++ /dev/null
+@@ -1,28 +0,0 @@
+---- a/programs/wineboot/wineboot.c
+-+++ b/programs/wineboot/wineboot.c
+-@@ -849,22 +849,17 @@
+- /* create the ComputerName registry keys */
+- static void create_computer_name_keys(void)
+- {
+--    struct addrinfo hints = {0}, *res;
+--    char *dot, buffer[256], *name = buffer;
+-+    char buffer[256], *dot, *name = buffer;
+-     HKEY key, subkey;
+-
+-+    /* MacSW ARM64: use Wine's local hostname fallback directly. Waiting for
+-+     * canonical DNS here blocks every client of a newly started server. */
+-     if (gethostname( buffer, sizeof(buffer) )) return;
+--    hints.ai_flags = AI_CANONNAME | AI_DNS_ONLY;
+--    if (getaddrinfo( buffer, NULL, &hints, &res ) != 0)
+--        res = NULL;
+--    else if (res->ai_canonname && stricmp( res->ai_canonname, "localhost" ) != 0)
+--        name = res->ai_canonname;
+-     dot = strchr( name, '.' );
+-     if (dot) *dot++ = 0;
+-     else dot = name + strlen(name);
+-     SetComputerNameExA( ComputerNamePhysicalDnsDomain, dot );
+-     SetComputerNameExA( ComputerNamePhysicalDnsHostname, name );
+--    if (res) freeaddrinfo( res );
+-
+-     if (RegOpenKeyW( HKEY_LOCAL_MACHINE, L"System\\CurrentControlSet\\Control\\ComputerName", &key ))
+-         return;
+diff --git a/patches/wine-crossover/series.tsv b/patches/wine-crossover/series.tsv
+index 24d5074..aff4aff 100644
+--- a/patches/wine-crossover/series.tsv
++++ b/patches/wine-crossover/series.tsv
+@@ -32,6 +32,5 @@ both	0030-comctl32-paint-sw-lazy-property-pages.patch	comctl32_v6
+ both	0031-wbemprox-sw-empty-mac-address.patch	wbemprox
+ both	0032-wbemprox-report-ip-enabled.patch	wbemprox
+ both	0033-wined3d-clear-defined-drawable.patch	wined3d
+-fex	0034-wineboot-local-hostname.patch	wineboot
+ fex	0035-dnsapi-lazy-hostinfo.patch	dnsapi
+ fex	0036-native-local-resolver.patch	dnsapi,ws2_32
+diff --git a/scripts/experiments/wine-arm64/build-runtime.sh b/scripts/experiments/wine-arm64/build-runtime.sh
+index 1b3da17..c86380a 100755
+--- a/scripts/experiments/wine-arm64/build-runtime.sh
++++ b/scripts/experiments/wine-arm64/build-runtime.sh
+@@ -81,7 +81,7 @@ make -j"${MAKE_JOBS:-3}" "${targets[@]}"
+ 
+ /usr/bin/file "$wineboot" | grep -q 'PE32+ executable.*Aarch64'
+ imports="$(llvm-readobj --coff-imports "$wineboot")"
+-if [[ "$imports" != *"Symbol: gethostname "* || "$imports" == *"Symbol: getaddrinfo "* ]]; then
++if [[ "$imports" != *"Symbol: gethostname "* || "$imports" != *"Symbol: getaddrinfo "* ]]; then
+     echo "Unexpected ARM64 wineboot hostname imports" >&2
+     exit 1
+ fi
+diff --git a/scripts/tests/test_wine_patches.py b/scripts/tests/test_wine_patches.py
+index 54d053c..35ce452 100644
+--- a/scripts/tests/test_wine_patches.py
++++ b/scripts/tests/test_wine_patches.py
+@@ -12,10 +12,12 @@ class PatchPlanTests(unittest.TestCase):
+         rosetta, fex = (patches.plan(r) for r in ("rosetta", "fex"))
+         x, arm = ({path.name[:4] for path, _ in entries} for entries in (rosetta, fex))
+         self.assertEqual(x - arm, {"0001", "0015", "0019"})
+-        self.assertEqual(arm - x, {"0034", "0035", "0036"})
++        self.assertEqual(arm - x, {"0035", "0036"})
+         outputs = {"lib/wine/" + path for _, modules in fex for module in modules
+                    for path in patches.outputs("fex", module)}
+-        self.assertEqual({p for p in outputs if p.endswith((".dll", ".exe"))}, set(FEX_PE_MODULES.values()))
++        # FEX rebuilds upstream wineboot even when no downstream patch touches it.
++        self.assertEqual({p for p in outputs if p.endswith((".dll", ".exe"))},
++                         set(FEX_PE_MODULES.values()) - {FEX_PE_MODULES["FEXWinebootARM64SHA256"]})
+         self.assertLessEqual(outputs, set(FEX_MODULES.values()))
+         swift = (patches.ROOT.parents[1] / "macos/Bootstrap/Sources/MacSWCore/Services/WineRuntimeService.swift")
+         keys = swift.read_text().split("static let fexKeys = [")[1].split("]")[0]

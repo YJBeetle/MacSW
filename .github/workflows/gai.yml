@@ -1,0 +1,59 @@
+name: FEX cold start without patch 0034
+on:
+  push:
+    branches: [diag/fex-without-0034]
+    paths:
+      - '.github/workflows/gai.yml'
+      - 'scripts/ci/gai.*'
+      - 'scripts/ci/gai-build.sh'
+      - 'scripts/ci/remove-0034.patch'
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  compare:
+    if: github.repository == 'YJBeetle/MacSW' && github.ref == 'refs/heads/diag/fex-without-0034'
+    runs-on: ${{ vars.MACSW_FEX_RUNNER }}
+    timeout-minutes: 28
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Require hosted ARM64 runner
+        run: |
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$(uname -m)" = arm64
+          test "$(sw_vers -productVersion | cut -d. -f1)" -ge 27
+          sudo softwareupdate --install-rosetta --agree-to-license
+      - uses: actions/download-artifact@v8
+        with:
+          github-token: ${{ github.token }}
+          run-id: '49754814140'
+          artifact-ids: '16980979017'
+          merge-multiple: true
+          digest-mismatch: error
+          path: ${{ runner.temp }}/preview
+      - name: Verify signed preview 53
+        run: |
+          cd "$RUNNER_TEMP/preview"
+          shasum -a 256 -c MacSW-*-macOS-signed.zip.sha256
+          ditto -x -k MacSW-0.3.0-macOS-signed.zip .
+          codesign --verify --strict --deep MacSW.app
+          xcrun stapler validate MacSW.app
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' MacSW.app/Contents/Info.plist)" = 24
+
+      - name: Build FEX with the candidate change using its regular build script
+        run: |
+          git apply --check scripts/ci/remove-0034.patch
+          git apply scripts/ci/remove-0034.patch
+          test ! -e patches/wine-crossover/0034-wineboot-local-hostname.patch
+          test -f patches/wine-crossover/0035-dnsapi-lazy-hostinfo.patch
+          python3 -B -m unittest scripts.tests.test_wine_patches
+          brew install bison freetype
+          bash scripts/ci/gai-build.sh "$RUNNER_TEMP"
+      - name: Compare cold FEX and native IPv4 and IPv6 resolution
+        run: |
+          /usr/bin/clang -arch arm64 -Wall -Wextra -Werror scripts/ci/gai.c -o "$RUNNER_TEMP/native"
+          python3 -I -B scripts/ci/gai.py "$RUNNER_TEMP"
