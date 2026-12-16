@@ -81,7 +81,7 @@ make -j"${MAKE_JOBS:-3}" "${targets[@]}"
 
 /usr/bin/file "$wineboot" | grep -q 'PE32+ executable.*Aarch64'
 imports="$(llvm-readobj --coff-imports "$wineboot")"
-if [[ "$imports" != *"Symbol: gethostname "* || "$imports" == *"Symbol: getaddrinfo "* ]]; then
+if [[ "$imports" != *"Symbol: gethostname "* || "$imports" != *"Symbol: getaddrinfo "* ]]; then
     echo "Unexpected ARM64 wineboot hostname imports" >&2
     exit 1
 fi

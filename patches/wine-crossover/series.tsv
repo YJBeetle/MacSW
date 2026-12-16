@@ -32,6 +32,5 @@ both	0030-comctl32-paint-sw-lazy-property-pages.patch	comctl32_v6
 both	0031-wbemprox-sw-empty-mac-address.patch	wbemprox
 both	0032-wbemprox-report-ip-enabled.patch	wbemprox
 both	0033-wined3d-clear-defined-drawable.patch	wined3d
-fex	0034-wineboot-local-hostname.patch	wineboot
 fex	0035-dnsapi-lazy-hostinfo.patch	dnsapi
 fex	0036-native-local-resolver.patch	dnsapi,ws2_32

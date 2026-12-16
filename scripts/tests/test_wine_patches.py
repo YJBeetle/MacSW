@@ -12,10 +12,12 @@ class PatchPlanTests(unittest.TestCase):
         rosetta, fex = (patches.plan(r) for r in ("rosetta", "fex"))
         x, arm = ({path.name[:4] for path, _ in entries} for entries in (rosetta, fex))
         self.assertEqual(x - arm, {"0001", "0015", "0019"})
-        self.assertEqual(arm - x, {"0034", "0035", "0036"})
+        self.assertEqual(arm - x, {"0035", "0036"})
         outputs = {"lib/wine/" + path for _, modules in fex for module in modules
                    for path in patches.outputs("fex", module)}
-        self.assertEqual({p for p in outputs if p.endswith((".dll", ".exe"))}, set(FEX_PE_MODULES.values()))
+        # FEX rebuilds upstream wineboot even when no downstream patch touches it.
+        self.assertEqual({p for p in outputs if p.endswith((".dll", ".exe"))},
+                         set(FEX_PE_MODULES.values()) - {FEX_PE_MODULES["FEXWinebootARM64SHA256"]})
         self.assertLessEqual(outputs, set(FEX_MODULES.values()))
         swift = (patches.ROOT.parents[1] / "macos/Bootstrap/Sources/MacSWCore/Services/WineRuntimeService.swift")
         keys = swift.read_text().split("static let fexKeys = [")[1].split("]")[0]
