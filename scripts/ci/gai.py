@@ -110,8 +110,7 @@ with tempfile.TemporaryDirectory(prefix='resolver-', dir=tmp) as work:
                 sp.run([wine.loader_path(contents,'fex'), runtime/'lib/wine/aarch64-windows/wineboot.exe','-u'],
                        env=env,timeout=100,check=True,capture_output=True)
                 print(variant,'wineboot -u seconds',round(time.monotonic()-started,3),flush=True)
-            resolution[variant] = collect(variant,[wine.loader_path(contents,'fex'),r'C:
-esolver.exe'],env)
+            resolution[variant] = collect(variant,[wine.loader_path(contents,'fex'),'C:' + chr(92) + 'resolver.exe'],env)
             print(variant,'boot and probe seconds',round(time.monotonic()-started,3),flush=True)
         except (sp.TimeoutExpired,sp.CalledProcessError) as error:
             print(variant,type(error).__name__,flush=True)
