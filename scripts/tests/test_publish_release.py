@@ -199,3 +199,166 @@ class PublicationTests(unittest.TestCase):
         self.assertIn('cancel-in-progress: false', text)
         self.assertNotIn('secrets.', text)
         self.assertNotIn('--clobber', text)
+
+
+class PreviewPromotionTests(unittest.TestCase):
+    def setUp(self):
+        self.sha = 'a' * 40
+        self.repo = {'full_name': publisher.REPOSITORY}
+        self.record = dict(path=publisher.PREVIEW_WORKFLOW, head_branch='master',
+                           event='workflow_dispatch', status='completed', conclusion='success',
+                           repository=self.repo, head_repository=self.repo, head_sha=self.sha)
+        self.enterContext(patch.dict(publisher.os.environ, GITHUB_SHA=self.sha,
+                                     GITHUB_EVENT_NAME='workflow_dispatch'))
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+
+    def test_preview_still_requires_explicit_input_and_all_jobs(self):
+        record = dict(self.record, path='.github/workflows/sign-app.yml',
+                      display_title=publisher.PREVIEW_TITLE)
+        jobs = [dict(name=name, conclusion='success') for name in
+                ('verify-source', 'sign-and-notarize', 'verify-signed-bootstrap',
+                 'verify-signed-dual-runtime', 'accept-candidate')]
+        publisher.validate_signing_run(record, jobs, preview=True)
+        with self.assertRaises(RuntimeError):
+            publisher.validate_signing_run(record, jobs)
+        for i in range(len(jobs)):
+            bad = copy.deepcopy(jobs)
+            bad[i]['conclusion'] = 'skipped'
+            with self.assertRaises(RuntimeError):
+                publisher.validate_signing_run(record, bad, preview=True)
+        with patch.dict(publisher.os.environ, GITHUB_EVENT_NAME='workflow_run'), \
+                patch.object(publisher, 'api') as api, self.assertRaises(RuntimeError):
+            publisher.publish('42', self.root, preview_check_run_id='123')
+        api.assert_not_called()
+
+    def test_only_publication_changes_and_matching_gitlink(self):
+        pin = 'c' * 40
+        values = {'SWCLI_SOURCE_COMMIT': pin, 'MACSW_RELEASE_WINE_FEX': 'true'}
+        link = f'160000 commit {pin}\tDependencies/SWCLI'
+        with patch.object(publisher, 'run'), patch.object(publisher.signing.policy, 'git') as git, \
+                patch.object(publisher.signing.policy, 'release_profiles',
+                             return_value=('visible-release', 'hidden-release')) as profiles:
+            git.side_effect = [publisher.PREVIEW_WORKFLOW, link]
+            publisher.preview_source(self.sha, values)
+            for change in ('scripts/ci/verify-runtime.py', 'config/versions.env',
+                           'Dependencies/SWCLI', 'docs/releases/v0.3.0.md', '.github/workflows/sign-app.yml'):
+                git.side_effect = [change]
+                with self.assertRaisesRegex(RuntimeError, 'Source changed'):
+                    publisher.preview_source(self.sha, values)
+            git.side_effect = ['', link.replace(pin, 'b' * 40)]
+            with self.assertRaisesRegex(RuntimeError, 'pin mismatch'):
+                publisher.preview_source(self.sha, values)
+            git.side_effect = ['']
+            profiles.return_value = ('visible-smoke', 'hidden-full')
+            with self.assertRaisesRegex(RuntimeError, 'Unsupported'):
+                publisher.preview_source(self.sha, values)
+
+    def test_require_full_swcli_not_daily_or_ambiguous(self):
+        job = dict(name='Lightweight checks', id=12, conclusion='success',
+                   steps=[dict(name='Run unit tests', conclusion='success')])
+        with patch.object(publisher.subprocess, 'check_output', return_value=b''), \
+                patch.object(publisher, 'run') as call:
+            for modes in (['full'], ['host'], [], ['full', 'host']):
+                def write_log(args, stdout, timeout):
+                    for mode in modes:
+                        stdout.write(f'2026-12-16T07:09:32Z   MACSW_SWCLI_TESTS: {mode}\n'.encode())
+                call.side_effect = write_log
+                if modes == ['full']:
+                    publisher.require_full_checks([job])
+                else:
+                    with self.assertRaises(RuntimeError):
+                        publisher.require_full_checks([job])
+
+    def test_hidden_verification_rejects_other_archive_commit_and_skipped_cleanup(self):
+        steps = [dict(name=s, conclusion='success') for s in
+                 ('Verify original build inputs', 'Hidden SOLIDWORKS release smoke',
+                  'Stop isolated runtime test bottle', 'Redact runtime evidence before publication')]
+        jobs = [dict(name='preflight', conclusion='success'), dict(name='hidden', conclusion='success', steps=steps)]
+        binding = dict(signing_run_id='15', build_run_id='10', source_commit='b' * 40,
+                       signed_app_sha256='d' * 64, app_sha256='a' * 64, helpers_digest='sha256:' + 'b' * 64)
+        with zipfile.ZipFile(self.root / 'hidden-release-artifact.zip', 'w') as z:
+            z.writestr('preview-input.json', json.dumps(binding))
+        with patch.object(publisher, 'api', return_value=self.record), \
+                patch.object(publisher, 'collection', return_value=jobs), \
+                patch.object(publisher.signing, 'runtime_proofs', return_value={'hidden-release': 'proof'}) as proofs:
+            self.assertEqual(publisher.verify_hidden('67', binding, self.root), 'proof')
+            proofs.assert_called_once_with(jobs, self.root, '67', self.sha, profiles=('hidden-release',))
+            for key in binding:
+                with self.assertRaisesRegex(RuntimeError, 'another preview'):
+                    publisher.verify_hidden('67', dict(binding, **{key: 'changed'}), self.root)
+            for step in steps:
+                step['conclusion'] = 'skipped'
+                with self.assertRaisesRegex(RuntimeError, 'hidden check'):
+                    publisher.verify_hidden('67', binding, self.root)
+                step['conclusion'] = 'success'
+            for key in ('head_sha', 'event', 'head_branch', 'conclusion', 'path'):
+                with patch.dict(self.record, {key: 'wrong'}), self.assertRaises(RuntimeError):
+                    publisher.verify_hidden('67', binding, self.root)
+
+    def test_supplement_cannot_publish_or_resign(self):
+        text = (ROOT / publisher.PREVIEW_WORKFLOW).read_text()
+        self.assertNotIn('contents: write', text)
+        self.assertNotIn('notarytool', text)
+        self.assertNotIn('make archive', text)
+        self.assertIn('needs: preflight', text)
+        self.assertIn('--prepare-preview', text)
+        self.assertIn('--profile hidden-release --renderer software', text)
+        self.assertIn('steps.redact-runtime.outcome == \'success\'', text)
+        self.assertIn('original signing input', text)
+
+    def test_preview_preflight_only_reads_and_never_creates_a_tag(self):
+        record = dict(self.record, path='.github/workflows/sign-app.yml', run_attempt=1,
+                      display_title=publisher.PREVIEW_TITLE)
+        build = dict(self.record, path='.github/workflows/build-app.yml', run_attempt=1)
+        rows = [dict(name=name, conclusion='success') for name in
+                ('verify-source', 'sign-and-notarize', 'verify-signed-bootstrap',
+                 'verify-signed-dual-runtime', 'accept-candidate')]
+        metadata = {'APP_VERSION': '0.3.0', 'APP_BUILD': '24'}
+        original = dict(id=12, name='MacSW-macOS-App', expired=False, digest='sha256:' + 'd'*64,
+                        workflow_run=dict(id=10, head_sha=self.sha))
+        helpers = dict(original, name='MacSW-CI-Helpers', id=13)
+        preview = dict(original, name=publisher.PREVIEW_ARTIFACT, id=16,
+                       workflow_run=dict(id=15, head_sha=self.sha))
+        proof = dict(source_commit=self.sha, build_run_id='10', app_sha256='b'*64,
+                     app_archive='build/archive/MacSW-0.3.0-macOS.zip', artifact_id=12,
+                     artifact_digest=original['digest'], signed_runtime={})
+        output = self.root/'outputs'
+        archive = self.root/'archive'
+        archive.write_bytes(b'unchanged')
+        def read(route, *, optional=False):
+            # No body or method parameter: every mutating call fails the test.
+            return {'actions/runs/15': record, 'actions/runs/10': build,
+                    'git/ref/tags/v0.3.0': None, 'releases?per_page=100': []}[route.removeprefix(publisher.ROOT+'/')]
+        def collection(route, key):
+            if key == 'jobs':
+                return rows if '/15/' in route else [
+                    dict(name='Build & package', conclusion='success'),
+                    dict(name='SOLIDWORKS installation & runtime (visible-smoke)', conclusion='success',
+                         steps=[dict(name='Lightweight visible SOLIDWORKS smoke', conclusion='success')])]
+            return [preview] if '/15/' in route else [original, helpers]
+        self.enterContext(patch.dict(publisher.os.environ, GITHUB_OUTPUT=str(output),
+                                   GITHUB_REPOSITORY=publisher.REPOSITORY, GITHUB_REF='refs/heads/master'))
+        for name, value in [('api', read), ('collection', collection)]:
+            self.enterContext(patch.object(publisher, name, value))
+        for name, result in [('fetch_artifact', None), ('candidate_source', (self.sha, None)),
+                             ('unpack_candidate', archive), ('preview_source', None),
+                             ('validate_candidate', (proof, 'id')), ('validate_dual_runtime', None),
+                             ('verify_preview_evidence', None), ('require_full_checks', None)]:
+            self.enterContext(patch.object(publisher, name, return_value=result))
+        self.enterContext(patch.object(publisher.signing.policy, 'source_versions', return_value=metadata))
+        self.enterContext(patch.object(publisher.signing.policy, 'git', return_value='test'))
+        publisher.publish('15', self.root/'preflight', prepare_preview=True)
+        binding = json.loads(output.read_text().removeprefix('binding='))
+        self.assertEqual(binding['build_run_id'], '10')
+        self.assertEqual(binding['signing_run_id'], '15')
+        self.assertEqual(binding['signed_app_sha256'], hashlib.sha256(b'unchanged').hexdigest())
+        with patch.object(publisher, 'verify_hidden', side_effect=RuntimeError('missing report')), \
+                self.assertRaisesRegex(RuntimeError, 'missing report'):
+            publisher.publish('15', self.root/'blocked', preview_check_run_id='50')
+        self.assertEqual(archive.read_bytes(), b'unchanged')
+
+    def test_moved_preview_tag_stops_publication(self):
+        for kind, target in [('tag', self.sha), ('commit', 'b'*40)]:
+            with patch.object(publisher, 'api', return_value={'object': dict(type=kind, sha=target)}), \
+                    self.assertRaisesRegex(RuntimeError, 'Preview tag'):
+                publisher.check_preview_tag('v0.3.0', self.sha)

@@ -322,7 +322,7 @@ master 候选，在 **Build & Package MacSW.app** 手动选 `include_wine_fex=tr
 `runtime_stage=full` 和 `runtime_profile=visible-smoke`。用通过的构建运行 ID 启动
 **Developer ID Direct Distribution**，选择 `preview_only=true` 并保持
 `skip_runtime_check=false`。验收通过后，原包和核验记录在
-`MacSW-verified-distribution-preview`，此预览入口不进入发布流程。
+`MacSW-verified-distribution-preview`，预览不会自动发布。符合以下要求时可以手动复用。
 
 仓库变量 `MACSW_FEX_RUNNER` 应指向受信的 Apple 芯片 macOS 27 或更高版本 runner。
 该 runner 需要可供可见 SOLIDWORKS 使用的登录桌面、Xcode 27 或更新的 macOS SDK、
@@ -334,4 +334,25 @@ Homebrew、可用的 Rosetta，以及至少 32 GiB 可用磁盘空间。它会�
 SOLIDWORKS。两轮都检查进程加载的模块、样件打开、建模、保存重开、STEP/STL
 输出、关档和退出。随后切回 Rosetta，再验证启动、样件打开与退出。CI helper 放在
 签名 App 外，最后再验签并核对原 ZIP 摘要。发布门禁要求这些报告与原签名 ZIP
-的 SHA-256 一致，并只接受受信标签构建的双架构候选。macOS 15 的签后初始化验收继续执行。
+的 SHA-256 一致。双架构候选可来自受信标签构建，或下文经过补测的预览。两条路径均要求 macOS 15 签后初始化通过。
+
+## 复用已验收的双运行时预览
+
+适用于本次版本策略要求 `visible-release` 和 `hidden-release` 的双运行时版本。
+构建时须勾选 `full_swcli_tests`，同时使用上文的双运行时和可见冒烟选项。
+使用同一 master 提交的首次成功构建和首次成功签名预览。保留原包、原构建、CI 辅助程序、
+单测日志与签名验收记录，等全部验收通过后再操作。此路径不要手动推标签。
+
+1. 在 master 运行 **Verify MacSW preview**，填写签名预览的 `signing_run_id`。
+   只读预检验证签名、公证和实际双架构验收记录，使用签名包的可见测试覆盖可见建模。
+   在隔离的 macOS runner 上使用该签名对应的原始构建与同轮辅助程序补跑软件 OpenGL
+   隐藏建模、保存重开与清场。与标签路径相同，辅助程序仅部署到临时测试副本。
+2. 补测工作流成功后，在同一 master 上运行 **Publish verified MacSW Release**。
+   填写原签名预览 ID 和补测的 `preview_check_run_id`。仅填写预览 ID 会被拒绝。
+   发布器重新核对原始提交、构建、测试、签名 ZIP、更新源和补测记录。只允许签名后变更
+   发布器、发布工作流、补测工作流、发布器单测及本说明。版本、发布说明和 SWCLI 指针必须一致。
+3. 发布器用工作流自带令牌创建指向原始源码提交的版本标签，保留原始签名 ZIP 和 appcast，
+   将补测来源写入 release-info.zip 和发布回执。既有六附件、匿名下载及 latest 验证不变。
+
+若证据已过期、来源不符、发布策略要求其他测试或没有可用的预览，仍使用原有标签流程。
+若标签或 Release 已存在，先核对其归属和状态，不要移动标签或覆盖附件。

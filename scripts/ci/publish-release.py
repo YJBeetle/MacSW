@@ -30,6 +30,9 @@ ROOT = f'repos/{REPOSITORY}'
 NAMESPACE = '{http://www.andymatuschak.org/xml-namespaces/sparkle}'
 RELEASE_ONLY = {'.github/workflows/publish-release.yml', 'scripts/ci/publish-release.py',
                 'scripts/tests/test_publish_release.py', 'docs/direct-distribution.md'}
+PREVIEW_WORKFLOW = '.github/workflows/verify-preview.yml'
+PREVIEW_TITLE = 'MacSW distribution verification preview'
+PREVIEW_ARTIFACT = 'MacSW-verified-distribution-preview'
 JSON_FILES = ('provenance.json', 'signing-inventory.json', 'notary-result.json', 'notary-log.json')
 
 
@@ -90,8 +93,12 @@ def fetch_artifact(item, path):
         raise RuntimeError('Artifact service digest mismatch; nothing extracted')
 
 
-def validate_signing_run(record, jobs):
-    if record.get('display_title') == 'MacSW distribution verification preview':
+def validate_signing_run(record, jobs, *, preview=False):
+    if preview:
+        if (record.get('display_title') != PREVIEW_TITLE or record.get('event') != 'workflow_dispatch'
+                or len(jobs) != 5 or any(j.get('conclusion') != 'success' for j in jobs)):
+            raise RuntimeError('Expected all five successful signing preview jobs')
+    elif record.get('display_title') == PREVIEW_TITLE:
         raise RuntimeError('Verification preview runs cannot publish a release')
     dual_jobs = [j for j in jobs if j.get('name') == 'verify-signed-dual-runtime']
     legacy_jobs = [j for j in jobs if j.get('name') != 'verify-signed-dual-runtime']
@@ -112,7 +119,7 @@ def validate_signing_run(record, jobs):
         raise RuntimeError('Both trusted signing and macOS 15 bootstrap jobs must pass')
 
 
-def validate_dual_runtime(jobs, provenance, archive, values):
+def validate_dual_runtime(jobs, provenance, archive, values, *, preview=False):
     bundled = signing.app_has_fex(archive)
     tag = provenance.get('release_tag')
     if signing.policy.release_wine_fex(values) != bundled:
@@ -121,7 +128,7 @@ def validate_dual_runtime(jobs, provenance, archive, values):
         if 'wine_fex' in provenance or 'signed_runtime' in provenance:
             raise RuntimeError('Unexpected dual-runtime evidence for a Rosetta-only archive')
         return
-    if not tag:
+    if not tag and not preview:
         raise RuntimeError('Wine FEX distribution requires a validated version tag')
     matches = [j for j in jobs if j['name'] == 'verify-signed-dual-runtime' and j['conclusion'] == 'success']
     required = {'Verify signed Rosetta CAD runtime', 'Switch to FEX and verify signed CAD runtime',
@@ -342,7 +349,108 @@ def publication_source(sha, release_tag):
     return versions(), None, None
 
 
-def publish(signing_run_id, output):
+def check_preview_tag(tag, sha):
+    # Tags created by the publisher are newer than the checkout.
+    target = api(f'{ROOT}/git/ref/tags/{tag}')['object']
+    if target.get('type') != 'commit' or target.get('sha') != sha:
+        raise RuntimeError('Preview tag no longer points directly at the signed source')
+
+
+def preview_source(sha, values):
+    # Require an ancestor of this reviewed master. Only the publisher and
+    # supplemental workflow may differ, never the payload or its test scripts.
+    current = os.environ['GITHUB_SHA']
+    run(['git', 'merge-base', '--is-ancestor', sha, current])
+    run(['git', 'merge-base', '--is-ancestor', sha, 'refs/remotes/origin/master'])
+    changed = signing.policy.git('diff', '--no-renames', '--name-only', sha, current).splitlines()
+    if set(changed) - RELEASE_ONLY - {PREVIEW_WORKFLOW}:
+        raise RuntimeError('Source changed outside preview publication files')
+    if (not signing.policy.release_wine_fex(values)
+            or signing.policy.release_profiles(values, sha) != ('visible-release', 'hidden-release')):
+        raise RuntimeError('Unsupported preview policy; use the regular tag workflow')
+    pin = values['SWCLI_SOURCE_COMMIT']
+    if (not re.fullmatch(r'[0-9a-f]{40}', pin) or
+            signing.policy.git('ls-tree', sha, 'Dependencies/SWCLI') !=
+            f'160000 commit {pin}\tDependencies/SWCLI'):
+        raise RuntimeError('Preview SWCLI source pin mismatch')
+
+
+def require_full_checks(jobs):
+    checks = [j for j in jobs if j['name'] == 'Lightweight checks']
+    if (len(checks) != 1 or checks[0]['conclusion'] != 'success' or
+            [s['conclusion'] for s in checks[0]['steps'] if s['name'] == 'Run unit tests'] != ['success']):
+        raise RuntimeError('Missing successful unit checks')
+    # The original dispatch API does not return its inputs. Check the runner
+    # environment header for this job only, without printing or retaining logs.
+    with tempfile.TemporaryFile() as log:
+        # New gh versions reject ANSI-formatted logs even on file descriptors.
+        args = ['gh', 'api', f"{ROOT}/actions/jobs/{checks[0]['id']}/logs"]
+        if b'--allow-escape-sequences' in subprocess.check_output(['gh', 'api', '--help']):
+            args.append('--allow-escape-sequences')
+        run(args, stdout=log, timeout=120)
+        log.seek(0)
+        modes = [line.split()[-1] for line in log
+                 if re.fullmatch(rb'\S+\s+MACSW_SWCLI_TESTS: (full|host)\s*', line)]
+    if modes != [b'full']:
+        raise RuntimeError('Cannot prove full SWCLI checks; use a full candidate build')
+
+
+def verify_preview_evidence(output, signing_id, sha, proof):
+    # Recheck the raw reports, including cleanup, rather than treating a green
+    # signing job or the preview artifact name as a substitute for CAD proof.
+    item = select_artifact(collection(f'{ROOT}/actions/runs/{signing_id}/artifacts', 'artifacts'),
+                           'MacSW-signed-dual-runtime-evidence', signing_id, sha)
+    path = output / 'signed-reports.zip'
+    fetch_artifact(item, path)
+    with zipfile.ZipFile(path) as bundle:
+        for arch in ('rosetta', 'fex', 'rosetta-rollback'):
+            name = f'signed-{arch}/runtime.json'
+            if bundle.namelist().count(name) != 1:
+                raise RuntimeError('Missing or duplicate signed runtime evidence')
+            raw = bundle.read(name)
+            rollback = arch == 'rosetta-rollback'
+            report = json.loads(raw)
+            signing.validate_signed_runtime(report, 'rosetta' if rollback else arch, rollback=rollback)
+            expected = proof['rollback_runtime_sha256'] if rollback else proof['reports'][arch]['runtime_sha256']
+            if (hashlib.sha256(raw).hexdigest() != expected or
+                    (not rollback and report['release_model']['release_exports'] != proof['reports'][arch]['exports'])):
+                raise RuntimeError('Signed runtime evidence differs from verified preview')
+
+
+def verify_hidden(check_id, binding, output):
+    current = os.environ['GITHUB_SHA']
+    record = api(f'{ROOT}/actions/runs/{check_id}')
+    if (record.get('path') != PREVIEW_WORKFLOW or record.get('event') != 'workflow_dispatch'
+            or record.get('head_sha') != current or record.get('head_branch') != 'master'
+            or record.get('repository', {}).get('full_name') != REPOSITORY
+            or record.get('head_repository', {}).get('full_name') != REPOSITORY
+            or record.get('status') != 'completed' or record.get('conclusion') != 'success'):
+        raise RuntimeError('Expected successful preview verification on this master revision')
+    jobs = collection(f'{ROOT}/actions/runs/{check_id}/jobs', 'jobs')
+    if (sorted(j['name'] for j in jobs) != ['hidden', 'preflight']
+            or any(j['conclusion'] != 'success' for j in jobs)):
+        raise RuntimeError('Incomplete preview acceptance jobs')
+    hidden = next(j for j in jobs if j['name'] == 'hidden')
+    for name in ('Verify original build inputs', signing.RELEASE_STEPS['hidden-release'],
+                 'Stop isolated runtime test bottle', 'Redact runtime evidence before publication'):
+        if [step['conclusion'] for step in hidden['steps'] if step['name'] == name] != ['success']:
+            raise RuntimeError('Missing or incomplete hidden check: ' + name)
+    artifacts = collection(f'{ROOT}/actions/runs/{check_id}/artifacts', 'artifacts')
+    reports = signing.runtime_proofs(artifacts, output, check_id, current, profiles=('hidden-release',))
+    with zipfile.ZipFile(output / 'hidden-release-artifact.zip') as bundle:
+        name = 'preview-input.json'
+        if bundle.namelist().count(name) != 1 or json.loads(bundle.read(name)) != binding:
+            raise RuntimeError('Hidden check belongs to another preview or original build')
+    return reports['hidden-release']
+
+
+def publish(signing_run_id, output, *, prepare_preview=False, preview_check_run_id=''):
+    preview = prepare_preview or bool(preview_check_run_id)
+    if preview and (os.environ.get('GITHUB_EVENT_NAME') != 'workflow_dispatch'
+                    or (prepare_preview and preview_check_run_id)
+                    or (not prepare_preview and not re.fullmatch(r'[1-9][0-9]*', preview_check_run_id))):
+        raise RuntimeError('Preview promotion requires explicit manual verification')
+
     if (os.environ.get('GITHUB_REPOSITORY') != REPOSITORY or
             os.environ.get('GITHUB_REF') != 'refs/heads/master' or
             os.environ.get('GITHUB_EVENT_NAME') not in ('workflow_dispatch', 'workflow_run') or
@@ -351,29 +459,39 @@ def publish(signing_run_id, output):
     output.mkdir(parents=True, exist_ok=False)
     record = api(f'{ROOT}/actions/runs/{signing_run_id}')
     jobs = collection(f'{ROOT}/actions/runs/{signing_run_id}/jobs', 'jobs')
-    validate_signing_run(record, jobs)
+    validate_signing_run(record, jobs, preview=preview)
     signing_sha = record['head_sha']
     artifact = select_artifact(collection(f'{ROOT}/actions/runs/{signing_run_id}/artifacts', 'artifacts'),
-                               'MacSW-Developer-ID-candidate', signing_run_id, signing_sha)
+                               PREVIEW_ARTIFACT if preview else 'MacSW-Developer-ID-candidate', signing_run_id, signing_sha)
     candidate_zip = output / 'candidate-artifact.zip'
     fetch_artifact(artifact, candidate_zip)
     sha, release_tag = candidate_source(record, candidate_zip)
-    values, source_public_key, source_notes = publication_source(sha, release_tag)
+    if preview:
+        if release_tag or sha != signing_sha:
+            raise RuntimeError('Preview must originate from the exact master signing commit')
+        values = signing.policy.source_versions(sha)
+        preview_source(sha, values)
+        source_public_key = signing.policy.git('show', sha + ':config/sparkle-public-key.txt').strip()
+        source_notes = signing.policy.git('show', sha + ':docs/releases/v' + values['APP_VERSION'] + '.md')
+    else:
+        values, source_public_key, source_notes = publication_source(sha, release_tag)
     if not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', values['APP_VERSION']) or not re.fullmatch(r'[1-9][0-9]*', values['APP_BUILD']):
         raise RuntimeError('Invalid stable version/build')
     tag = 'v' + values['APP_VERSION']
     candidate = output / 'candidate'
     archive = unpack_candidate(candidate_zip, candidate, values['APP_VERSION'])
     provenance, notary_id = validate_candidate(candidate, archive, values, sha, source_public_key=source_public_key)
-    validate_dual_runtime(jobs, provenance, archive, values)
+    validate_dual_runtime(jobs, provenance, archive, values, preview=preview)
     build_id = str(provenance['build_run_id'])
+    if not re.fullmatch(r'[1-9][0-9]*', build_id):
+        raise RuntimeError('Invalid provenance build ID')
     build = api(f'{ROOT}/actions/runs/{build_id}')
     signing.validate_run(build, sha, release_tag=release_tag)
     if release_tag and build.get("event") != "push":
         raise RuntimeError("Expected an original tag push")
     profiles = signing.policy.release_profiles(values, sha) if release_tag else ()
-    signing.validate_jobs(collection(f'{ROOT}/actions/runs/{build_id}/jobs', 'jobs'),
-                          release_tag=release_tag, profiles=profiles)
+    build_jobs = collection(f'{ROOT}/actions/runs/{build_id}/jobs', 'jobs')
+    signing.validate_jobs(build_jobs, release_tag=release_tag, profiles=profiles)
     if release_tag:
         actual_profiles = signing.runtime_proofs(
             collection(f'{ROOT}/actions/runs/{build_id}/artifacts', 'artifacts'), output, build_id, sha,
@@ -385,17 +503,49 @@ def publish(signing_run_id, output):
                                'MacSW-macOS-App', build_id, sha)
     if original['id'] != provenance['artifact_id'] or original['digest'] != provenance['artifact_digest']:
         raise RuntimeError('Signing provenance refers to another build artifact')
+    if preview:
+        require_full_checks(build_jobs)
+        if (build['event'] != 'workflow_dispatch' or build.get('run_attempt') != 1
+                or record.get('run_attempt') != 1
+                or provenance['app_archive'] != f"build/archive/MacSW-{values['APP_VERSION']}-macOS.zip"
+                or not re.fullmatch('[0-9a-f]{64}', provenance['app_sha256'])):
+            raise RuntimeError('Unexpected preview build input')
+        helpers = select_artifact(collection(f'{ROOT}/actions/runs/{build_id}/artifacts', 'artifacts'),
+                                  'MacSW-CI-Helpers', build_id, sha)
+        verify_preview_evidence(output, signing_run_id, sha, provenance['signed_runtime'])
+        binding = dict(source_commit=sha, build_run_id=build_id, signing_run_id=signing_run_id,
+                       app_sha256=provenance['app_sha256'], signed_app_sha256=digest(archive),
+                       app_archive=provenance['app_archive'], original_id=original['id'],
+                       original_digest=original['digest'], helpers_id=helpers['id'],
+                       helpers_digest=helpers['digest'], preview_id=artifact['id'], preview_digest=artifact['digest'])
+        if prepare_preview:
+            if api(f'{ROOT}/git/ref/tags/{tag}', optional=True) or release_for_tag(tag):
+                raise RuntimeError('Version already exists; do not race an existing release')
+            with open(os.environ['GITHUB_OUTPUT'], 'a') as out:
+                print('binding=' + json.dumps(binding, separators=(',', ':')), file=out)
+            return
+        hidden = verify_hidden(preview_check_run_id, binding, output)
+        promotion = dict(binding, check_run_id=preview_check_run_id, hidden_release=hidden)
+        # Add a separate attestation. Do not relabel the dispatch as a tag build.
+        provenance['preview_promotion'] = promotion
+        (candidate / 'provenance.json').write_text(json.dumps(provenance, indent=2) + '\n')
     build_zip = output / 'build-artifact.zip'
     fetch_artifact(original, build_zip)
     assets = output / 'assets'
     expected = prepare_assets(candidate, archive, build_zip, provenance, values, assets)
     notes = PROJECT / f'docs/releases/{tag}.md'
-    body = (source_notes if release_tag else notes.read_text() if notes.exists() else None) or f'MacSW {values["APP_VERSION"]} · build {values["APP_BUILD"]}\n\nSource: {sha}\nSWCLI: {values["SWCLI_VERSION"]}\n\nDeveloper ID signed and notarized. See SHA256SUMS and release-info.zip.'
+    body = (source_notes if release_tag or preview else notes.read_text() if notes.exists() else None) or f'MacSW {values["APP_VERSION"]} · build {values["APP_BUILD"]}\n\nSource: {sha}\nSWCLI: {values["SWCLI_VERSION"]}\n\nDeveloper ID signed and notarized. See SHA256SUMS and release-info.zip.'
     if api(f'{ROOT}/git/ref/heads/master')['object']['sha'] != os.environ['GITHUB_SHA']:
         raise RuntimeError('Master advanced during publication; use its current reviewed workflow')
     ensure_newer_release(api(f'{ROOT}/releases/latest', optional=True), values)
     existing_tag = api(f'{ROOT}/git/ref/tags/{tag}', optional=True)
+    if preview and existing_tag is not None:
+        prior = release_for_tag(tag)
+        if not prior or prior.get('target_commitish') != sha:
+            raise RuntimeError('Tag already exists outside this publication; check the tag pipeline')
     if existing_tag is None:
+        if preview and release_for_tag(tag):
+            raise RuntimeError('Conflicting release without tag')
         if release_tag:
             raise RuntimeError('Verified version tag disappeared; refusing to recreate it')
         api(f'{ROOT}/git/refs', body={'ref': 'refs/tags/' + tag, 'sha': sha})
@@ -409,7 +559,11 @@ def publish(signing_run_id, output):
             target = api(f"{ROOT}/git/tags/{target['sha']}")['object']
         if target['type'] != 'commit' or target['sha'] != sha:
             raise RuntimeError('Release tag already points to another commit; refusing to move it')
+    if preview:
+        check_preview_tag(tag, sha)
     release = release_for_tag(tag)
+    if preview and release and release.get('target_commitish') != sha:
+        raise RuntimeError('Release target does not match preview source')
     if release is None:
         latest = api(f'{ROOT}/releases/latest', optional=True)
         if latest and tuple(map(int, latest['tag_name'].removeprefix('v').split('.'))) >= tuple(map(int, values['APP_VERSION'].split('.'))):
@@ -430,12 +584,16 @@ def publish(signing_run_id, output):
             run(['gh', 'release', 'upload', tag, '--repo', REPOSITORY, *missing], timeout=900)
         release = api(f"{ROOT}/releases/{release['id']}")
         verify_uploaded(release, expected)
+        if preview:
+            check_preview_tag(tag, sha)
         release = api(f"{ROOT}/releases/{release['id']}", body={'draft': False, 'make_latest': 'false'}, method='PATCH')
     verify_uploaded(release, expected)
     verify_public(release, expected)
     latest = api(f'{ROOT}/releases/latest', optional=True)
     if latest and tuple(map(int, latest['tag_name'].removeprefix('v').split('.'))) > tuple(map(int, values['APP_VERSION'].split('.'))):
         raise RuntimeError('A newer Release is already latest; refusing to downgrade')
+    if preview:
+        check_preview_tag(tag, sha)
     api(f"{ROOT}/releases/{release['id']}", body={'make_latest': 'true'}, method='PATCH')
     if api(f'{ROOT}/releases/latest')['tag_name'] != tag:
         raise RuntimeError('Latest release did not update')
@@ -443,6 +601,8 @@ def publish(signing_run_id, output):
                'build_run_id': build_id, 'signing_run_id': signing_run_id, 'notary_id': notary_id,
                'assets': expected, 'anonymous_downloads_verified': True, 'latest': True,
                'url': release['html_url']}
+    if preview:
+        receipt['preview_promotion'] = promotion
     (output / 'public-verified.json').write_text(json.dumps(receipt, indent=2) + '\n')
     summary = os.environ.get('GITHUB_STEP_SUMMARY')
     if summary:
@@ -455,5 +615,8 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--signing-run-id', required=True)
     parser.add_argument('--output', required=True, type=Path)
+    parser.add_argument('--prepare-preview', action='store_true')
+    parser.add_argument('--preview-check-run-id', default='')
     args = parser.parse_args()
-    publish(args.signing_run_id, args.output)
+    publish(args.signing_run_id, args.output, prepare_preview=args.prepare_preview,
+            preview_check_run_id=args.preview_check_run_id)

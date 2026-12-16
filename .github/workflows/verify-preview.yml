@@ -1,0 +1,210 @@
+name: Verify MacSW preview
+run-name: Verify MacSW preview ${{ inputs.signing_run_id }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      signing_run_id:
+        description: 'Successful dual-runtime distribution preview on master'
+        type: string
+        required: true
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: macsw-preview-${{ inputs.signing_run_id }}
+  cancel-in-progress: false
+
+jobs:
+  preflight:
+    if: github.repository == 'YJBeetle/MacSW' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs:
+      binding: ${{ steps.verify.outputs.binding }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          submodules: recursive
+          persist-credentials: false
+      - name: Test publication guards
+        run: python3 -B -m unittest scripts.tests.test_publish_release scripts.tests.test_tag_release
+      - name: Validate the complete signed preview before using private fixtures
+        id: verify
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SIGNING_ID: ${{ inputs.signing_run_id }}
+        run: |
+          python3 -B scripts/ci/publish-release.py --prepare-preview \
+            --signing-run-id "$SIGNING_ID" --output "$RUNNER_TEMP/preview"
+
+  hidden:
+    needs: preflight
+    runs-on: macos-26
+    timeout-minutes: 210
+    concurrency:
+      group: macsw-solidworks-runtime-hidden-release
+      cancel-in-progress: false
+    env:
+      MACSW_VERIFY_SOLIDWORKS: 'true'
+      BINDING: ${{ needs.preflight.outputs.binding }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ fromJSON(needs.preflight.outputs.binding).source_commit }}
+          submodules: recursive
+          persist-credentials: false
+      - name: Verify original build inputs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$(uname -m)" = arm64
+          test "$(df -k "$RUNNER_TEMP" | awk 'END {print $4}')" -ge 25165824
+          mkdir "$RUNNER_TEMP/MacSW-runtime"
+          echo "PREVIEW_ROOT_READY=1" >> "$GITHUB_ENV"
+          python3 -B - <<'PY'
+          import hashlib, json, os, pathlib, shutil, subprocess, zipfile
+          b = json.loads(os.environ["BINDING"])
+          if subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip() != b["source_commit"]:
+              raise SystemExit("Unexpected source checkout")
+          root = pathlib.Path(os.environ["RUNNER_TEMP"]) / "MacSW-runtime"
+          def sha(path):
+              h = hashlib.sha256()
+              with path.open("rb") as f:
+                  for block in iter(lambda: f.read(1024*1024), b""):
+                      h.update(block)
+              return h.hexdigest()
+          for key, member in (("original", b["app_archive"]), ("helpers", "MacSW-CI-Helpers.tar.gz")):
+              path = root / (key + ".zip")
+              with path.open("xb") as out:
+                  subprocess.run(["gh", "api", "repos/YJBeetle/MacSW/actions/artifacts/%d/zip" % b[key+"_id"]],
+                                 stdout=out, check=True, timeout=900)
+              if "sha256:" + sha(path) != b[key+"_digest"]:
+                  raise SystemExit("Original artifact changed")
+              with zipfile.ZipFile(path) as bundle:
+                  if bundle.namelist().count(member) != 1:
+                      raise SystemExit("Missing or ambiguous archive")
+                  with bundle.open(member) as src, (root / key).open("xb") as out:
+                      shutil.copyfileobj(src, out)
+              path.unlink()
+          if sha(root / "original") != b["app_sha256"]:
+              raise SystemExit("App differs from the original signing input")
+          PY
+          root="$RUNNER_TEMP/MacSW-runtime"
+          ditto -x -k "$root/original" "$root"
+          bin="$root/MacSW.app/Contents/MacOS"
+          test -x "$bin/MacSW"
+          tar -xzf "$root/helpers" -C "$bin" MacSWCI MacSWCIRuntime check_bitmap_opengl.exe check_cgl_arm64 check_cgl_x86_64
+          for tool in MacSWCI MacSWCIRuntime check_cgl_arm64 check_cgl_x86_64; do
+            test -x "$bin/$tool"
+            codesign --force --sign - "$bin/$tool"
+            codesign --verify "$bin/$tool"
+          done
+          test -f "$bin/check_bitmap_opengl.exe"
+      - name: Prepare the isolated runner
+        run: |
+          brew install rclone
+          sudo softwareupdate --install-rosetta --agree-to-license
+          python3 -m venv .venv
+          .venv/bin/python -m pip install ./Dependencies/SWCLI
+          .venv/bin/python scripts/ci/verify-runtime.py --check-shared-gates --profile hidden-release
+          echo "${GITHUB_WORKSPACE}/.venv/bin" >> "$GITHUB_PATH"
+      - name: Resolve installed base cache identity
+        id: cache-identity
+        env:
+          MACSW_MEDIA_PATH: 'Share/Software/DS.SolidWorks.2025.SP5.0.Premium-SSQ/SolidWorks.2025.SP5.0.Premium.DVD.iso'
+          MACSW_CI_LANGUAGE: 'chinese-simplified'
+          SW_SERIAL_SOLIDWORKS: ${{ secrets.SW_SERIAL_SOLIDWORKS }}
+          # Installation source stays conservative; SWCLI/App release identity
+          # is filtered separately because it is redeployed from this run's App.
+          MACSW_INSTALLER_HASH: ${{ hashFiles('macos/Bootstrap/Sources/MacSWCore/**', 'macos/Bootstrap/Sources/MacSWCI/**', 'scripts/ci/cache-identity.py', 'scripts/ci/bottle-cache.py', 'scripts/build_winemac.sh', 'patches/wine-crossover/**') }}
+        run: |
+          base_context="$(python3 scripts/ci/cache-identity.py installed-base)"
+          echo "MACSW_BASE_CONTEXT=$base_context" >> "$GITHUB_ENV"
+
+      - name: Restore official installed bottle cache
+        id: installed-base
+        uses: actions/cache/restore@v6
+        env:
+          # GNU tar otherwise masks archived 0666 files to 0644 for this runner.
+          # Preserve the snapshot metadata; do not weaken inventory validation.
+          TAR_OPTIONS: --same-permissions
+        with:
+          path: ${{ runner.temp }}/MacSW-runtime/base-cache
+          key: macsw-installed-base-v3-${{ runner.os }}-${{ runner.arch }}-${{ env.MACSW_BASE_CONTEXT }}
+
+      - name: Validate cache and copy into isolated test bottle
+        id: restore-base
+        if: steps.installed-base.outputs.cache-hit == 'true'
+        run: python3 scripts/ci/restore-base.py --context "$MACSW_BASE_CONTEXT"
+
+      - name: Download private runtime fixtures
+        id: runtime-inputs
+        timeout-minutes: 60
+        env:
+          RCLONE_CONFIG_B64: ${{ secrets.RCLONE_CONFIG_B64 }}
+          MACSW_ASSETS_PATH: 'Share/Software/DS.SolidWorks.2025.SP5.0.Premium-SSQ/crack'
+        run: bash scripts/ci/fetch-runtime-inputs.sh
+
+      - name: Mount media on demand and install using MacSWCore
+        id: install-official
+        if: steps.installed-base.outputs.cache-hit != 'true'
+        timeout-minutes: 120
+        env:
+          SW_SERIAL_SOLIDWORKS: ${{ secrets.SW_SERIAL_SOLIDWORKS }}
+          RCLONE_CONFIG_B64: ${{ secrets.RCLONE_CONFIG_B64 }}
+          MACSW_MEDIA_PATH: 'Share/Software/DS.SolidWorks.2025.SP5.0.Premium-SSQ/SolidWorks.2025.SP5.0.Premium.DVD.iso'
+          MACSW_CI_LANGUAGE: 'chinese-simplified'
+        run: |
+          python3 scripts/ci/mount-install.py
+
+      - name: Prepare temporary licensing and runtime fixtures
+        id: prepare-fixtures
+        timeout-minutes: 15
+        run: |
+          export MACSW_CI_ASSETS="$RUNNER_TEMP/MacSW-runtime/private/assets"
+          "$RUNNER_TEMP/MacSW-runtime/MacSW.app/Contents/MacOS/MacSWCI" fixtures
+
+      - name: Hidden SOLIDWORKS release smoke
+        id: hidden-release
+        timeout-minutes: 40
+        run: |
+          .venv/bin/python scripts/ci/verify-runtime.py \
+            --app "$RUNNER_TEMP/MacSW-runtime/MacSW.app" \
+            --evidence "$RUNNER_TEMP/MacSW-runtime/evidence/hidden-release" \
+            --profile hidden-release --renderer software
+
+      - name: Stop isolated runtime test bottle
+        id: cleanup-runtime
+        if: always() && env.PREVIEW_ROOT_READY == '1'
+        timeout-minutes: 4
+        run: |
+          # Bounded process cleanup, then erase private data even if stopping failed.
+          python3 scripts/ci/verify-runtime.py --cleanup-private
+
+      - name: Redact runtime evidence before publication
+        if: always() && env.PREVIEW_ROOT_READY == '1'
+        id: redact-runtime
+        env:
+          RCLONE_CONFIG_B64: ${{ secrets.RCLONE_CONFIG_B64 }}
+          SW_SERIAL_SOLIDWORKS: ${{ secrets.SW_SERIAL_SOLIDWORKS }}
+        run: python3 scripts/ci/redact-evidence.py
+
+      - name: Bind the hidden report to the verified preview
+        run: |
+          test -s "$RUNNER_TEMP/MacSW-runtime/evidence/hidden-release/runtime.json"
+          printf '%s\n' "$BINDING" > "$RUNNER_TEMP/MacSW-runtime/evidence/preview-input.json"
+      - name: Preserve only sanitized evidence
+        if: always() && steps.redact-runtime.outcome == 'success'
+        uses: actions/upload-artifact@v7
+        with:
+          name: MacSW-SOLIDWORKS-runtime-evidence-hidden-release
+          archive: true
+          path: |
+            ${{ runner.temp }}/MacSW-runtime/evidence/preview-input.json
+            ${{ runner.temp }}/MacSW-runtime/evidence/hidden-release/runtime.json
+          if-no-files-found: error
+          retention-days: 14
