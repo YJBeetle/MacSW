@@ -69,14 +69,19 @@ jobs:
           ditto -x -k MacSW-0.3.0-macOS-signed.zip .
           codesign --verify --strict --deep MacSW.app
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' MacSW.app/Contents/Info.plist)" = 24
-      - name: Compare Wine and macOS loopback in both directions
+      - name: Compare dual runtimes and fixed port reuse across the switch
+        env:
+          MACSW_ISOLATED_PORT_TEST: "1"
         run: |
-          python3 -I -B scripts/ci/loopback/check.py "$RUNNER_TEMP/preview/MacSW.app/Contents" \
+          python3 -I -B scripts/ci/runtime-timeline.py "$RUNNER_TEMP/runtime-timeline.log" branch-switch \
+            python3 -I -B scripts/ci/loopback/check.py "$RUNNER_TEMP/preview/MacSW.app/Contents" \
             "$RUNNER_TEMP/probes" "$RUNNER_TEMP/loopback.jsonl"
       - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: wine-loopback-results
-          path: ${{ runner.temp }}/loopback.jsonl
+          path: |
+            ${{ runner.temp }}/loopback.jsonl
+            ${{ runner.temp }}/runtime-timeline.log
           retention-days: 7
           if-no-files-found: warn

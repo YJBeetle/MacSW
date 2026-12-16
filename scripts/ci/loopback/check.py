@@ -35,6 +35,11 @@ def host_connect(output, proc, record):
         if match:
             port = int(match[1])
             record["self_connect"] = True
+            if record["mode"] == "rebind":
+                if port != 25734:
+                    raise ValueError("unexpected probe port")
+                # Allow a passive timeline snapshot before closing this test socket.
+                time.sleep(1.5)
             record["port"] = port
             try:
                 record.update(listener(port))
@@ -52,7 +57,7 @@ def host_connect(output, proc, record):
 def exchange(loader, env, work, arch, mode, record):
     output = work / "progress.txt"
     with socket.socket() as server, output.open("wb") as stdout:
-        arg = "listen"
+        arg = "rebind" if mode == "rebind" else "listen"
         if mode == "wine-to-mac":
             server.bind((HOST, 0))
             server.listen(1)
@@ -62,7 +67,7 @@ def exchange(loader, env, work, arch, mode, record):
         proc = sp.Popen([loader, rf"C:\loopback-ci\{arch}.exe", arg], env=env, cwd=work,
                         stdin=sp.DEVNULL, stdout=stdout, stderr=sp.DEVNULL)
         try:
-            if mode == "mac-to-wine":
+            if mode in ("mac-to-wine", "rebind"):
                 host_connect(output, proc, record)
             else:
                 deadline = time.monotonic() + 55
@@ -99,6 +104,7 @@ def passed(row):
 
 
 def save(report, row):
+    row.setdefault("epoch_ms", time.time_ns() // 1_000_000)
     print(json.dumps(row), flush=True)
     with report.open("a") as f:
         print(json.dumps(row), file=f)
@@ -228,7 +234,10 @@ def probe(contents, prefix, engine, binaries, report):
                 raise ValueError("Unexpected PE architecture")
             shutil.copy2(exe, work / exe.name)
             ok &= dual_matrix(loader, env, prefix, work, arch, engine, bits, report)
-            for mode in ("mac-to-wine", "wine-to-mac"):
+            modes = ["mac-to-wine", "wine-to-mac"]
+            if os.environ.get("MACSW_ISOLATED_PORT_TEST") == "1" and os.environ.get("GITHUB_ACTIONS") == "true":
+                modes.append("rebind")
+            for mode in modes:
                 row = dict(engine=engine, bits=bits, mode=mode)
                 start = time.monotonic()
                 try:
@@ -278,7 +287,7 @@ def main(contents, binaries, report):
             print("Initializing", engine, flush=True)
             start = time.monotonic()
             initialize(contents, prefix, engine)
-            save(report, dict(engine=engine, phase="initialize", seconds=round(time.monotonic() - start, 3)))
+            save(report, dict(engine=engine, phase="initialize", epoch_ms=time.time_ns() // 1_000_000, seconds=round(time.monotonic() - start, 3)))
             ok &= probe(contents, prefix, engine, binaries, report)
     return 0 if ok else 1
 

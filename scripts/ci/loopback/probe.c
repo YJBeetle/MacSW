@@ -1,4 +1,4 @@
-/* Only connect to loopback. Use ephemeral ports, never read or serve remote data. */
+/* Only connect to loopback. A fixed loopback port is used only on the isolated CI runner. */
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <stdio.h>
@@ -118,7 +118,8 @@ int main(int argc, char **argv)
     addr.sin_family = AF_INET;
     addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     SOCKET sock = stream();
-    if (!strcmp(argv[1], "listen")) {
+    if (!strcmp(argv[1], "listen") || !strcmp(argv[1], "rebind")) {
+        if (!strcmp(argv[1], "rebind")) addr.sin_port = htons(25734);
         check(!bind(sock, (struct sockaddr *)&addr, len), "bind");
         check(!listen(sock, 2), "listen");
         check(!getsockname(sock, (struct sockaddr *)&addr, &len), "getsockname");
