@@ -383,7 +383,10 @@ jobs:
           python3 -I -B scripts/ci/runtime-timeline.py "$RUNNER_TEMP/MacSW-runtime/evidence/runtime-timeline.log" switch-fex python3 -I -B scripts/ci/watch-fex-switch.py "$contents" \
             "$python" -I -B "$runtime" switch-fex --contents "$contents" --prefix "$prefix"
           test "$("$python" -I -B "$runtime" selected-runtime --contents "$contents" --prefix "$prefix")" = fex
-          python3 -I -B scripts/ci/runtime-timeline.py "$RUNNER_TEMP/MacSW-runtime/evidence/runtime-timeline.log" fex .venv/bin/python scripts/ci/verify-runtime.py --app "$MACSW_CI_APP" \
+          # On hosted macOS, FEX can spend 35s per lookup of the runner's .local name.
+          # Use its existing short alias for this check only. Keep the real service timeout.
+          python3 -I -B scripts/ci/runner_hostname.py \
+            python3 -I -B scripts/ci/runtime-timeline.py "$RUNNER_TEMP/MacSW-runtime/evidence/runtime-timeline.log" fex .venv/bin/python scripts/ci/verify-runtime.py --app "$MACSW_CI_APP" \
             --profile visible-release --architecture fex --evidence "$root/evidence/signed-fex"
 
       - name: Verify rollback and signed archive integrity
