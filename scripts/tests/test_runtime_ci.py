@@ -50,7 +50,7 @@ class SignedArchitectureTests(unittest.TestCase):
             with self.subTest(architecture=architecture):
                 library = app / "Contents" / runtime / "lib/wine" / unix
                 modules = [library / "winemac.so", library / "win32u.so"]
-                translator = prefix / "drive_c/windows/system32/libarm64ecfex.dll"
+                translator = library.parent / "aarch64-windows/libarm64ecfex.dll"
                 if architecture == "fex":
                     modules.append(translator)
                 output = "\n".join("n" + str(path.resolve()) for path in [sw, *modules])
@@ -63,6 +63,29 @@ class SignedArchitectureTests(unittest.TestCase):
                 if architecture == "rosetta":
                     with self.assertRaises(RuntimeError):
                         ci.signed_runtime_modules(output + "\nn" + str(translator.resolve()), app, prefix, architecture)
+
+
+    def test_fex_accepts_only_a_matching_staged_translator(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            app, prefix = root / "MacSW.app", root / "prefix"
+            wine = app / "Contents/Resources/WineFEX/lib/wine"
+            bundled = wine / "aarch64-windows/libarm64ecfex.dll"
+            staged = prefix / "drive_c/windows/system32/libarm64ecfex.dll"
+            for path in (bundled, staged):
+                path.parent.mkdir(parents=True)
+                path.write_bytes(b"translator")
+            paths = [
+                wine / "aarch64-unix/winemac.so",
+                wine / "aarch64-unix/win32u.so",
+                prefix / "drive_c/SLDWORKS.exe",
+                staged,
+            ]
+            listing = "\n".join("n" + str(path.resolve()) for path in paths)
+            self.assertIn("libarm64ecfex.dll", ci.signed_runtime_modules(listing, app, prefix, "fex"))
+            staged.write_bytes(b"different translator")
+            with self.assertRaisesRegex(RuntimeError, "libarm64ecfex.dll"):
+                ci.signed_runtime_modules(listing, app, prefix, "fex")
 
 
 class RuntimeWorkflowTests(unittest.TestCase):

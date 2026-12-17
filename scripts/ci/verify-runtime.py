@@ -7,6 +7,7 @@ packaged helper using actual bottle drive mappings, never by assuming Z:.
 
 import argparse
 from datetime import datetime, timezone
+import filecmp
 import hashlib
 import math
 import json
@@ -299,11 +300,21 @@ def signed_runtime_modules(output, app, prefix, architecture):
     runtime = contents / ("Resources/WineFEX" if fex else "Frameworks/wine")
     unix = runtime / "lib/wine" / ("aarch64-unix" if fex else "x86_64-unix")
     expected = {name: (unix / name).resolve() for name in ("winemac.so", "win32u.so")}
+    names = {Path(line[1:]).resolve() for line in output.splitlines() if line.startswith("n/")}
     if fex:
-        expected["libarm64ecfex.dll"] = (prefix / "drive_c/windows/system32/libarm64ecfex.dll").resolve()
-    names = {Path(line[1:]) for line in output.splitlines() if line.startswith("n/")}
-    if not all(path in names for path in expected.values()):
-        raise RuntimeError("SOLIDWORKS did not map the selected runtime modules")
+        translator = "libarm64ecfex.dll"
+        bundled = runtime / "lib/wine/aarch64-windows" / translator
+        staged = prefix / "drive_c/windows/system32" / translator
+        # Wine may map the signed builtin directly from its library directory
+        # even after migration stages an identical copy in system32.
+        expected[translator] = bundled.resolve()
+        if (expected[translator] not in names and staged.resolve() in names
+                and staged.is_file() and bundled.is_file()
+                and filecmp.cmp(staged, bundled, shallow=False)):
+            expected[translator] = staged.resolve()
+    missing = sorted(name for name, path in expected.items() if path not in names)
+    if missing:
+        raise RuntimeError("SOLIDWORKS did not map the selected runtime modules: " + ", ".join(missing))
     drive_c = (prefix / "drive_c").resolve()
     cad = [path for path in names if path.name.lower() == "sldworks.exe" and path.is_relative_to(drive_c)]
     if len(cad) != 1:
