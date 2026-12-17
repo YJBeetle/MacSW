@@ -68,16 +68,17 @@ CFLAGS="-O2" LDFLAGS="-Wl,-headerpad_max_install_names" \
 # Keep the SW UI, XML save path and WMI adapter handling in sync with master.
 pe_modules=(msxml3 user32 comctl32_v6 wbemprox wined3d dnsapi combase shell32 comdlg32)
 wineboot=programs/wineboot/aarch64-windows/wineboot.exe
-native_modules=(dlls/winemac.drv/winemac.so dlls/win32u/win32u.so
+native_modules=(dlls/ntdll/ntdll.so dlls/winemac.drv/winemac.so dlls/win32u/win32u.so
                 dlls/ws2_32/ws2_32.so dlls/dnsapi/dnsapi.so)
-targets=("${native_modules[@]}" "$wineboot")
+loader=loader/wine.app/Contents/MacOS/wine
+targets=("${native_modules[@]}" "$wineboot" "$loader")
 for arch in aarch64-windows i386-windows; do
     targets+=("programs/explorer/$arch/explorer.exe")
     for module in "${pe_modules[@]}"; do
         targets+=("dlls/$module/$arch/$module.dll")
     done
 done
-make -j"${MAKE_JOBS:-3}" "${targets[@]}"
+make -j"${MAKE_JOBS:-3}" CODESIGN_IDENTITY=- "${targets[@]}"
 
 /usr/bin/file "$wineboot" | grep -q 'PE32+ executable.*Aarch64'
 imports="$(llvm-readobj --coff-imports "$wineboot")"
@@ -86,6 +87,8 @@ if [[ "$imports" != *"Symbol: gethostname "* || "$imports" != *"Symbol: getaddri
     exit 1
 fi
 cp "$wineboot" "$wine/lib/wine/aarch64-windows/wineboot.exe"
+test -x "$loader"
+cp "$loader" "$wine/lib/wine/aarch64-unix/wine.app/Contents/MacOS/wine"
 
 for source in "${native_modules[@]}"; do
     name="${source##*/}"
@@ -121,4 +124,5 @@ for arch in aarch64-windows i386-windows; do
     done
 done
 
+mv "$wine/lib/wine/aarch64-unix/wine.app" "$wine/lib/wine/aarch64-unix/MacSW.app"
 python3 "$root/scripts/wine_patches.py" fex verify "$wine/lib/wine" "$work/build"

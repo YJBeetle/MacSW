@@ -1,0 +1,23 @@
+--- a/loader/main.c
++++ b/loader/main.c
+@@ -176,7 +176,8 @@
+     if ((p = remove_tail( dir, "/loader" )))
+         path = build_path( p, "dlls/ntdll/ntdll.so" );
+ #if defined(__APPLE__) && defined(__aarch64__)
+-    else if ((p = remove_tail( dir, "/wine.app/Contents/MacOS" )))
++    else if ((p = remove_tail( dir, "/MacSW.app/Contents/MacOS" )) ||
++             (p = remove_tail( dir, "/wine.app/Contents/MacOS" )))
+         path = build_path( p, "ntdll.so" );
+ #endif
+     else
+--- a/dlls/ntdll/unix/loader.c
++++ b/dlls/ntdll/unix/loader.c
+@@ -402,7 +402,7 @@
+         bin_dir = build_relative_path( dll_dir, LIBDIR "/wine", BINDIR );
+         data_dir = build_relative_path( dll_dir, LIBDIR "/wine", DATADIR "/wine" );
+ #if defined(__APPLE__) && defined(__aarch64__)
+-        wineloader = build_path( ntdll_dir, "wine.app/Contents/MacOS/wine" );
++        wineloader = build_path( ntdll_dir, "MacSW.app/Contents/MacOS/wine" );
+ #else
+         wineloader = build_path( ntdll_dir, "wine" );
+ #endif

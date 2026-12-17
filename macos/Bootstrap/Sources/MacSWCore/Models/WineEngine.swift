@@ -49,6 +49,6 @@ public enum WineEngine: String, CaseIterable, Sendable {
         return fm.isExecutableFile(atPath: base.appendingPathComponent("bin/wine").path)
             && fm.isExecutableFile(atPath: base.appendingPathComponent("bin/wineserver").path)
             && fm.fileExists(atPath: base.appendingPathComponent(
-                "lib/wine/aarch64-unix/wine.app/Contents/embedded.provisionprofile").path)
+                "lib/wine/aarch64-unix/MacSW.app/Contents/embedded.provisionprofile").path)
     }
 }

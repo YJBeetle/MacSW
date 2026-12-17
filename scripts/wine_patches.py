@@ -47,6 +47,9 @@ def digest(entries):
 
 
 def outputs(runtime, module):
+    if runtime == "fex" and module == "loader":
+        yield "aarch64-unix/MacSW.app/Contents/MacOS/wine"
+        return
     if runtime == "fex" and module == "ws2_32":
         yield "aarch64-unix/ws2_32.so"
         yield "aarch64-unix/macsw-resolver"

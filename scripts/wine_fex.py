@@ -52,11 +52,12 @@ UNIX = "lib/wine/aarch64-unix"
 PE = "lib/wine/aarch64-windows"
 MONO = "share/wine/mono"
 MONO_DLL = f"{MONO}/wine-mono-{MONO_VERSION}/bin/libmono-2.0-arm64.dll"
-LOADER = f"{UNIX}/wine.app"
+LOADER = f"{UNIX}/MacSW.app"
 LOADER_BIN = f"{LOADER}/Contents/MacOS/wine"
 PROFILE = f"{LOADER}/Contents/embedded.provisionprofile"
 LOADER_ID = "com.yjbeetle.macsw.winearm64lab.loader"
 LOADER_NAME = "MacSW"
+LOADER_ICON = "AppIcon.icns"
 CAPABILITY = "com.apple.developer.cross-architecture-support"
 TEAM = "com.apple.developer.team-identifier"
 APP = "com.apple.application-identifier"
@@ -130,10 +131,15 @@ def runtime_info(runtime):
     return plistlib.loads(info.read_bytes())
 
 
-def brand_loader(runtime):
+def brand_loader(runtime, icon):
+    loader = runtime / LOADER
     info = runtime_info(runtime)
-    info.update(CFBundleIdentifier=LOADER_ID, CFBundleName=LOADER_NAME, CFBundleDisplayName=LOADER_NAME)
-    (runtime / LOADER / "Contents/Info.plist").write_bytes(plistlib.dumps(info))
+    info.update(CFBundleIdentifier=LOADER_ID, CFBundleName=LOADER_NAME, CFBundleDisplayName=LOADER_NAME,
+                CFBundleIconFile=LOADER_ICON)
+    (loader / "Contents/Info.plist").write_bytes(plistlib.dumps(info))
+    resources = loader / "Contents/Resources"
+    resources.mkdir(exist_ok=True)
+    shutil.copyfile(icon, resources / LOADER_ICON)
 
 
 def native_arm64(path):
@@ -178,6 +184,11 @@ def verify_payload(app):
         raise RuntimeError("Unexpected FEX loader bundle identity")
     if any(info.get(key) != LOADER_NAME for key in ("CFBundleName", "CFBundleDisplayName")):
         raise RuntimeError("Unexpected FEX loader display name")
+    if info.get("CFBundleIconFile") != LOADER_ICON:
+        raise RuntimeError("Unexpected FEX loader icon")
+    if digest(require_file(runtime / LOADER / "Contents/Resources" / LOADER_ICON)) != digest(
+            require_file(app / "Contents/Resources" / LOADER_ICON)):
+        raise RuntimeError("FEX loader icon does not match MacSW")
     require_file(app / SOURCE_NOTICE)
     if digest(require_file(app / LICENSE)) != FEX_LICENSE_SHA256:
         raise RuntimeError("Bundled FEX license checksum mismatch")
@@ -320,7 +331,7 @@ def stage(app, dist, work):
         subprocess.run([toolchain_bin / "x86_64-w64-mingw32-clang",
                         "-Os", "-o", runtime / "probe-x64.exe", EXPERIMENT / "probe-x64.c"],
                        check=True, env=environment)
-        brand_loader(runtime)
+        brand_loader(runtime, app / "Contents/Resources" / LOADER_ICON)
         # Provisioning arrives only in the protected signing step. A profile
         # carried by an input archive is outside that trust boundary.
         if (runtime / PROFILE).exists() or (runtime / PROFILE).is_symlink():

@@ -91,11 +91,13 @@ class FEXPackagingTests(unittest.TestCase):
         self.put(self.runtime / wine_fex.LOADER / "Contents/Info.plist", plistlib.dumps({
             "CFBundleIdentifier": "org.winehq.wine", "CFBundleExecutable": "wine",
             "CFBundleName": "Wine", "LSUIElement": "1"}))
-        wine_fex.brand_loader(self.runtime)
+        icon = self.put(self.app / "Contents/Resources" / wine_fex.LOADER_ICON, b"MacSW icon")
+        wine_fex.brand_loader(self.runtime, icon)
         info = wine_fex.runtime_info(self.runtime)
         self.assertEqual(info, {
             "CFBundleIdentifier": wine_fex.LOADER_ID, "CFBundleExecutable": "wine",
             "CFBundleName": "MacSW", "CFBundleDisplayName": "MacSW", "LSUIElement": "1",
+            "CFBundleIconFile": wine_fex.LOADER_ICON,
         })
         modules = {}
         for key, relative in wine_fex.MODULES.items():

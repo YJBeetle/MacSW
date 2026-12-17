@@ -77,7 +77,7 @@ final class WineRuntimeTests: XCTestCase {
         try PropertyListSerialization.data(fromPropertyList: current, format: .xml, options: 0)
             .write(to: contents.appendingPathComponent("Resources/BuildManifest.plist"))
         let root = WineEngine.fex.runtime(in: bundle)
-        for name in ["bin/wine", "bin/wineserver", "lib/wine/aarch64-unix/wine.app/Contents/embedded.provisionprofile"] {
+        for name in ["bin/wine", "bin/wineserver", "lib/wine/aarch64-unix/MacSW.app/Contents/embedded.provisionprofile"] {
             let target = root.appendingPathComponent(name)
             try FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
             try Data().write(to: target)

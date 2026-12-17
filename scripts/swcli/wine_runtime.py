@@ -86,7 +86,7 @@ FEX_PE_MODULES = {
        for cpu, arch in (("ARM64", "aarch64-windows"), ("X86", "i386-windows"))},
 }
 FEX_MODULES = {
-    "FEXLoaderSHA256": "lib/wine/aarch64-unix/wine.app/Contents/MacOS/wine",
+    "FEXLoaderSHA256": "lib/wine/aarch64-unix/MacSW.app/Contents/MacOS/wine",
     "FEXWineSHA256": "bin/wine",
     "FEXWineserverSHA256": "bin/wineserver",
     "FEXNtdllSHA256": "lib/wine/aarch64-unix/ntdll.so",
@@ -222,7 +222,7 @@ def verify_switch_app(contents, values, runtime):
     # provisioned loader. A valid ad-hoc seal alone gives no provenance guarantee.
     targets = [(contents.parent, MACSW_BUNDLE, ["--deep"])]
     if runtime == "fex":
-        targets.append((runtime_root(contents, runtime) / "lib/wine/aarch64-unix/wine.app",
+        targets.append((runtime_root(contents, runtime) / "lib/wine/aarch64-unix/MacSW.app",
                         FEX_LOADER_BUNDLE, []))
     for path, identifier, options in targets:
         requirement = (f'identifier "{identifier}" and anchor apple generic and '
@@ -235,7 +235,7 @@ def verify_switch_app(contents, values, runtime):
     if runtime == "fex":
         wine = runtime_root(contents, runtime)
         verify_modules(wine, values, FEX_MODULES)
-        loader = wine / "lib/wine/aarch64-unix/wine.app"
+        loader = wine / "lib/wine/aarch64-unix/MacSW.app"
         result = subprocess.run(["/usr/bin/codesign", "-d", "--entitlements", "-", "--xml", str(loader)],
                                 check=True, capture_output=True, timeout=30)
         rights = plistlib.loads(result.stdout)
