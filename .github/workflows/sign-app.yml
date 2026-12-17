@@ -20,6 +20,10 @@ on:
         description: 'Verify a distribution candidate without starting publication'
         type: boolean
         default: false
+      dock_preview_only:
+        description: 'With preview_only, produce a signed FEX ZIP for local Dock testing'
+        type: boolean
+        default: false
   workflow_run:
     workflows: ['Build & Package MacSW.app']
     # One build can enter in_progress again between jobs. A rerun can use recover_tag.
@@ -53,6 +57,16 @@ jobs:
           fetch-depth: 0
           submodules: recursive
           persist-credentials: false
+      - name: Validate Dock preview request
+        if: inputs.dock_preview_only
+        env:
+          PREVIEW_ONLY: ${{ inputs.preview_only }}
+          RECOVER_TAG: ${{ inputs.recover_tag }}
+          SKIP_RUNTIME: ${{ inputs.skip_runtime_check }}
+        run: |
+          test "$PREVIEW_ONLY" = true
+          test "$RECOVER_TAG" = false
+          test "$SKIP_RUNTIME" = false
       - name: Resolve exact trusted build source
         id: source
         env:
@@ -87,6 +101,11 @@ jobs:
           fi
           python3 scripts/ci/signing-input.py --run-id "$MACSW_BUILD_RUN_ID" \
             --sha "$MACSW_SOURCE_SHA" --destination "$RUNNER_TEMP/macsw-signing-input" "${flags[@]}"
+      - name: Require FEX in a Dock preview
+        if: inputs.dock_preview_only
+        env:
+          WINE_FEX: ${{ steps.verify-build.outputs.wine_fex }}
+        run: test "$WINE_FEX" = true
       - name: Preserve verified original signing input
         uses: actions/upload-artifact@v7
         with:
@@ -181,6 +200,7 @@ jobs:
           printf 'signing_team_id=%s\n' "$SIGNING_TEAM_ID" >> "$GITHUB_OUTPUT"
 
       - name: Generate signed update feed from the final notarized ZIP
+        if: ${{ !inputs.dock_preview_only }}
         env:
           SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
         run: |
@@ -224,6 +244,7 @@ jobs:
 
   verify-signed-bootstrap:
     needs: sign-and-notarize
+    if: ${{ !inputs.dock_preview_only }}
     runs-on: macos-15
     timeout-minutes: 15
     env:
@@ -269,7 +290,7 @@ jobs:
 
   verify-signed-dual-runtime:
     needs: [verify-source, sign-and-notarize]
-    if: needs.verify-source.outputs.wine_fex == 'true'
+    if: needs.verify-source.outputs.wine_fex == 'true' && !inputs.dock_preview_only
     runs-on: ${{ vars.MACSW_FEX_RUNNER || 'macos-26' }}
     timeout-minutes: 300
     env:
@@ -438,7 +459,8 @@ jobs:
   accept-candidate:
     needs: [verify-source, verify-signed-bootstrap, verify-signed-dual-runtime]
     if: >-
-      always() && needs.verify-source.result == 'success' && needs.verify-signed-bootstrap.result == 'success' &&
+      always() && !inputs.dock_preview_only &&
+      needs.verify-source.result == 'success' && needs.verify-signed-bootstrap.result == 'success' &&
       ((needs.verify-source.outputs.wine_fex == 'true' && needs.verify-signed-dual-runtime.result == 'success') ||
        (needs.verify-source.outputs.wine_fex != 'true' && needs.verify-signed-dual-runtime.result == 'skipped'))
     runs-on: ubuntu-latest
