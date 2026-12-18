@@ -24,3 +24,13 @@ Verify the native DLL load with `+loaddll`, then open the sample, close it
 and exit SOLIDWORKS. Remove the staged DLL after the run. The x86-64 DLL is
 for the x64 CAD process, so the override permits fallback for other
 architectures. This experiment does not change MacSW's shipped package.
+
+## SolidWorks 2025 SP5.0 comparison
+
+With MacSW 0.3.0's signed Wine runtimes, opening a read-only copy of the
+same part hit `gluNurbsProperty`'s assertion in both FEX and Rosetta.
+With Mesa GLU, both runs loaded the application-local x64 DLL, opened the
+part with zero warnings, closed the document and exited SOLIDWORKS.
+The Rosetta test used an APFS clone of the test container, with the x64
+Visual C++ DLLs from the same official installer and the bundled
+Rosetta Mono runtime.
