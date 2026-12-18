@@ -21,11 +21,17 @@ class RunnerNameTests(unittest.TestCase):
     def test_only_wraps_signed_fex_verification(self):
         workflow = (ROOT / ".github/workflows/sign-app.yml").read_text()
         helper = "scripts/ci/runner_hostname.py"
-        self.assertEqual(workflow.count(helper), 1)
+        self.assertEqual(workflow.count(helper), 2)
         step = workflow.split("Switch to FEX and verify signed CAD runtime", 1)[1].split("      - name:", 1)[0]
         wrapped = step.split(helper, 1)[1]
         self.assertIn("runtime-timeline.py", wrapped)
         self.assertIn("--profile visible-release --architecture fex", wrapped)
+        cold = workflow.split("Verify signed CAD runtime after FEX first installation", 1)[1].split("      - name:", 1)[0]
+        cold_wrapped = cold.split(helper, 1)[1]
+        self.assertIn('MacSWCI" fixtures', cold_wrapped)
+        self.assertIn("--profile visible-release --architecture fex", cold_wrapped)
+        self.assertIn("signed-fex-fresh-install", cold_wrapped)
+
 
     def test_non_hosted_machines_are_untouched(self):
         for osname, env in (("darwin", {}), ("darwin", {"GITHUB_ACTIONS":"true", "RUNNER_ENVIRONMENT":"self-hosted"}),

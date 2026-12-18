@@ -750,6 +750,8 @@ class RuntimeGate:
         if architecture is not None:
             signed_name = "signed-" + architecture + ("-rollback" if rollback else "")
             allowed_evidence = {self.root / "evidence" / signed_name}
+            if architecture == "fex":
+                allowed_evidence.add(self.root / "evidence/signed-fex-fresh-install")
         if app.resolve() != self.root / "MacSW.app" or evidence.resolve() not in allowed_evidence:
             raise RuntimeError("Only the isolated CI App and evidence paths are allowed")
         self.app = app

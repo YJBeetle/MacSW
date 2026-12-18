@@ -432,6 +432,34 @@ jobs:
                             "signed_app_sha256": sys.argv[1], "rollback": "rosetta"}))
           PY
 
+      - name: Install SOLIDWORKS in a blank FEX prefix using the signed candidate
+        timeout-minutes: 120
+        env:
+          RCLONE_CONFIG_B64: ${{ secrets.RCLONE_CONFIG_B64 }}
+          SW_SERIAL_SOLIDWORKS: ${{ secrets.SW_SERIAL_SOLIDWORKS }}
+          MACSW_MEDIA_PATH: 'Share/Software/DS.SolidWorks.2025.SP5.0.Premium-SSQ/SolidWorks.2025.SP5.0.Premium.DVD.iso'
+          MACSW_CI_LANGUAGE: chinese-simplified
+          MACSW_CI_INSTALL_ENGINE: fex
+        run: |
+          root="$RUNNER_TEMP/MacSW-runtime"
+          "$root/ci-helpers/MacSWCI" cleanup
+          test -d "$root/app-support"
+          test ! -L "$root/app-support"
+          rm -rf -- "$root/app-support"
+          python3 -B scripts/ci/mount-install.py
+
+      - name: Verify signed CAD runtime after FEX first installation
+        run: |
+          python3 -B scripts/ci/runner_hostname.py bash -euo pipefail <<'BASH'
+          root="$RUNNER_TEMP/MacSW-runtime"
+          export MACSW_CI_ASSETS="$root/private/assets"
+          "$root/ci-helpers/MacSWCI" fixtures
+          .venv/bin/python scripts/ci/verify-runtime.py \
+            --app "$MACSW_CI_APP" --profile visible-release --architecture fex \
+            --evidence "$root/evidence/signed-fex-fresh-install"
+          BASH
+          python3 -B scripts/sign_app.py verify --app "$MACSW_CI_APP" --team "$SIGNING_TEAM_ID"
+
       - name: Clean up signed runtime bottle
         if: always() && steps.signed-runtime-root.outcome == 'success'
         run: python3 -I -B scripts/ci/runtime-timeline.py "$RUNNER_TEMP/MacSW-runtime/evidence/runtime-timeline.log" cleanup python3 scripts/ci/verify-runtime.py --cleanup-private

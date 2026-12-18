@@ -59,6 +59,12 @@ struct MacSWCI {
             let check = await licensing.checkedPackage(at: flexNet)
             guard case .ready = check else { throw failure("CI FlexNet package did not pass validation.") }
             let bootstrap = BootstrapStore(paths: paths, licensing: licensing)
+            let engineName = env["MACSW_CI_INSTALL_ENGINE"] ?? WineEngine.rosetta.rawValue
+            guard let engine = WineEngine(rawValue: engineName),
+                  bootstrap.installationEngines.contains(engine) else {
+                throw failure("Requested CI installation engine is unavailable.")
+            }
+            bootstrap.installationEngine = engine
             bootstrap.selectMedia(URL(fileURLWithPath: media))
             while bootstrap.isInspectingMedia { try await Task.sleep(nanoseconds: 100_000_000) }
             bootstrap.serials = InstallSerials(values: [.solidWorks: serial])
@@ -89,7 +95,13 @@ struct MacSWCI {
             try writeInstallationEvidence(bootstrap, directory: evidence)
             guard bootstrap.state == .completed else { throw failure(bootstrap.statusMessage) }
             try writeEvidence(["completed": true, "fixture_ready": false], directory: evidence, name: "setup.json")
-            print("CI fresh official installation completed.")
+            let runtime = try await WineRuntimeService.perform("selected-runtime", prefix: paths.bottle)
+            guard runtime.trimmingCharacters(in: .whitespacesAndNewlines) == engine.rawValue else {
+                throw failure("Installed engine differs from the requested CI engine.")
+            }
+            try writeEvidence(["completed": true, "engine": engine.rawValue],
+                              directory: evidence, name: "installation-engine.json")
+            print("CI fresh official installation completed with \(engine.rawValue).")
         case "fixtures":
             guard paths.solidWorksInstalled, let assetsPath = env["MACSW_CI_ASSETS"],
                   URL(fileURLWithPath: assetsPath).resolvingSymlinksInPath().path == root.appendingPathComponent("private/assets").path else {
