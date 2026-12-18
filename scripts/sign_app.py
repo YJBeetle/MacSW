@@ -130,11 +130,17 @@ def inventory(app):
     app = app.resolve()
     # rglob deliberately does not recurse through directory symlinks. Walk the
     # real resource tree and sign each Mach-O there, not the compatibility alias.
-    if ((app / WINE_ROOT).is_symlink() or not (app / WINE_ROOT).is_dir()
+    fex_only = wine_runtime.is_fex_only(app / "Contents")
+    if fex_only:
+        if any((app / path).exists() or (app / path).is_symlink() for path in (WINE_ROOT, WINE_ALIAS)):
+            raise RuntimeError("FEX-only distribution contains Rosetta Wine")
+    elif ((app / WINE_ROOT).is_symlink() or not (app / WINE_ROOT).is_dir()
             or not (app / WINE_ALIAS).is_symlink()
             or os.readlink(app / WINE_ALIAS) != "../Resources/Wine"):
         raise RuntimeError("Wine must be stored in Resources with its reviewed compatibility alias")
     has_fex = wine_fex.bundled(app)
+    if fex_only and not has_fex:
+        raise RuntimeError("FEX-only distribution is missing its runtime")
     if has_fex and ((app / wine_fex.ROOT).is_symlink() or not (app / wine_fex.ROOT).is_dir()):
         raise RuntimeError("FEX runtime must be a real Resources directory")
     nested_bundles = SPARKLE_BUNDLES | GSTREAMER_BUNDLES | {FILE_PANEL_BUNDLE, *QUICKLOOK_TARGETS.values()}
@@ -164,6 +170,10 @@ def inventory(app):
             if relative.startswith("Contents/MacOS/"):
                 raise RuntimeError("Non-Mach-O file in native code directory; move it to Resources: " + relative)
             continue  # Scripts in Resources and other data are sealed by the outer App.
+        if fex_only and not is_fex:
+            arches = subprocess.check_output(["/usr/bin/lipo", "-archs", path], text=True).split()
+            if "arm64" not in arches:
+                raise RuntimeError("FEX-only distribution requires ARM64 host code: " + relative)
         if is_fex:
             if not wine_fex.native_arm64(path):
                 raise RuntimeError("Expected thin ARM64 FEX code: " + relative)
@@ -201,8 +211,9 @@ def inventory(app):
             raise RuntimeError("Unreviewed native code: " + relative)
         result.append({"path": relative, "type": kind, "policy": policy})
     found = {item["path"] for item in result}
-    if not set(EXECUTABLES).issubset(found):
-        raise RuntimeError("Required native executables are missing: " + ", ".join(sorted(set(EXECUTABLES) - found)))
+    required = {name for name in EXECUTABLES if not (fex_only and name.startswith(WINE_ROOT + "/"))}
+    if not required.issubset(found):
+        raise RuntimeError("Required native executables are missing: " + ", ".join(sorted(required - found)))
     if has_fex:
         required = set(FEX_EXECUTABLES) | {wine_fex.ROOT + "/" + name for name in wine_fex.SIGNED_MODULES.values()}
         if not required.issubset(found):
@@ -226,12 +237,20 @@ def digest(path):
 
 def verify_payload(app):
     contents = app / "Contents"
-    wine_runtime.verify_app(contents, wine_runtime.identity(contents))
+    fex_only = wine_runtime.is_fex_only(contents)
+    wine_runtime.verify_app(contents, wine_runtime.identity(contents, "fex" if fex_only else "rosetta"))
     swcli_runtime.read_manifest(contents / "Resources/SWCLI")
     wine_fex.verify_payload(app)
     if (app / SPARKLE_ROOT).exists():
         import base64
         info = plistlib.loads((contents / "Info.plist").read_bytes())
+        if fex_only:
+            if (info.get("LSMinimumSystemVersion") != "27.0"
+                    or "SUFeedURL" in info or "SUPublicEDKey" in info
+                    or info.get("SUEnableAutomaticChecks") is not False
+                    or info.get("SUAllowsAutomaticUpdates") is not False):
+                raise RuntimeError("FEX-only builds require macOS 27 and must omit the shared update feed")
+            return
         try:
             key = base64.b64decode(info.get("SUPublicEDKey", ""), validate=True)
         except ValueError:
@@ -245,7 +264,7 @@ def verify_payload(app):
 def refresh_signed_hashes(app):
     path = app / "Contents/Resources/BuildManifest.plist"
     values = plistlib.loads(path.read_bytes())
-    for key in SIGNED_MODULES:
+    for key in (() if wine_runtime.is_fex_only(app / "Contents") else SIGNED_MODULES):
         if key not in values:
             raise RuntimeError("Missing signed module identity: " + key)
         relative = wine_runtime.MODULES[key].format(**values)
@@ -253,6 +272,31 @@ def refresh_signed_hashes(app):
     # Everything else, including PE/Mono/source digests, remains unchanged.
     path.write_bytes(plistlib.dumps(values, sort_keys=False))
     wine_fex.refresh_signed_hashes(app)
+
+
+def stage_fex_only(app):
+    contents = app / "Contents"
+    if not wine_fex.bundled(app) or wine_runtime.is_fex_only(contents):
+        raise RuntimeError("FEX-only staging requires an unmodified dual-runtime bundle")
+    if (contents / "_CodeSignature").exists() or (app / wine_fex.ROOT / wine_fex.PROFILE).exists():
+        raise RuntimeError("FEX-only staging requires an unsigned bundle")
+    verify_payload(app)
+    values = wine_runtime.identity(contents)
+    shared = contents / "Resources/ManagedCOM"
+    shared.mkdir()
+    for key, name in wine_runtime.MANAGED_COM_FILES.items():
+        shutil.copyfile(wine_runtime.managed_com_file(contents, values, key), shared / name)
+    (app / WINE_ALIAS).unlink()
+    shutil.rmtree(app / WINE_ROOT)
+    info_path = contents / "Info.plist"
+    info = plistlib.loads(info_path.read_bytes())
+    info.update(MacSWWineVariant="fex", LSMinimumSystemVersion="27.0",
+                SUEnableAutomaticChecks=False, SUAllowsAutomaticUpdates=False)
+    for key in ("SUFeedURL", "SUPublicEDKey"):
+        info.pop(key, None)
+    info_path.write_bytes(plistlib.dumps(info))
+    inventory(app)
+    verify_payload(app)
 
 
 def codesign_context(arguments):
@@ -396,7 +440,7 @@ def sign_entries(app, entries, identity, team, keychain, entitlement_dir, fex_en
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("operation", choices=("inventory", "sign", "verify"))
+    parser.add_argument("operation", choices=("inventory", "check-payload", "stage-fex-only", "sign", "verify"))
     parser.add_argument("--app", required=True, type=Path)
     parser.add_argument("--team")
     parser.add_argument("--identity")
@@ -406,6 +450,11 @@ def main():
     args = parser.parse_args()
     if args.operation == "inventory":
         print(json.dumps(inventory(args.app), indent=2))
+    elif args.operation == "check-payload":
+        inventory(args.app)
+        verify_payload(args.app)
+    elif args.operation == "stage-fex-only":
+        stage_fex_only(args.app)
     elif not args.team:
         parser.error("--team is required")
     elif args.operation == "verify":

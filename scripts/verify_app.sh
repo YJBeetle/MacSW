@@ -3,8 +3,17 @@ set -euo pipefail
 
 WORKSPACE_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "${WORKSPACE_ROOT}/scripts/lib/config.sh"
-APP_DIR="${1:-${MACSW_APP_OUTPUT:-${WORKSPACE_ROOT}/build/app/MacSW.app}}"
+OUTPUT_ROOT="${WORKSPACE_ROOT}/build/app"
+if [[ "${MACSW_WINE_VARIANT:-standard}" == fex ]]; then
+    OUTPUT_ROOT="${OUTPUT_ROOT}/fex"
+fi
+APP_DIR="${1:-${MACSW_APP_OUTPUT:-${OUTPUT_ROOT}/MacSW.app}}"
 CONTENTS_DIR="${APP_DIR}/Contents"
+if [[ "$(/usr/libexec/PlistBuddy -c 'Print :MacSWWineVariant' "${CONTENTS_DIR}/Info.plist" 2>/dev/null || true)" == fex ]]; then
+    python3 -B "${WORKSPACE_ROOT}/scripts/sign_app.py" check-payload --app "${APP_DIR}"
+    echo "==> Verified standalone FEX payload: ${APP_DIR}"
+    exit 0
+fi
 INFO_PLIST="${CONTENTS_DIR}/Info.plist"
 RUNTIME_DIR="${CONTENTS_DIR}/Frameworks/wine"
 RUNTIME_RESOURCE_DIR="${CONTENTS_DIR}/Resources/Wine"

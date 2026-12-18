@@ -43,6 +43,21 @@ public enum WineEngine: String, CaseIterable, Sendable {
         #endif
     }
 
+    public static func isFEXOnly(bundle: URL = BuildInfo.bundleURL) -> Bool {
+        Bundle(url: bundle)?.object(forInfoDictionaryKey: "MacSWWineVariant") as? String == "fex"
+    }
+
+    public static func availableForInstallation(bundle: URL = BuildInfo.bundleURL) -> [WineEngine] {
+        var engines: [WineEngine] = []
+        if !isFEXOnly(bundle: bundle) {
+            engines.append(.rosetta)
+        }
+        if supportsFEX && includesFEX(bundle: bundle) {
+            engines.append(.fex)
+        }
+        return engines
+    }
+
     public static func includesFEX(bundle: URL = BuildInfo.bundleURL) -> Bool {
         let fm = FileManager.default
         let base = WineEngine.fex.runtime(in: bundle)

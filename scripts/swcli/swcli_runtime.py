@@ -208,7 +208,7 @@ def main():
         with swcli_update.runtime_lock(args.prefix):
             if wine_runtime.managed(args.prefix):
                 with wine_runtime.launch_lock(args.prefix):
-                    if not (args.installing and wine_runtime.status(args.contents, args.prefix) == "baseline"):
+                    if not (args.installing and wine_runtime.status(args.contents, args.prefix) in ("baseline", "installing-fex")):
                         wine_runtime.require_ready(args.contents, args.prefix)
                     synchronize(args.contents, args.prefix)
             else:

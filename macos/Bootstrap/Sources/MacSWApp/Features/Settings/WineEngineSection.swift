@@ -27,20 +27,28 @@ struct WineEngineSection: View {
 
     var body: some View {
         Section("SOLIDWORKS 运行时") {
-            Picker("运行时", selection: Binding(
-                get: { runtime.engine },
-                set: { selection in
-                    guard selection != runtime.engine, !blocked, runtime.permitsMaintenance(nextAction) else { return }
-                    runtimeAction = nextAction
-                })) {
-                ForEach(WineEngine.allCases, id: \.self) { engine in
-                    Text(engine.title).tag(engine)
-                }
+            if WineEngine.isFEXOnly() {
+                LabeledContent("运行时", value: WineEngine.fex.title)
+            } else {
+                runtimePicker
+                Text(detail).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
-            .labelsHidden()
-            .pickerStyle(.segmented)
-            .disabled(blocked || !runtime.permitsMaintenance(nextAction))
-            Text(detail).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
+    }
+
+    private var runtimePicker: some View {
+        Picker("运行时", selection: Binding(
+            get: { runtime.engine },
+            set: { selection in
+                guard selection != runtime.engine, !blocked, runtime.permitsMaintenance(nextAction) else { return }
+                runtimeAction = nextAction
+            })) {
+            ForEach(WineEngine.allCases, id: \.self) { engine in
+                Text(engine.title).tag(engine)
+            }
+        }
+        .labelsHidden()
+        .pickerStyle(.segmented)
+        .disabled(blocked || !runtime.permitsMaintenance(nextAction))
     }
 }

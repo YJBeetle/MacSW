@@ -10,6 +10,7 @@ public final class BootstrapStore: ObservableObject {
     @Published public private(set) var selectedMedia: URL?
     @Published public private(set) var resolvedMedia: ResolvedMedia?
     @Published public var cleanInstall = false
+    @Published public var installationEngine: WineEngine
     @Published public var silentInstall = true
     @Published public var serialSolidWorks = ""
     @Published public var serialSimulation = ""
@@ -58,6 +59,7 @@ public final class BootstrapStore: ObservableObject {
         runtime: RuntimeStore? = nil
     ) {
         self.paths = paths
+        self.installationEngine = WineEngine.availableForInstallation().first ?? .rosetta
         self.wine = wine
         self.prerequisites = prerequisites
         self.registry = registry ?? RegistryService(wine: wine)
@@ -83,8 +85,21 @@ public final class BootstrapStore: ObservableObject {
         }
     }
 
+    public var installationEngines: [WineEngine] {
+        let available = WineEngine.availableForInstallation()
+        guard paths.bottleExists else { return available }
+        let engine = WineEngine.selected(prefix: paths.bottle)
+        return available.filter { $0 == engine }
+    }
+
+    public var selectedInstallationEngine: WineEngine? {
+        let engines = installationEngines
+        return engines.contains(installationEngine) ? installationEngine : engines.first
+    }
+
     public var canStart: Bool {
-        resolvedMedia != nil
+        selectedInstallationEngine != nil
+            && resolvedMedia != nil
             && !state.isActive
             && runtime?.isPerformingContainerAction != true
             && !isInspectingMedia
@@ -93,6 +108,12 @@ public final class BootstrapStore: ObservableObject {
     }
 
     public var startHint: String? {
+        if selectedInstallationEngine == nil {
+            if WineEngine.isFEXOnly(), paths.bottleExists {
+                return WineRuntimeService.State.requiresFEXMigration.message
+            }
+            return "当前 App 没有可用于安装的运行时。"
+        }
         let invalid = serials.invalidFields()
         if silentInstall, !invalid.isEmpty { return "\(invalid.map(\.title).joined(separator: "、")) 需要六组四字符。" }
         if silentInstall, !serials.isComplete { return "静默安装必须至少提供 SOLIDWORKS 序列号。" }
@@ -284,8 +305,10 @@ public final class BootstrapStore: ObservableObject {
               installationTask == nil,
               let selectedMedia,
               let resolvedMedia,
+              let engine = selectedInstallationEngine,
               let license = licenseRequest else { return }
         let request = InstallRequest(
+            engine: engine,
             serials: serials,
             language: selectedLanguage,
             silent: silentInstall,
@@ -334,8 +357,8 @@ public final class BootstrapStore: ObservableObject {
     private func removeIdleBottle() async throws {
         let state = WineRuntimeService.status(prefix: paths.bottle)
         guard runtime?.isMigratingWine != true, ![.recovery, .switchRecovery, .invalid].contains(state),
-              WineEngine.selected(prefix: paths.bottle) == .rosetta else {
-            throw bootstrapError("请先在设置 → 维护中恢复容器并切回 Rosetta。")
+              (WineEngine.selected(prefix: paths.bottle) == .rosetta || state == .installingFEX) else {
+            throw bootstrapError("请先在设置 → 维护中恢复容器或切回 Rosetta。")
         }
         try FileManager.default.removeItem(at: paths.bottle)
         let receipt = WineRuntimeService.root(prefix: paths.bottle).appendingPathComponent("receipt.json")
@@ -392,8 +415,8 @@ public final class BootstrapStore: ObservableObject {
     ) async {
         defer { installationEndedAt = .now }
         let runtimeState = WineRuntimeService.status(prefix: paths.bottle)
-        guard WineEngine.selected(prefix: paths.bottle) != .fex else {
-            statusMessage = "请在设置 → 维护中切回 Rosetta，再安装或重新安装 SOLIDWORKS。"
+        guard WineEngine.selected(prefix: paths.bottle) != .fex || runtimeState == .installingFEX else {
+            statusMessage = "已安装的 FEX 容器仍需切回 Rosetta 后重装。"
             state = .failed(statusMessage)
             installationTask = nil
             installationGeneration = nil
@@ -473,13 +496,28 @@ public final class BootstrapStore: ObservableObject {
 
             state = .installing(.environment)
             report(.environment, .running, "正在准备 Wine 容器与托管 COM 运行时…")
+            if request.engine == .fex {
+                _ = try await WineRuntimeService.perform("begin-fex-install", prefix: paths.bottle)
+            }
             let wineboot = wine.makeProcess(arguments: ["wineboot", "-u"], prefix: paths.bottle)
+            if request.engine == .fex {
+                // Prefer the patched bundled Wineboot when initializing an empty drive_c.
+                wineboot.arguments = [
+                    wine.runtimeURL(for: paths.bottle).appendingPathComponent("lib/wine/aarch64-windows/wineboot.exe").path, "--init"
+                ]
+                // COM prerequisites below install the pinned Mono MSI. Wine must
+                // not pause this command for add-on downloads.
+                wineboot.environment?["WINEDLLOVERRIDES", default: ""] += ";mscoree,mshtml="
+            }
             let bootCode = try await wine.runCancellable(
                 wineboot,
                 log: paths.logs.appendingPathComponent("wineboot.log")
             )
             if let failure = Self.winebootFailure(reason: wineboot.terminationReason, status: bootCode) {
                 throw bootstrapError(failure)
+            }
+            if request.engine == .fex {
+                _ = try await WineRuntimeService.perform("prepare-fex-install", prefix: paths.bottle)
             }
             try prerequisites.prepareShortNameAliases(prefix: paths.bottle)
             desktopRedirections = try prerequisites.redirectDesktopFolders(prefix: paths.bottle)
@@ -607,7 +645,8 @@ public final class BootstrapStore: ObservableObject {
             state = .installing(.validation)
             report(.validation, .running, "正在验证主程序、COM 注册与主题库…")
             try await validateInstalledRuntime()
-            _ = try await WineRuntimeService.perform("baseline", prefix: paths.bottle)
+            _ = try await WineRuntimeService.perform(request.engine == .fex ? "finish-fex-install" : "baseline",
+                                                     prefix: paths.bottle)
             try writeInstallationReceipt()
             report(.validation, .completed, "主程序、SldWorks.Application COM 注册与主题库校验通过")
             state = .completed
@@ -650,6 +689,7 @@ public final class BootstrapStore: ObservableObject {
     }
 
     private struct InstallRequest {
+        let engine: WineEngine
         let serials: InstallSerials
         let language: SolidWorksLanguage?
         let silent: Bool

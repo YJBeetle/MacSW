@@ -55,6 +55,34 @@ class WineRuntimeSwitchTests(unittest.TestCase):
         self.initial_receipt = RUNTIME.read_json(self.receipt)
         self.initial_inode = self.prefix.stat().st_ino
 
+    def test_pending_fex_install_blocks_launch_and_existing_prefix_is_preserved(self):
+        fresh = self.directory / "fresh"
+        with (patch.object(RUNTIME, "check_switch_host"),
+              patch.object(RUNTIME, "verify_switch_app")):
+            with self.assertRaisesRegex(RuntimeError, "空白容器"):
+                RUNTIME.begin_fex_install(self.contents, self.prefix)
+            self.assertEqual(self.document.read_text(), "existing document")
+            RUNTIME.begin_fex_install(self.contents, fresh)
+        self.assertEqual(RUNTIME.status(self.contents, fresh), "installing-fex")
+        self.assertEqual(RUNTIME.selected_runtime(fresh), "fex")
+        with self.assertRaisesRegex(RuntimeError, "未启动"):
+            RUNTIME.require_ready(self.contents, fresh)
+
+    def test_fex_only_payload_reads_shared_managed_files_without_rosetta(self):
+        shared = self.contents / "Resources/ManagedCOM"
+        shared.mkdir()
+        for key, name in RUNTIME.MANAGED_COM_FILES.items():
+            shutil.copyfile(RUNTIME.managed_com_file(self.contents, self.values, key), shared / name)
+        (self.contents / "Info.plist").write_bytes(plistlib.dumps({"MacSWWineVariant": "fex"}))
+        shutil.rmtree(RUNTIME.runtime_root(self.contents, "rosetta"))
+        RUNTIME.verify_app(self.contents, RUNTIME.identity(self.contents, "fex"))
+        self.assertEqual(RUNTIME.status(self.contents, self.prefix), "invalid")
+        with self.assertRaisesRegex(RuntimeError, "仅包含 FEX"):
+            RUNTIME.switch_runtime_locked(self.contents, self.prefix, "rosetta")
+        (shared / "regasm-x64.exe").write_text("changed")
+        with self.assertRaisesRegex(RuntimeError, "MonoRegAsmX64SHA256"):
+            RUNTIME.verify_app(self.contents, RUNTIME.identity(self.contents, "fex"))
+
     def write_manifest(self, values):
         (self.contents / "Resources/BuildManifest.plist").write_bytes(plistlib.dumps(values))
 

@@ -1,7 +1,7 @@
 SHELL := /bin/bash
 .DEFAULT_GOAL := app
 
-.PHONY: app archive bootstrap ci fetch fetch-mono fetch-runtime fontlink-probe launcher \
+.PHONY: app archive fex-app fex-archive bootstrap ci fetch fetch-mono fetch-runtime fontlink-probe launcher \
 	fetch-seven-zip fetch-stdole fetch-swcli-runtime fetch-wine-source icon package \
 	printwindow-probe screen-readback-probe swcli-helper test theme-probe treeview-probe verify winemac
 
@@ -75,5 +75,15 @@ archive: app
 		rm -f -- "build/archive/MacSW-$${APP_VERSION}-macOS.zip"; \
 		ditto -c -k --sequesterRsrc --keepParent "build/app/MacSW.app" \
 		"build/archive/MacSW-$${APP_VERSION}-macOS.zip"
+
+fex-app:
+	MACSW_WINE_VARIANT=fex MACSW_APP_OUTPUT="$(CURDIR)/build/app/fex/MacSW.app" $(MAKE) app
+
+fex-archive: fex-app
+	mkdir -p build/archive
+	source scripts/lib/config.sh; \
+		rm -f -- "build/archive/MacSW-$${APP_VERSION}-macOS-fex.zip"; \
+		ditto -c -k --sequesterRsrc --keepParent "build/app/fex/MacSW.app" \
+		"build/archive/MacSW-$${APP_VERSION}-macOS-fex.zip"
 
 ci: test archive

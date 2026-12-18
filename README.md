@@ -71,7 +71,14 @@ configuration on its next visit. Choose **重新读取** to retry a failed read.
 
 Dual-runtime builds default to Rosetta. On Apple silicon with macOS 27 or later
 and an APFS bottle, choose **设置 → 维护 → SOLIDWORKS 运行时 → FEX（实验性）**.
-Installation and reinstallation still require Rosetta.
+On a blank bottle, the setup wizard can also select FEX before choosing the
+installation media. Reinstalling into an existing bottle still uses Rosetta.
+
+For separate build artifacts, `make archive` builds the standard Rosetta-only
+package by default. `make fex-archive` stages a FEX-only package for Apple silicon
+and macOS 27 or later. The FEX-only archive requires Developer ID signing with
+the separate FEX loader profile and notarization before use. It has no Sparkle
+feed until a dedicated release channel is available.
 
 Back up important files outside the bottle, quit SOLIDWORKS, and stop SWCLI
 and other bottle processes. Allow space for temporary changes. MacSW tests

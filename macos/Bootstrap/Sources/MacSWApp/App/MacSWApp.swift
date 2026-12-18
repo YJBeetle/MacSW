@@ -13,7 +13,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let shell = AppShell.shared
         NSApp.setActivationPolicy(shell.activationPolicyAtLaunch)
         // 未安装时引导安装是唯一入口；已安装时只保留菜单栏，需要时由菜单或设置打开。
-        if !shell.solidWorksInstalled {
+        if shell.needsBootstrapAtLaunch {
             shell.showBootstrapWindow()
         }
         Self.fileOpener?.start()

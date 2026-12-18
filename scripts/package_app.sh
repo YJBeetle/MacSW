@@ -5,13 +5,22 @@ WORKSPACE_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "${WORKSPACE_ROOT}/scripts/lib/config.sh"
 
 APP_NAME="MacSW"
+case "${MACSW_WINE_VARIANT:-standard}" in
+    standard) ;;
+    fex) export MACSW_INCLUDE_WINE_FEX=1 ;;
+    *) echo "MACSW_WINE_VARIANT must be standard or fex" >&2; exit 1 ;;
+esac
 case "${MACSW_INCLUDE_WINE_FEX:-0}" in
     0|1) ;;
     *) echo "MACSW_INCLUDE_WINE_FEX must be 0 or 1" >&2; exit 1 ;;
 esac
 bash "${WORKSPACE_ROOT}/scripts/build_native_file_panel.sh"
 BUILD_ROOT="${WORKSPACE_ROOT}/build"
-FINAL_APP_DIR="${MACSW_APP_OUTPUT:-${BUILD_ROOT}/app/${APP_NAME}.app}"
+OUTPUT_ROOT="${BUILD_ROOT}/app"
+if [[ "${MACSW_WINE_VARIANT:-standard}" == fex ]]; then
+    OUTPUT_ROOT="${OUTPUT_ROOT}/fex"
+fi
+FINAL_APP_DIR="${MACSW_APP_OUTPUT:-${OUTPUT_ROOT}/${APP_NAME}.app}"
 LAUNCHER_BIN="${BUILD_ROOT}/bootstrap/MacSW"
 APP_ICON="${BUILD_ROOT}/resources/AppIcon.icns"
 MACSW_LICENSE="${WORKSPACE_ROOT}/LICENSE"
@@ -390,7 +399,11 @@ printf 'Mono engine source: %s\nSHA-256: %s\nShared build source: https://github
 if [[ "${MACSW_INCLUDE_WINE_FEX:-0}" == 1 ]]; then
     python3 -B "${WORKSPACE_ROOT}/scripts/wine_fex.py" stage \
         --app "${APP_DIR}" --dist "${WORKSPACE_ROOT}/dist" --work "${STAGING_ROOT}"
-    python3 -B "${WORKSPACE_ROOT}/scripts/sign_app.py" inventory --app "${APP_DIR}" >/dev/null
+    if [[ "${MACSW_WINE_VARIANT:-standard}" == fex ]]; then
+        python3 -B "${WORKSPACE_ROOT}/scripts/sign_app.py" stage-fex-only --app "${APP_DIR}"
+    else
+        python3 -B "${WORKSPACE_ROOT}/scripts/sign_app.py" inventory --app "${APP_DIR}" >/dev/null
+    fi
 fi
 
 mkdir -p "$(dirname "${FINAL_APP_DIR}")"

@@ -166,7 +166,26 @@ def identity(contents, runtime="rosetta"):
     return values
 
 
+def is_fex_only(contents):
+    info = contents / "Info.plist"
+    return info.is_file() and plistlib.loads(info.read_bytes()).get("MacSWWineVariant") == "fex"
+
+
+MANAGED_COM_FILES = {
+    "MonoMscorlibSHA256": "mscorlib.dll",
+    "MonoRegAsmX86SHA256": "regasm-x86.exe",
+    "MonoRegAsmX64SHA256": "regasm-x64.exe",
+}
+
+
 def verify_app(contents, values):
+    if is_fex_only(contents):
+        if not all(values.get(key) for key in FEX_IDENTITY_KEYS):
+            raise RuntimeError("此 MacSW 安装包仅包含 FEX。")
+        for key in MANAGED_COM_FILES:
+            managed_com_file(contents, values, key)
+        verify_modules(runtime_root(contents, "fex"), values, FEX_MODULES)
+        return
     modules = dict(MODULES)
     if any(key in values for key in FILE_PANEL_IDENTITY_KEYS):
         if not all(values.get(key) for key in FILE_PANEL_IDENTITY_KEYS):
@@ -333,6 +352,12 @@ def status(contents, prefix):
         return "unmanaged"
     receipt = root / "receipt.json"
     has_drive = (prefix / "drive_c").exists()
+    if has_drive and is_fex_only(contents):
+        try:
+            if selected_runtime(prefix) != "fex":
+                return "invalid"
+        except (OSError, RuntimeError, ValueError):
+            return "invalid"
     if not receipt.exists() and not receipt.is_symlink():
         return "baseline" if has_drive else "fresh"
     try:
@@ -340,6 +365,15 @@ def status(contents, prefix):
         runtime = receipt_runtime(old)
     except (OSError, ValueError, RuntimeError):
         return "invalid"
+    if runtime == "fex" and old.get("installation_pending") is True:
+        if not prefix_matches(prefix, old):
+            return "invalid"
+        try:
+            matches = (old.get("identity") == identity(contents, runtime)
+                       and old.get("active_app") == str(contents.parent.resolve()))
+        except (OSError, ValueError, RuntimeError):
+            return "invalid"
+        return "installing-fex" if matches else "invalid"
     if not has_drive:
         return "invalid" if runtime == "fex" else "fresh"
     if not prefix_matches(prefix, old):
@@ -431,6 +465,96 @@ def baseline(contents, prefix):
         write_json(receipt, {"format": 2, "prefix_id": prefix_id,
                              "identity": values, "active_app": str(contents.parent.resolve())})
         print("已记录当前可用 Wine/Mono。", flush=True)
+
+
+def begin_fex_install(contents, prefix):
+    check_switch_host()
+    with launch_lock(prefix, exclusive=True) as root:
+        if status(contents, prefix) == "installing-fex":
+            require_idle(prefix)
+            verify_switch_app(contents, identity(contents, "fex"), "fex")
+            return
+        receipt = root / "receipt.json"
+        if (prefix.exists() or prefix.is_symlink() or receipt.exists() or receipt.is_symlink()
+                or (root / "pending.json").exists() or (root / "pending.json").is_symlink()):
+            raise RuntimeError("FEX 首装需要空白容器，请先清理未完成的安装。")
+        values = identity(contents, "fex")
+        verify_switch_app(contents, values, "fex")
+        prefix.mkdir(mode=0o700)
+        prefix_id = str(uuid.uuid4())
+        try:
+            (prefix / PREFIX_MARKER).write_text(prefix_id, encoding="utf-8")
+            write_json(receipt, {"format": 3, "runtime": "fex", "prefix_id": prefix_id,
+                                 "active_app": str(contents.parent.resolve()), "identity": values,
+                                 "installation_pending": True,
+                                 "rosetta_wow64": dict.fromkeys(FEX_WOW64)})
+        except Exception:
+            if not receipt.exists():
+                (prefix / PREFIX_MARKER).unlink(missing_ok=True)
+                prefix.rmdir()
+            raise
+
+
+def prepare_fex_install(contents, prefix):
+    with launch_lock(prefix, exclusive=True) as root:
+        if status(contents, prefix) != "installing-fex":
+            raise RuntimeError("没有可继续的 FEX 首装。")
+        values = identity(contents, "fex")
+        verify_switch_app(contents, values, "fex")
+        runtime = runtime_root(contents, "fex")
+        log = root / "fex-install.log"
+        stop(contents, prefix, log, runtime="fex")
+        if pe_machine(prefix / "drive_c/windows/system32/ntdll.dll") != 0xaa64:
+            raise RuntimeError("FEX 初始化未生成 ARM64 容器。")
+        for key, target in fex_builtin_targets(prefix):
+            stage_file(runtime / FEX_PE_MODULES[key], target)
+        system32 = prefix / "drive_c/windows/system32"
+        for key in FEX_WOW64.values():
+            module = runtime / FEX_MODULES[key]
+            stage_file(module, system32 / module.name)
+        wow64_registry(prefix / "system.reg", fex_registry_entries())
+        mono = prefix / "drive_c/windows/mono/mono-2.0"
+        if not (mono / "bin/libmono-2.0-arm64.dll").is_file():
+            # A fresh prefix need not have downloaded the add-on. Install
+            # the exact MSI already verified as part of the signed payload.
+            run(contents, prefix, [r"C:\windows\system32\msiexec.exe", "/i",
+                                   runtime / FEX_MODULES["FEXMonoMSISHA256"].format(**values),
+                                   "/qn", "/norestart"], log, runtime="fex", timeout=300)
+            stop(contents, prefix, log, runtime="fex")
+        target = mono / "lib/mono/4.5/mscorlib.dll"
+        if not target.is_file() or not target.resolve().is_relative_to(prefix.resolve()):
+            raise RuntimeError("FEX Wine Mono 安装目标缺失或指向容器外。")
+        # mscoree prefers C:\\windows\\mono over the configured RuntimePath.
+        # Replace only the managed IL assembly; the ARM64 Mono engine stays in place.
+        stage_file(managed_com_file(contents, values, "MonoMscorlibSHA256"), target)
+
+
+def finish_fex_install(contents, prefix):
+    with launch_lock(prefix, exclusive=True) as root:
+        receipt = root / "receipt.json"
+        if status(contents, prefix) != "installing-fex":
+            raise RuntimeError("没有可记录的 FEX 首装。")
+        values = identity(contents, "fex")
+        verify_switch_app(contents, values, "fex")
+        verify_fex_builtins(prefix, values)
+        executable = prefix / "drive_c/Program Files"
+        if not any(executable.glob("**/SLDWORKS.exe")):
+            raise RuntimeError("未找到已安装的 SOLIDWORKS。")
+        target = prefix / "drive_c/windows/mono/mono-2.0/lib/mono/4.5/mscorlib.dll"
+        if file_digest(target) != values["MonoMscorlibSHA256"]:
+            raise RuntimeError("FEX 完成前的 Mono COM 程序集校验失败。")
+        record = read_metadata(receipt)
+        del record["installation_pending"]
+        write_json(receipt, record)
+
+
+def managed_com_file(contents, values, key):
+    path = contents / "Resources/ManagedCOM" / MANAGED_COM_FILES[key]
+    if not is_fex_only(contents) and not path.exists():
+        path = runtime_root(contents, "rosetta") / MODULES[key].format(**values)
+    if file_digest(path) != values[key]:
+        raise RuntimeError(f"托管 COM 模块校验失败：{key}")
+    return path
 
 
 def environment(contents, prefix, runtime="rosetta"):
@@ -583,12 +707,18 @@ def boot(contents, prefix, log, *, runtime="rosetta", workspace=None):
     run(contents, prefix, [r"C:\windows\system32\reg.exe", "add", r"HKCU\Software\Wine\Mono",
                           "/v", "RuntimePath", "/t", "REG_SZ", "/d",
                           "Z:" + str(mono).replace("/", "\\"), "/f"], log, **options)
-    for arch, framework in (("i386-windows", "Framework"), ("x86_64-windows", "Framework64")):
+    for key, framework in (("MonoRegAsmX86SHA256", "Framework"), ("MonoRegAsmX64SHA256", "Framework64")):
         target = prefix / f"drive_c/windows/Microsoft.NET/{framework}/v4.0.30319/regasm.exe"
         if not target.parent.resolve().is_relative_to(prefix.resolve()):
             raise RuntimeError("RegAsm 目标目录指向容器外部。")
         target.parent.mkdir(parents=True, exist_ok=True)
-        stage_file(runtime_root(contents, "rosetta") / f"lib/wine/{arch}/regasm.exe", target)
+        stage_file(managed_com_file(contents, values, key), target)
+    if runtime == "fex":
+        local_mscorlib = prefix / "drive_c/windows/mono/mono-2.0/lib/mono/4.5/mscorlib.dll"
+        if local_mscorlib.is_file():
+            if not local_mscorlib.resolve().is_relative_to(prefix.resolve()):
+                raise RuntimeError("FEX Mono 路径指向容器外部。")
+            stage_file(managed_com_file(contents, values, "MonoMscorlibSHA256"), local_mscorlib)
     # Check protocol dependencies after wineboot, before allowing a launch.
     run(contents, prefix, [r"C:\windows\system32\reg.exe", "query", r"HKCR\SldWorks.Application\CLSID"],
         log, **options)
@@ -1048,6 +1178,8 @@ def recover_switch_locked(prefix, root, journal):
 
 
 def switch_runtime_locked(contents, prefix, runtime, *, update=False):
+    if runtime == "rosetta" and is_fex_only(contents):
+        raise RuntimeError("此 MacSW 安装包仅包含 FEX。")
     if runtime == "fex":
         check_switch_host()
     prefix = prefix.parent.resolve() / prefix.name
@@ -1060,6 +1192,8 @@ def switch_runtime_locked(contents, prefix, runtime, *, update=False):
         raise RuntimeError("容器有未完成的迁移，请在维护中恢复。")
     source = read_metadata(root / "receipt.json")
     previous_runtime = receipt_runtime(source)
+    if source.get("installation_pending") is True:
+        raise RuntimeError("请先完成或清理 FEX 首装。")
     if not prefix_matches(prefix, source):
         raise RuntimeError("请先为当前容器记录已知可用的 Wine 基线。")
     if previous_runtime == runtime and not update:
@@ -1229,6 +1363,8 @@ def reset_after_removal(prefix):
 
 def shutdown(contents, prefix):
     with launch_lock(prefix, exclusive=True) as root:
+        if is_fex_only(contents) and not prefix.exists() and not prefix.is_symlink():
+            return
         runtime = selected_runtime(prefix)
         values = identity(contents, runtime)
         verify_app(contents, values)
@@ -1244,7 +1380,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=("check", "baseline", "upgrade", "recover", "rollback",
                                            "stop", "launch", "selected-runtime", "switch-fex", "switch-rosetta",
-                                           "reset-after-removal"))
+                                           "reset-after-removal", "begin-fex-install", "prepare-fex-install",
+                                           "finish-fex-install"))
     parser.add_argument("--contents", type=Path, required=True)
     parser.add_argument("--prefix", type=Path, required=True)
     args, command = parser.parse_known_args()
@@ -1256,6 +1393,12 @@ def main():
             require_ready(contents, prefix)
         elif args.command == "baseline":
             baseline(contents, prefix)
+        elif args.command == "begin-fex-install":
+            begin_fex_install(contents, prefix)
+        elif args.command == "prepare-fex-install":
+            prepare_fex_install(contents, prefix)
+        elif args.command == "finish-fex-install":
+            finish_fex_install(contents, prefix)
         elif args.command == "upgrade":
             migrate(contents, prefix)
         elif args.command == "rollback":

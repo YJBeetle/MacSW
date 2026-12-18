@@ -32,7 +32,7 @@ public enum WineRuntimeService {
     }
 
     public enum State: String, Sendable {
-        case unmanaged, fresh, baseline, ready, upgrade, recovery, switchRecovery, invalid, missingFEX
+        case unmanaged, fresh, baseline, ready, upgrade, recovery, switchRecovery, invalid, missingFEX, installingFEX, requiresFEXMigration
 
         public var maintenance: Maintenance? {
             switch self {
@@ -41,7 +41,7 @@ public enum WineRuntimeService {
             case .recovery: return .recover
             case .switchRecovery: return .recoverSwitch
             case .missingFEX: return .switchRosetta
-            case .invalid, .ready, .fresh, .unmanaged: return nil
+            case .invalid, .ready, .fresh, .unmanaged, .installingFEX, .requiresFEXMigration: return nil
             }
         }
 
@@ -52,6 +52,8 @@ public enum WineRuntimeService {
             case .fresh: return "容器尚未初始化，安装完成后记录版本。"
             case .baseline: return "尚未记录已知可用的 Wine 版本。请确认当前版本可用后记录基线。"
             case .ready: return "容器已就绪。"
+            case .requiresFEXMigration: return "请先用双运行时版本将现有容器切换到 FEX，再打开此版本。"
+            case .installingFEX: return "FEX 首装尚未完成。请继续安装或清理不完整的容器。"
             case .upgrade: return "请先升级容器，再启动 SOLIDWORKS。"
             case .recovery: return "上次升级未完成。请重试升级。"
             case .switchRecovery: return "上次运行时切换中断。请先恢复容器。"
@@ -168,11 +170,16 @@ public enum WineRuntimeService {
         let hasDrive = fm.fileExists(atPath: prefix.appendingPathComponent("drive_c").path)
         let receipt = directory.appendingPathComponent("receipt.json")
         guard !linked(receipt) else { return .invalid }
-        guard fm.fileExists(atPath: receipt.path) else { return hasDrive ? .baseline : .fresh }
+        let fexOnly = WineEngine.isFEXOnly(bundle: bundle)
+        guard fm.fileExists(atPath: receipt.path) else {
+            return hasDrive ? (fexOnly ? .requiresFEXMigration : .baseline) : .fresh
+        }
         do {
             let value = try JSONSerialization.jsonObject(with: Data(contentsOf: receipt)) as? [String: Any] ?? [:]
             guard let engine = WineEngine.recorded(in: value) else { return .invalid }
-            guard hasDrive else { return engine == .fex ? .invalid : .fresh }
+            if hasDrive && fexOnly && engine == .rosetta { return .requiresFEXMigration }
+            let installingFEX = engine == .fex && value["installation_pending"] as? Bool == true
+            guard hasDrive || installingFEX else { return engine == .fex ? .invalid : .fresh }
             let marker = prefix.appendingPathComponent(".macsw-wine-prefix-id")
             guard !linked(marker),
                   let id = try? String(contentsOf: marker, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines),
@@ -184,7 +191,9 @@ public enum WineRuntimeService {
             let sameLocation = (value["active_app"] as? String).map {
                 canonicalAppPath(URL(fileURLWithPath: $0)) == canonicalAppPath(bundle)
             } ?? true
-            return recorded == (try identity(contents: bundle.appendingPathComponent("Contents"), engine: engine)) && sameLocation ? .ready : .upgrade
+            let matches = recorded == (try identity(contents: bundle.appendingPathComponent("Contents"), engine: engine)) && sameLocation
+            if installingFEX { return matches ? .installingFEX : .invalid }
+            return matches ? .ready : .upgrade
         } catch { return .invalid }
     }
 

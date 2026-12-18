@@ -29,8 +29,12 @@ final class AppShell: ObservableObject {
     /// 首次安装完成之后要能从"引导中"的 .regular 切回纯菜单栏，启动快照做不到。
     var solidWorksInstalled: Bool { paths.solidWorksInstalled }
 
+    var needsBootstrapAtLaunch: Bool {
+        !solidWorksInstalled || WineRuntimeService.status(prefix: paths.bottle) == .installingFEX
+    }
+
     var activationPolicyAtLaunch: NSApplication.ActivationPolicy {
-        solidWorksInstalled ? .accessory : .regular
+        needsBootstrapAtLaunch ? .regular : .accessory
     }
 
     /// 在 App.init 里登记内容；窗口本身只在主线程真正需要时才创建。

@@ -15,6 +15,9 @@ public final class PrerequisiteService: @unchecked Sendable {
     }
 
     public func configureMono(prefix: URL) async throws {
+        // FEX first installation provisions its verified ARM64 Mono MSI and
+        // patched managed assembly in the container before this step.
+        guard WineEngine.selected(prefix: prefix) == .rosetta else { return }
         let mono = wine.runtimeURL.appendingPathComponent("share/wine/mono/wine-mono-\(BuildInfo.monoVersion)")
         let data = try Data(contentsOf: mono.appendingPathComponent("bin/libmono-2.0-x86.dll"))
         guard Self.sha256(data) == BuildInfo.monoPatchSHA256 else {
@@ -33,6 +36,15 @@ public final class PrerequisiteService: @unchecked Sendable {
     }
 
     public func prepareManagedCOMRegistration(prefix: URL) throws {
+        if WineEngine.selected(prefix: prefix) == .fex {
+            let shared = BuildInfo.bundleURL.appendingPathComponent("Contents/Resources/ManagedCOM")
+            if FileManager.default.fileExists(atPath: shared.path) {
+                try Self.installRegAsmFiles(
+                    [shared.appendingPathComponent("regasm-x86.exe"), shared.appendingPathComponent("regasm-x64.exe")],
+                    prefix: prefix, expectedHashes: [BuildInfo.monoRegAsmX86SHA256, BuildInfo.monoRegAsmX64SHA256])
+                return
+            }
+        }
         try Self.prepareManagedCOMRegistration(runtime: wine.runtimeURL, prefix: prefix)
     }
 
@@ -43,19 +55,20 @@ public final class PrerequisiteService: @unchecked Sendable {
         expectedRegAsmX86SHA256: String = BuildInfo.monoRegAsmX86SHA256,
         expectedRegAsmX64SHA256: String = BuildInfo.monoRegAsmX64SHA256
     ) throws {
-        let fileManager = FileManager.default
         let monoRoot = runtime.appendingPathComponent("share/wine/mono/wine-mono-\(BuildInfo.monoVersion)")
         let mscorlib = monoRoot.appendingPathComponent("lib/mono/4.5/mscorlib.dll")
         guard Self.sha256(try Data(contentsOf: mscorlib)) == expectedMscorlibSHA256 else {
             throw Self.failure("App 内 Wine-Mono COM 注册运行库校验失败，请使用重新打包的 App。")
         }
-        let mappings = [
-            ("x86_64-windows", "Framework64", expectedRegAsmX64SHA256),
-            ("i386-windows", "Framework", expectedRegAsmX86SHA256)
-        ]
-        for (architecture, framework, expectedHash) in mappings {
+        try installRegAsmFiles(
+            ["i386-windows", "x86_64-windows"].map { runtime.appendingPathComponent("lib/wine/\($0)/regasm.exe") },
+            prefix: prefix, expectedHashes: [expectedRegAsmX86SHA256, expectedRegAsmX64SHA256])
+    }
+
+    private static func installRegAsmFiles(_ files: [URL], prefix: URL, expectedHashes: [String]) throws {
+        let fileManager = FileManager.default
+        for ((source, expectedHash), framework) in zip(zip(files, expectedHashes), ["Framework", "Framework64"]) {
             try Task.checkCancellation()
-            let source = runtime.appendingPathComponent("lib/wine/\(architecture)/regasm.exe")
             let data = try Data(contentsOf: source)
             guard Self.sha256(data) == expectedHash else {
                 throw Self.failure("App 内 \(framework) RegAsm 校验失败，请使用重新打包的 App。")
@@ -67,7 +80,7 @@ public final class PrerequisiteService: @unchecked Sendable {
         }
         let logs = prefix.deletingLastPathComponent().appendingPathComponent("logs")
         try fileManager.createDirectory(at: logs, withIntermediateDirectories: true)
-        let message = "\(Date()): Wine-Mono COM registration runtime verified; managed x86/x64 RegAsm frontends installed. Runtime: \(runtime.path)\n"
+        let message = "\(Date()): Wine-Mono COM registration runtime verified; managed x86/x64 RegAsm frontends installed.\n"
         try Data(message.utf8).write(
             to: logs.appendingPathComponent("managed-com-registration.log"),
             options: .atomic
@@ -84,7 +97,7 @@ public final class PrerequisiteService: @unchecked Sendable {
 
     public static func prepareSWCLI(bundleURL: URL, prefix: URL, installing: Bool = false) throws {
         let runtimeState = WineRuntimeService.status(prefix: prefix, bundle: bundleURL)
-        guard runtimeState.allowsLaunch || (installing && runtimeState == .baseline) else {
+        guard runtimeState.allowsLaunch || (installing && [.baseline, .installingFEX].contains(runtimeState)) else {
             throw failure(runtimeState.message + " 请打开设置 → 维护。")
         }
         let contents = bundleURL.appendingPathComponent("Contents")

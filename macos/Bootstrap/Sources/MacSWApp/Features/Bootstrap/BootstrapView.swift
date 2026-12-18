@@ -111,6 +111,24 @@ struct BootstrapView: View {
     private var configurationForm: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
+                if let engine = store.selectedInstallationEngine {
+                    GroupBox("SOLIDWORKS 运行时") {
+                        if store.installationEngines.count > 1 {
+                            Picker("运行时", selection: Binding(
+                                get: { store.selectedInstallationEngine ?? engine },
+                                set: { store.installationEngine = $0 }
+                            )) {
+                                ForEach(store.installationEngines, id: \.self) { engine in
+                                    Text(engine.title).tag(engine)
+                                }
+                            }
+                            .pickerStyle(.segmented)
+                            .labelsHidden()
+                        } else {
+                            Text(engine.title)
+                        }
+                    }
+                }
                 GroupBox("SOLIDWORKS 安装介质") {
                     HStack(spacing: 14) {
                         Image(systemName: store.selectedMedia == nil ? "opticaldisc" : "checkmark.circle.fill")
