@@ -215,6 +215,25 @@ Windows 使用相同分档／模式规则；DockerSW 保留后台单模式，
 调用者负责冷启动及 renderer 环境；脚本拒绝共享交互宿主或已有文档，不创建容器。
 证据保留在本机 `/private/tmp/macsw-renderer-selection.v4A0P6/`，不上传主容器材料。
 
+### 原生复现、WineHQ 报告与 MacSW 修复
+
+- [独立 macOS OpenGL 探针](https://github.com/YJBeetle/macos-opengl-lifecycle-probe)
+  用原生 AppKit 反复创建、绘制并销毁视图和 OpenGL 上下文，全程无需 Wine 或 SOLIDWORKS。
+  本机软件渲染在对象析构后仍观察到明显的图形内存增长，`vmmap` 指向 IOSurface 滞留。
+  现有观测尚未区分系统缓存和内存泄漏。
+- [WineHQ Bug #60991](https://bugs.winehq.org/show_bug.cgi?id=60991) 报告了切换到无
+  drawable 的软件上下文时反复拆除原视图绑定，并附有独立 Cocoa 复现程序。
+  [补丁 0024](../patches/wine-crossover/0024-winemac-preserve-software-context-view.patch)
+  保留可复用的绑定，并在同一视图缩放或重显时原位更新绘制表面。
+  原始报告也可从 [WineHQ 邮件归档](https://list.winehq.org/hyperkitty/list/wine-bugs%40list.winehq.org/thread/BEQ5EMRVLX6ITBG4LMNCKKJK2KOIJDOB/) 查阅。
+- [补丁 0025](../patches/wine-crossover/0025-winemac-retire-software-drawable.patch)
+  在软件渲染子视图真正移除时，先用原上下文呈现一次 32×32 像素的缓冲，再解除绑定，
+  避免关档后继续保留全尺寸绘制表面。该关闭路径在 MacSW 有修复记录，目前未找到
+  对应的 WineHQ 报告或合并请求。
+
+两份补丁均随 [MacSW v0.2.5](releases/v0.2.5.md) 发布，当前的
+[补丁清单](../patches/wine-crossover/series.tsv) 将它们应用到 Rosetta 和 FEX。
+
 以下为历史 2026-10-08/09 的验收记录，不能作为当前提交的通过结论。
 已通过单元测试、构建、完整打包校验、真实安装和基底缓存保存。托管 Wine
 确实回退到 `Apple Software Renderer` / `2.1 APPLE-21.0.19`，八组位图均输出
