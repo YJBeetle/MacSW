@@ -21,7 +21,7 @@ on:
         type: boolean
         default: false
       dock_preview_only:
-        description: 'With preview_only, produce a signed FEX ZIP for local Dock testing'
+        description: 'With preview_only, produce a signed dual-runtime ZIP for focused local testing'
         type: boolean
         default: false
   workflow_run:
