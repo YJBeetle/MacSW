@@ -139,6 +139,9 @@ case "$engine" in
         ;;
     *) echo "MacSW Wine runtime selection is invalid." >&2; exit 1 ;;
 esac
+if [ -f "${CONTENTS_DIR}/Resources/managed/glu32.dll" ]; then
+    export WINEDLLOVERRIDES="${WINEDLLOVERRIDES};glu32=n,b"
+fi
 export WINESERVER="${WINE_ROOT}/bin/wineserver"
 if [ ! -x "${WINE_BINARY}" ] || [ ! -x "${WINESERVER}" ]; then
     echo "MacSW Wine runtime is incomplete: ${WINE_ROOT}" >&2

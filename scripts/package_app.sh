@@ -137,6 +137,15 @@ python3 "${WORKSPACE_ROOT}/scripts/package_updater.py" --app "${APP_DIR}" \
 cp "${APP_ICON}" "${RESOURCES_DIR}/AppIcon.icns"
 mkdir -p "${RESOURCES_DIR}/managed"
 cp -p "${STDOLE_DLL}" "${RESOURCES_DIR}/managed/stdole.dll"
+MESA_GLU_ARCHIVE="${STAGING_ROOT}/glu-9.0.3.tar.xz"
+curl --fail --silent --show-error --location --retry 2 --proto '=https' \
+    https://archive.mesa3d.org/glu/glu-9.0.3.tar.xz -o "${MESA_GLU_ARCHIVE}"
+python3 -B "${WORKSPACE_ROOT}/scripts/experiments/mesa-glu/build.py" \
+    --source "${MESA_GLU_ARCHIVE}" --output "${STAGING_ROOT}/mesa-glu"
+mkdir -p "${RESOURCES_DIR}/licenses/MesaGLU"
+cp "${STAGING_ROOT}/mesa-glu/glu32.dll" "${RESOURCES_DIR}/managed/glu32.dll"
+cp "${MESA_GLU_ARCHIVE}" "${RESOURCES_DIR}/licenses/MesaGLU/"
+cp "${WORKSPACE_ROOT}/scripts/experiments/mesa-glu/build.py" "${RESOURCES_DIR}/licenses/MesaGLU/"
 cp -p "${SEVEN_Z_BIN}" "${MAC_OS_DIR}/7zz"
 ln -sf 7zz "${MAC_OS_DIR}/7z"
 SWCLI_RUNTIME="${RESOURCES_DIR}/SWCLI/runtime/Python311"
@@ -384,6 +393,7 @@ printf 'Mono engine source: %s\nSHA-256: %s\nShared build source: https://github
 /usr/libexec/PlistBuddy -c "Add :StdoleVersion string ${STDOLE_VERSION}" "${BUILD_MANIFEST}"
 /usr/libexec/PlistBuddy -c "Add :StdolePackageSHA256 string ${STDOLE_PACKAGE_SHA256}" "${BUILD_MANIFEST}"
 /usr/libexec/PlistBuddy -c "Add :StdoleDLLSHA256 string ${STDOLE_DLL_SHA256}" "${BUILD_MANIFEST}"
+/usr/libexec/PlistBuddy -c "Add :MesaGLUDLLSHA256 string $(shasum -a 256 "${RESOURCES_DIR}/managed/glu32.dll" | awk '{print $1}')" "${BUILD_MANIFEST}"
 /usr/libexec/PlistBuddy -c "Add :SevenZipVersion string ${SEVEN_Z_VERSION}" "${BUILD_MANIFEST}"
 /usr/libexec/PlistBuddy -c "Add :SWCLIVersion string ${SWCLI_VERSION}" "${BUILD_MANIFEST}"
 /usr/libexec/PlistBuddy -c "Add :SWCLISourceCommit string ${SWCLI_SOURCE_COMMIT}" "${BUILD_MANIFEST}"

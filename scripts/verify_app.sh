@@ -160,6 +160,13 @@ cmp "${WORKSPACE_ROOT}/scripts/swcli/open_document.py" "${SWCLI_DIR}/bin/open_do
         "${mapping_test}/drive_c/models/example.SLDPRT")" = 'C:\models\example.SLDPRT'
 )
 test "$(shasum -a 256 "${STDOLE_DLL}" | awk '{print $1}')" = "${STDOLE_DLL_SHA256}"
+MESA_GLU_DLL="${CONTENTS_DIR}/Resources/managed/glu32.dll"
+MESA_GLU_SOURCE="${CONTENTS_DIR}/Resources/licenses/MesaGLU/glu-9.0.3.tar.xz"
+test -f "${MESA_GLU_DLL}" && test ! -L "${MESA_GLU_DLL}"
+test "$(shasum -a 256 "${MESA_GLU_DLL}" | awk '{print $1}')" = \
+    "$(/usr/libexec/PlistBuddy -c 'Print :MesaGLUDLLSHA256' "${BUILD_MANIFEST}")"
+test "$(shasum -a 256 "${MESA_GLU_SOURCE}" | awk '{print $1}')" = \
+    bd43fe12f374b1192eb15fe20e45ff456b9bc26ab57f0eee919f96ca0f8a330f
 test "$(/usr/libexec/PlistBuddy -c 'Print :WineMacBrandingPatchSHA256' "${BUILD_MANIFEST}")" = "$(shasum -a 256 "${WORKSPACE_ROOT}/patches/wine-crossover/0001-winemac-macsw-branding.patch" | awk '{print $1}')"
 test "$(/usr/libexec/PlistBuddy -c 'Print :WineMacPatchSHA256' "${BUILD_MANIFEST}")" = "$(shasum -a 256 "${WORKSPACE_ROOT}/patches/wine-crossover/0002-winemac-metal-layer-clipping.patch" | awk '{print $1}')"
 test "$(/usr/libexec/PlistBuddy -c 'Print :WineInputPatchSHA256' "${BUILD_MANIFEST}")" = "$(shasum -a 256 "${WORKSPACE_ROOT}/patches/wine-crossover/0003-win32u-no-capture-resend.patch" | awk '{print $1}')"

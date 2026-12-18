@@ -239,6 +239,15 @@ def verify_payload(app):
     contents = app / "Contents"
     fex_only = wine_runtime.is_fex_only(contents)
     wine_runtime.verify_app(contents, wine_runtime.identity(contents, "fex" if fex_only else "rosetta"))
+    manifest = plistlib.loads((contents / "Resources/BuildManifest.plist").read_bytes())
+    glu = contents / "Resources/managed/glu32.dll"
+    if "MesaGLUDLLSHA256" in manifest or glu.exists() or glu.is_symlink():
+        source = contents / "Resources/licenses/MesaGLU/glu-9.0.3.tar.xz"
+        if (glu.is_symlink() or wine_runtime.pe_machine(glu) != 0x8664
+                or digest(glu) != manifest.get("MesaGLUDLLSHA256")
+                or source.is_symlink()
+                or digest(source) != "bd43fe12f374b1192eb15fe20e45ff456b9bc26ab57f0eee919f96ca0f8a330f"):
+            raise RuntimeError("Mesa GLU payload or corresponding source does not match the build manifest")
     swcli_runtime.read_manifest(contents / "Resources/SWCLI")
     wine_fex.verify_payload(app)
     if (app / SPARKLE_ROOT).exists():

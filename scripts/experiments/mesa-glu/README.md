@@ -23,7 +23,7 @@ SOLIDWORKS test prefix. In the candidate run, put the DLL next to
 Verify the native DLL load with `+loaddll`, then open the sample, close it
 and exit SOLIDWORKS. Remove the staged DLL after the run. The x86-64 DLL is
 for the x64 CAD process, so the override permits fallback for other
-architectures. This experiment does not change MacSW's shipped package.
+architectures. Formal packaging builds the same DLL and includes the corresponding Mesa source archive. MacSW deploys the DLL next to SOLIDWORKS at launch.
 
 ## SolidWorks 2025 SP5.0 comparison
 

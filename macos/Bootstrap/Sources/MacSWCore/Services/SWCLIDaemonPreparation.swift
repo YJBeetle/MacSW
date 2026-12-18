@@ -1,7 +1,7 @@
 import Foundation
 
 /// The explicit CLI lifecycle entry shares the GUI's existing license preparation.
-/// It does not construct RuntimeStore, initialize SwiftUI, install components or start SW.
+/// It does not construct RuntimeStore, initialize SwiftUI or start SOLIDWORKS.
 @MainActor
 public enum SWCLIDaemonPreparation {
     public static let argument = "--prepare-swcli-daemon"
@@ -13,6 +13,11 @@ public enum SWCLIDaemonPreparation {
             throw MacSWError.make("Unexpected daemon preparation arguments.", domain: "MacSW.SWCLIDaemonPreparation")
         }
         let paths = try resolvePaths(defaultPaths: AppPaths.live(), prefix: environment["MACSW_WINEPREFIX"])
+        if paths.solidWorksInstalled {
+            try WineRuntimeService.withLaunchLock(prefix: paths.bottle) {
+                _ = try SolidWorksGLU.prepare(executable: paths.solidWorksExecutable, prefix: paths.bottle)
+            }
+        }
         try await prepare(licenseServer: LicenseServerStore(paths: paths))
     }
 

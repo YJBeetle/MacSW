@@ -22,15 +22,19 @@ public final class WineService: @unchecked Sendable {
         return installingPrefixes.contains(prefix.path)
     }
 
-    func start(_ process: Process) throws {
-        guard let path = process.environment?["WINEPREFIX"] else {
+    func start(_ process: Process, prepare: () throws -> Void = {}) throws {
+        func run() throws {
+            try prepare()
             try process.run()
+        }
+        guard let path = process.environment?["WINEPREFIX"] else {
+            try run()
             return
         }
         stateLock.lock()
         let installing = installingPrefixes.contains(path)
         stateLock.unlock()
-        if installing { try process.run() }
+        if installing { try run() }
         else {
             try WineRuntimeService.withLaunchLock(prefix: URL(fileURLWithPath: path),
                 checkIdentity: process.executableURL?.lastPathComponent != "wineserver") {
@@ -39,7 +43,7 @@ public final class WineService: @unchecked Sendable {
                    expected != wineServerBinary(for: URL(fileURLWithPath: path)).path {
                     throw MacSWError.make("容器运行时已切换，请重试。", domain: "MacSW.WineService")
                 }
-                try process.run()
+                try run()
             }
         }
     }
@@ -374,7 +378,11 @@ public final class WineService: @unchecked Sendable {
                 launchHandle = try self.logHandle(for: launchLog)
                 solidWorks.standardOutput = launchHandle ?? FileHandle.nullDevice
                 solidWorks.standardError = launchHandle ?? FileHandle.nullDevice
-                try self.start(solidWorks)
+                try self.start(solidWorks) {
+                    if try SolidWorksGLU.prepare(executable: executable, prefix: prefix) {
+                        solidWorks.environment?["WINEDLLOVERRIDES", default: ""] += ";glu32=n,b"
+                    }
+                }
                 DispatchQueue.main.async { onStarted() }
                 solidWorks.waitUntilExit()
                 let result = solidWorks.terminationStatus
