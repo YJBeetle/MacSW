@@ -307,11 +307,17 @@ public final class WineService: @unchecked Sendable {
         return Self.isSuccessfulCleanupStop(killStatus: killStatus, waitStatus: waitStatus)
     }
 
+    func makeMSIProcess(arguments: [String], prefix: URL) -> Process {
+        let process = makeProcess(arguments: arguments, prefix: prefix)
+        if WineEngine.selected(prefix: prefix) == .fex {
+            // The 32-bit RegAsm child can fault in interp mode under FEX.
+            process.environment?["WINE_MONO_AOT"] = "none"
+        }
+        return process
+    }
+
     public func runMSIExec(arguments: [String], prefix: URL, log: URL) async throws -> Int32 {
-        try await runCancellable(
-            makeProcess(arguments: arguments, prefix: prefix),
-            log: log
-        )
+        try await runCancellable(makeMSIProcess(arguments: arguments, prefix: prefix), log: log)
     }
 
     /// msiexec 返回后 wineserver 可能仍在收尾；官方安装包也会留下更新器

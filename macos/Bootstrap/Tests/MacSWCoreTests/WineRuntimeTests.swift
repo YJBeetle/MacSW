@@ -39,6 +39,9 @@ final class WineRuntimeTests: XCTestCase {
         XCTAssertEqual(WineEngine.selected(prefix: prefix), .rosetta)
         let original = wine.makeProcess(arguments: ["reg"], prefix: prefix)
         XCTAssertEqual(original.executableURL, wine.wineBinary)
+        let msiArguments = ["msiexec", "/i", "fixture.msi"]
+        let rosettaInstaller = wine.makeMSIProcess(arguments: msiArguments, prefix: prefix)
+        XCTAssertEqual(rosettaInstaller.environment?["WINE_MONO_AOT"], "interp")
         let directory = WineRuntimeService.root(prefix: prefix)
         let file = directory.appendingPathComponent("receipt.json")
         var current = values
@@ -48,6 +51,9 @@ final class WineRuntimeTests: XCTestCase {
         try JSONSerialization.data(withJSONObject: ["format": 3, "runtime": "fex", "prefix_id": "prefix-id", "identity": current])
             .write(to: file)
         XCTAssertEqual(WineEngine.selected(prefix: prefix), .fex)
+        let fexInstaller = wine.makeMSIProcess(arguments: msiArguments, prefix: prefix)
+        XCTAssertEqual(fexInstaller.environment?["WINE_MONO_AOT"], "none")
+        XCTAssertEqual(wine.environment(winePrefix: prefix)["WINE_MONO_AOT"], "interp")
         XCTAssertEqual(WineRuntimeService.status(prefix: prefix, bundle: bundle), .missingFEX)
         XCTAssertFalse(WineRuntimeService.State.missingFEX.allowsLaunch)
         XCTAssertEqual(WineRuntimeService.State.missingFEX.maintenance, .switchRosetta)
