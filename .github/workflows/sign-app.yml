@@ -563,7 +563,9 @@ jobs:
         if: inputs.standalone_preview
         run: |
           root="$RUNNER_TEMP/MacSW-runtime"
-          python3 -B scripts/ci/runner_hostname.py .venv/bin/python scripts/ci/verify-runtime.py             --app "$MACSW_CI_APP" --profile visible-release --architecture fex             --evidence "$root/evidence/signed-fex-repair"
+          python3 -B scripts/ci/runner_hostname.py .venv/bin/python scripts/ci/verify-runtime.py \
+            --app "$MACSW_CI_APP" --profile visible-release --architecture fex \
+            --evidence "$root/evidence/signed-fex-repair"
           python3 -B scripts/sign_app.py verify --app "$MACSW_CI_APP" --team "$SIGNING_TEAM_ID"
 
       - name: Clean up signed runtime bottle

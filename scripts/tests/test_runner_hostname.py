@@ -21,7 +21,7 @@ class RunnerNameTests(unittest.TestCase):
     def test_only_wraps_signed_fex_verification(self):
         workflow = (ROOT / ".github/workflows/sign-app.yml").read_text()
         helper = "scripts/ci/runner_hostname.py"
-        self.assertEqual(workflow.count(helper), 2)
+        self.assertEqual(workflow.count(helper), 3)
         step = workflow.split("Switch to FEX and verify signed CAD runtime", 1)[1].split("      - name:", 1)[0]
         wrapped = step.split(helper, 1)[1]
         self.assertIn("runtime-timeline.py", wrapped)
@@ -31,6 +31,11 @@ class RunnerNameTests(unittest.TestCase):
         self.assertIn('MacSWCI" fixtures', cold_wrapped)
         self.assertIn("--profile visible-release --architecture fex", cold_wrapped)
         self.assertIn("signed-fex-fresh-install", cold_wrapped)
+        repair = workflow.split("Verify signed FEX CAD after preserving reinstall", 1)[1].split("      - name:", 1)[0]
+        self.assertIn("if: inputs.standalone_preview", repair)
+        repair_wrapped = repair.split(helper, 1)[1]
+        self.assertIn("--profile visible-release --architecture fex", repair_wrapped)
+        self.assertIn("signed-fex-repair", repair_wrapped)
 
 
     def test_non_hosted_machines_are_untouched(self):
