@@ -279,13 +279,14 @@ class PreviewPromotionTests(unittest.TestCase):
         base = 'https://github.com/YJBeetle/MacSW/releases/download/v0.3.4/'
         archive = 'MacSW-0.3.4-macOS-signed.zip'
         xml = (f'<rss xmlns:s="{publisher.NAMESPACE[1:-1]}"><channel><item><s:version>27</s:version>'
-               f'<s:shortVersionString>0.3.4</s:shortVersionString><enclosure url="{base}{archive}"/>'
+               f'<s:shortVersionString>0.3.4</s:shortVersionString><enclosure url="{base}{archive}" length="123"/>'
                '</item></channel></rss>').encode()
         digest = hashlib.sha256(xml).hexdigest()
         old = dict(MACSW_RELEASE_LAYOUT='bridge', MACSW_RELEASE_WINE_FEX='true',
                    APP_VERSION='0.3.4', APP_BUILD='27')
-        assets = [dict(name=archive), dict(name='appcast.xml', browser_download_url=base+'appcast.xml',
-                                            digest='sha256:'+digest)]
+        assets = [dict(name=archive, browser_download_url=base + archive, size=123)]
+        assets.extend(dict(name=name, browser_download_url=base + name, digest='sha256:' + digest)
+                      for name in ('appcast.xml', 'appcast-rosetta.xml', 'appcast-fex.xml'))
         release = dict(draft=False, prerelease=False, tag_name='v0.3.4', assets=assets)
         self.enterContext(patch.object(publisher, 'api', return_value=release))
         self.enterContext(patch.object(publisher, 'run'))
@@ -295,6 +296,14 @@ class PreviewPromotionTests(unittest.TestCase):
         values = dict(APP_VERSION='0.4.0', APP_BUILD='28', MACSW_BRIDGE_VERSION='0.3.4',
                       MACSW_BRIDGE_FEED_SHA256=digest)
         self.assertEqual(publisher.bridge_feed(values, self.sha), xml)
+        for entry in assets:
+            for bad in (dict(browser_download_url=base + 'other'), dict(size=124) if entry is assets[0]
+                        else dict(digest='sha256:' + '0' * 64)):
+                with self.subTest(name=entry['name'], bad=bad), patch.dict(entry, bad), self.assertRaises(RuntimeError):
+                    publisher.bridge_feed(values, self.sha)
+            for invalid in (assets + [entry], [a for a in assets if a is not entry]):
+                with patch.dict(release, assets=invalid), self.assertRaises(RuntimeError):
+                    publisher.bridge_feed(values, self.sha)
         for changes in [dict(MACSW_BRIDGE_FEED_SHA256=''), dict(APP_BUILD='27'), dict(MACSW_BRIDGE_VERSION='')]:
             with self.assertRaises(RuntimeError):
                 publisher.bridge_feed(dict(values, **changes), self.sha)

@@ -567,20 +567,32 @@ def bridge_feed(values, sha):
                signing.policy.git('show', sha + ':config/sparkle-public-key.txt')):
         raise RuntimeError('Invalid bridge release')
     base = f'https://github.com/{REPOSITORY}/releases/download/{tag}/'
-    feed, = [a for a in release['assets'] if a['name'] == 'appcast.xml']
+
+    def asset(name):
+        matches = [a for a in release['assets'] if a['name'] == name]
+        if len(matches) != 1 or matches[0].get('browser_download_url') != base + name:
+            raise RuntimeError(f'Invalid bridge asset: {name}')
+        return matches[0]
+
     archive = f'MacSW-{version}-macOS-signed.zip'
-    if feed['browser_download_url'] != base + 'appcast.xml' or not any(
-            a['name'] == archive for a in release['assets']):
-        raise RuntimeError('Missing bridge assets')
+    package = asset(archive)
+    # The bridge published identical bytes on all three channels. Check
+    # GitHub's asset digests before carrying the old feed into a split release.
+    pin = values.get('MACSW_BRIDGE_FEED_SHA256', '')
+    for name in ('appcast.xml', 'appcast-rosetta.xml', 'appcast-fex.xml'):
+        if asset(name).get('digest') != 'sha256:' + pin:
+            raise RuntimeError(f'Bridge feed changed: {name}')
     with urllib.request.urlopen(base + 'appcast.xml', timeout=60) as response:
-        data = response.read(1024 * 1024)
-    checksum = hashlib.sha256(data).hexdigest()
-    if checksum != values.get('MACSW_BRIDGE_FEED_SHA256') or feed['digest'] != 'sha256:' + checksum:
+        data = response.read(1024 * 1024 + 1)
+    if len(data) > 1024 * 1024 or hashlib.sha256(data).hexdigest() != pin:
         raise RuntimeError('Bridge feed changed')
     item, = ET.fromstring(data).findall('./channel/item')
     if (item.findtext(NAMESPACE + 'version') != old['APP_BUILD'] or
             item.findtext(NAMESPACE + 'shortVersionString') != version or
-            item.find('enclosure').get('url') != base + archive):
+            len(item.findall('enclosure')) != 1 or
+            item.find('enclosure').get('url') != base + archive or
+            not isinstance(package.get('size'), int) or package['size'] <= 0 or
+            item.find('enclosure').get('length') != str(package['size'])):
         raise RuntimeError('Bridge feed points to another release')
     return data
 
