@@ -27,8 +27,21 @@ struct WineEngineSection: View {
 
     var body: some View {
         Section("SOLIDWORKS 运行时") {
-            if WineEngine.isFEXOnly() || !WineEngine.includesFEX() {
-                LabeledContent("此版本提供", value: WineEngine.isFEXOnly() ? WineEngine.fex.title : WineEngine.rosetta.title)
+            if let package = WineEngine.standalone() {
+                LabeledContent("当前安装包", value: package.packageName + " 独立版")
+                if runtime.maintenance == nil {
+                    if [.ready, .upgrade, .requiresFEXMigration, .missingFEX].contains(runtime.wineRuntimeState) {
+                        LabeledContent("容器运行时", value: runtime.engine.packageName)
+                    }
+                    Text(package.migrationHint(state: runtime.wineRuntimeState, supportsFEX: WineEngine.supportsFEX))
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    if let url = URL(string: "https://github.com/YJBeetle/MacSW/releases/latest"),
+                       package == .fex || WineEngine.supportsFEX {
+                        Link("查看发行包与迁移说明", destination: url)
+                    }
+                }
+            } else if !WineEngine.includesFEX() {
+                LabeledContent("此版本提供", value: WineEngine.rosetta.title)
             } else {
                 runtimePicker
                 Text(detail).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)

@@ -178,7 +178,7 @@ struct SettingsView: View {
         Form {
             ContainerOperationsSection(runtime: runtime, runtimeAction: $runtimeAction,
                                        mutationsBlocked: mutationsBlocked)
-            if runtime.engine == .fex || WineEngine.includesFEX() {
+            if WineEngine.standalone() != nil || runtime.engine == .fex || WineEngine.includesFEX() {
                 WineEngineSection(runtime: runtime, runtimeAction: $runtimeAction, blocked: mutationsBlocked)
             }
             Section("Wine 工具") {

@@ -43,8 +43,28 @@ public enum WineEngine: String, CaseIterable, Sendable {
         #endif
     }
 
+    public static func standalone(bundle: URL = BuildInfo.bundleURL) -> WineEngine? {
+        guard let value = Bundle(url: bundle)?.object(forInfoDictionaryKey: "MacSWWineVariant") as? String
+        else { return nil }
+        return WineEngine(rawValue: value)
+    }
+
+    public var packageName: String { self == .fex ? "FEX" : "Rosetta" }
+
+    public func migrationHint(state: WineRuntimeService.State, supportsFEX: Bool) -> String {
+        if state == .switchRecovery || state == .recovery || state == .invalid { return state.message }
+        if self == .fex && !supportsFEX { return "此 Mac 不支持 FEX，请使用 Rosetta 版。" }
+        if state == .requiresFEXMigration || state == .missingFEX {
+            if self == .fex && state == .missingFEX { return "FEX 组件不可用，请重新下载完整的 FEX 版。" }
+            return "请先备份文档，退出 SOLIDWORKS 并停止 SWCLI，再在上方“容器操作”中确认迁移。无需重装 SOLIDWORKS。"
+        }
+        if self == .rosetta && !supportsFEX { return "切换到 FEX 需要运行 macOS 27 或更高版本的 Apple 芯片 Mac。" }
+        let other: WineEngine = self == .fex ? .rosetta : .fex
+        return "如需换用 " + other.packageName + "，请退出 MacSW，用对应版本替换当前 App，再到“设置 → 维护”确认迁移。"
+    }
+
     public static func isFEXOnly(bundle: URL = BuildInfo.bundleURL) -> Bool {
-        Bundle(url: bundle)?.object(forInfoDictionaryKey: "MacSWWineVariant") as? String == "fex"
+        standalone(bundle: bundle) == .fex
     }
 
     public static func availableForInstallation(bundle: URL = BuildInfo.bundleURL) -> [WineEngine] {
