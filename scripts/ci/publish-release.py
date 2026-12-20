@@ -231,6 +231,9 @@ def validate_candidate(candidate, archive, values, sha, *, source_public_key=Non
     provenance = json.loads((candidate / 'provenance.json').read_text())
     tag_release = provenance.get('release_tag')
     runtime_result = (signing.runtime_result(signing.policy.release_profiles(values, sha)) if tag_release else 'visible-smoke-passed')
+    if not tag_release and provenance.get('wine_fex') and provenance.get('signed_runtime') and (
+            provenance.get('runtime_verification', {}).get('result') == 'signed-dual-cad-passed'):
+        runtime_result = 'signed-dual-cad-passed'
     if (provenance.get('repository') != REPOSITORY or provenance.get('source_commit') != sha or
             (tag_release and tag_release != 'v' + version) or
             provenance.get('runtime_verification') != {'required': True, 'result': runtime_result}):
@@ -491,7 +494,11 @@ def publish(signing_run_id, output, *, prepare_preview=False, preview_check_run_
         raise RuntimeError("Expected an original tag push")
     profiles = signing.policy.release_profiles(values, sha) if release_tag else ()
     build_jobs = collection(f'{ROOT}/actions/runs/{build_id}/jobs', 'jobs')
-    signing.validate_jobs(build_jobs, release_tag=release_tag, profiles=profiles)
+    deferred = provenance['runtime_verification']['result'] == 'signed-dual-cad-passed'
+    if deferred != signing.deferred_preview(build_jobs) or (deferred and build.get('event') != 'workflow_dispatch'):
+        raise RuntimeError('Signed CAD evidence does not match original build mode')
+    signing.validate_jobs(build_jobs, release_tag=release_tag, profiles=profiles,
+                          signed_preview=preview and deferred)
     if release_tag:
         actual_profiles = signing.runtime_proofs(
             collection(f'{ROOT}/actions/runs/{build_id}/artifacts', 'artifacts'), output, build_id, sha,

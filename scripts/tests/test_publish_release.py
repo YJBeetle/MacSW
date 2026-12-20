@@ -321,7 +321,7 @@ class PreviewPromotionTests(unittest.TestCase):
                        workflow_run=dict(id=15, head_sha=self.sha))
         proof = dict(source_commit=self.sha, build_run_id='10', app_sha256='b'*64,
                      app_archive='build/archive/MacSW-0.3.0-macOS.zip', artifact_id=12,
-                     artifact_digest=original['digest'], signed_runtime={})
+                     artifact_digest=original['digest'], signed_runtime={}, runtime_verification={'required': True, 'result': 'visible-smoke-passed'})
         output = self.root/'outputs'
         archive = self.root/'archive'
         archive.write_bytes(b'unchanged')

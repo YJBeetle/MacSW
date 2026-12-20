@@ -11,6 +11,10 @@ on:
         description: 'Package both Wine runtimes on the configured macOS 27+ ARM64 runner (master only)'
         type: boolean
         default: false
+      signed_preview_build:
+        description: 'Dual-runtime preview only. Defer the unsigned installation to mandatory signed CAD tests'
+        type: boolean
+        default: false
       verify_solidworks:
         description: 'Install/restore SOLIDWORKS and run the selected runtime tests'
         type: boolean
@@ -394,6 +398,10 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
+      - name: Defer CAD to signed dual-runtime preview
+        if: inputs.signed_preview_build
+        run: |
+          test "${{ github.ref == 'refs/heads/master' && inputs.include_wine_fex && !inputs.verify_solidworks && !inputs.force_fresh_install && inputs.runtime_stage == 'full' && inputs.runtime_profile == 'visible-smoke' }}" = true
       - name: Build and archive CI-only helpers
         id: ci-helpers
         if: env.MACSW_VERIFY_SOLIDWORKS == 'true'
@@ -492,7 +500,7 @@ jobs:
     needs: [build, tag-policy]
     # Upstream master pushes, explicit master dispatches, and validated release tags.
     if: >-
-      always() && github.repository == 'YJBeetle/MacSW' && needs.build.result == 'success' &&
+      always() && github.repository == 'YJBeetle/MacSW' && needs.build.result == 'success' && !inputs.signed_preview_build &&
       ((github.ref == 'refs/heads/master' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && (inputs.verify_solidworks || inputs.include_wine_fex)))) ||
        (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && needs.tag-policy.result == 'success'))
     strategy:

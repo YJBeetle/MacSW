@@ -318,7 +318,11 @@ SWCLI 版本号。工作流检查 tag、原始 wheel 的 SHA-256、发布 proven
 ## 双架构运行时验收
 
 `MACSW_RELEASE_WINE_FEX="true"` 由标签提交的 `config/versions.env` 决定。要先验证
-master 候选，在 **Build & Package MacSW.app** 手动选 `include_wine_fex=true`，保留
+master 候选，在 **Build & Package MacSW.app** 手动选 `include_wine_fex=true`。
+仅准备完整签名预览时可同时选择 `signed_preview_build=true`，保持
+`verify_solidworks=false` 和 `force_fresh_install=false`，只生成原包与 CI 工具。
+构建成功仅代表可以签名。签后必须验证双运行时及回切，才能将待验记录替换为签后通过。
+日常 push、标签构建和普通手动验收仍保留原有安装检查。两种预览构建都保留
 `runtime_stage=full` 和 `runtime_profile=visible-smoke`。用通过的构建运行 ID 启动
 **Developer ID Direct Distribution**，选择 `preview_only=true` 并保持
 `skip_runtime_check=false`。验收通过后，原包和核验记录在

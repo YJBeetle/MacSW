@@ -517,6 +517,22 @@ class SigningProvenanceTests(unittest.TestCase):
              "steps": [{"name": "Lightweight visible SOLIDWORKS smoke",
                         "conclusion": "success"}]}]
 
+    def test_signed_preview_defers_only_explicit_dual_builds(self):
+        jobs = self.smoke_jobs()
+        jobs[0]["steps"] = [{"name": "Defer CAD to signed dual-runtime preview", "conclusion": "success"}]
+        jobs[1]["conclusion"] = "skipped"
+        source.validate_jobs(jobs, signed_preview=True)
+        for args in ({}, {"signed_preview": True, "release_tag": "v0.3.2"},
+                     {"signed_preview": True, "skip_runtime_check": True}):
+            with self.assertRaises(RuntimeError):
+                source.validate_jobs(jobs, **args)
+        jobs[1]["conclusion"] = "failure"
+        with self.assertRaises(RuntimeError):
+            source.validate_jobs(jobs, signed_preview=True)
+        jobs[0]["steps"][0]["conclusion"] = "skipped"
+        with self.assertRaises(RuntimeError):
+            source.validate_jobs(jobs, signed_preview=True)
+
     def test_corrupt_download_rejected_before_extracting(self):
         with tempfile.TemporaryDirectory() as directory:
             jobs = self.smoke_jobs()

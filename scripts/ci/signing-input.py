@@ -65,10 +65,23 @@ def validate_run(run, sha, *, skip_runtime_check=False, release_tag=None, pendin
         raise RuntimeError("Signing requires a successful trusted build of this exact master commit")
 
 
-def validate_jobs(jobs, *, skip_runtime_check=False, release_tag=None, profiles=("visible-smoke", "hidden-full"), pending=False):
+def deferred_preview(jobs):
+    return any(step.get("name") == "Defer CAD to signed dual-runtime preview"
+               and step.get("conclusion") == "success"
+               for job in jobs if job.get("name") == "Build & package"
+               for step in job.get("steps", []))
+
+
+def validate_jobs(jobs, *, signed_preview=False, skip_runtime_check=False, release_tag=None, profiles=("visible-smoke", "hidden-full"), pending=False):
     builds = [job for job in jobs if job.get("name") == "Build & package"]
     if len(builds) != 1 or builds[0].get("conclusion") != "success":
         raise RuntimeError("Required build job did not pass")
+    if deferred_preview(jobs):
+        if (not signed_preview or release_tag or skip_runtime_check or
+                any(j.get("conclusion") != "skipped" for j in jobs
+                    if j.get("name", "").startswith("SOLIDWORKS installation & runtime"))):
+            raise RuntimeError("Deferred CAD requires a complete signed dual-runtime preview")
+        return
     if release_tag:
         if skip_runtime_check:
             raise RuntimeError("Version-tag signing cannot skip runtime verification")
@@ -324,6 +337,8 @@ def attach_signed_runtime(directory, evidence):
                                  "exports": record["release_model"]["release_exports"]}
     rollback = (evidence / "signed-rosetta-rollback/runtime.json").read_bytes()
     validate_signed_runtime(json.loads(rollback), "rosetta", rollback=True)
+    if provenance["runtime_verification"] == {"required": True, "result": "pending-signed-cad"}:
+        provenance["runtime_verification"]["result"] = "signed-dual-cad-passed"
     provenance["signed_runtime"] = {**identity, "reports": reports,
                                     "rollback_runtime_sha256": hashlib.sha256(rollback).hexdigest()}
     path.write_text(json.dumps(provenance, indent=2) + "\n")
@@ -453,7 +468,9 @@ def fetch(run_id, sha, destination, *, skip_runtime_check=False, release_tag=Non
         job_data = api(f"repos/{REPOSITORY}/actions/runs/{run_id}/jobs?per_page=100")
         if job_data.get("total_count") != len(job_data["jobs"]):
             raise RuntimeError("Unexpected paginated build jobs")
-        validate_jobs(job_data["jobs"], skip_runtime_check=skip_runtime_check)
+        validate_jobs(job_data["jobs"], skip_runtime_check=skip_runtime_check,
+                      signed_preview=run["event"] == "workflow_dispatch" and
+                      os.environ.get("MACSW_SIGNED_CAD_PREVIEW") == "true")
     data = api(f"repos/{REPOSITORY}/actions/runs/{run_id}/artifacts?per_page=100")
     if data.get("total_count") != len(data["artifacts"]):
         raise RuntimeError("Unexpected paginated build artifacts")
@@ -479,6 +496,9 @@ def fetch(run_id, sha, destination, *, skip_runtime_check=False, release_tag=Non
             shutil.copyfileobj(source, target)
     validate_app_zip(destination / "app.zip")
     wine_fex = app_has_fex(destination / "app.zip")
+    deferred = not release_tag and deferred_preview(job_data["jobs"])
+    if deferred and not wine_fex:
+        raise RuntimeError("Deferred CAD requires a dual-runtime App")
     if wine_fex and skip_runtime_check:
         raise RuntimeError("Wine FEX signing cannot skip runtime checks")
     if release_tag:
@@ -500,7 +520,7 @@ def fetch(run_id, sha, destination, *, skip_runtime_check=False, release_tag=Non
         "app_sha256": sign_app.digest(destination / "app.zip"),
         "runtime_verification": {
             "required": not skip_runtime_check,
-            "result": ("pending" if release_tag else
+            "result": ("pending" if release_tag else "pending-signed-cad" if deferred else
                        "skipped-by-manual-override" if skip_runtime_check else "visible-smoke-passed"),
         },
     }

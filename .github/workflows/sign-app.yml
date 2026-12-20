@@ -88,6 +88,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           MACSW_RECOVER_TAG: ${{ inputs.recover_tag }}
           MACSW_BUILD_RUN_ID: ${{ inputs.build_run_id || github.event.workflow_run.id }}
+          MACSW_SIGNED_CAD_PREVIEW: ${{ inputs.preview_only && !inputs.dock_preview_only && !inputs.recover_tag }}
           MACSW_SKIP_RUNTIME_CHECK: ${{ inputs.skip_runtime_check }}
           MACSW_SOURCE_SHA: ${{ steps.source.outputs.source_sha }}
           MACSW_RELEASE_TAG: ${{ steps.source.outputs.release_tag }}
