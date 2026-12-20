@@ -12,6 +12,13 @@ MacSW is an independent project. It is not affiliated with, endorsed by, or
 supported by Dassault Systèmes or SOLIDWORKS. It does not provide SOLIDWORKS
 installation media or licenses, or a product feature for modifying its official program files.
 
+## Runtime and updates
+
+The current public build bundles both runtimes. After the planned split, the `rosetta` archive will use x86_64 Wine. The `fex` archive will require Apple silicon and macOS 27 or later.
+When updating from an older build, install the dual-runtime bridge, reopen MacSW and check again. The bridge selects the archive for the current bottle. To change editions manually, back up the bottle, quit SOLIDWORKS and follow the migration prompt.
+
+New installations and repairs disable SOLIDWORKS Resource Monitor by default to avoid crash dialogs. You can enable it in Settings → Maintenance. Future repairs remember that choice.
+
 ## Requirements and verification scope
 
 - An Apple Silicon Mac and Rosetta 2 for the bundled x86_64 Wine runtime.

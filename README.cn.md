@@ -10,9 +10,16 @@ MacSW 将固定版本的 Wine、兼容性修复和 [SWCLI](https://github.com/YJ
 MacSW 是独立项目，与 Dassault Systèmes 或 SOLIDWORKS 没有关联，也未获得其认可或支持。
 项目不提供 SOLIDWORKS 安装介质或许可，也不提供修改其官方程序文件的产品功能。
 
+## 运行时与更新
+
+当前公开版仍使用双运行时。计划拆包后，文件名含 `rosetta` 的版本使用 x86_64 Wine，含 `fex` 的版本需要 Apple 芯片和 macOS 27 或更高版本。
+从旧版自动更新时，先安装双运行时过渡版，重新打开 MacSW，再检查更新。过渡版会根据容器当前的运行时选择独立包。主动更换发行包前请备份并退出 SOLIDWORKS，再按提示迁移原容器。
+
+新装或重装后默认禁用 SOLIDWORKS 资源监视器，避免其崩溃弹窗。可在「设置 → 维护」重新启用，之后重装会保留这一选择。
+
 ## 要求与验证范围
 
-- Apple Silicon Mac，以及用于运行包内 x86_64 Wine 的 Rosetta 2。
+- Apple Silicon Mac。运行 x86_64 Wine 时需要 Rosetta 2。
 - 应用最低部署目标为 macOS 13；具体实测系统和功能范围见[兼容性报告](docs/compatibility.md)。
 - 自行准备 SOLIDWORKS 官方安装介质及适用的许可配置。
 - 为 App、安装容器和安装过程预留磁盘空间；重装前备份容器里的文件。
