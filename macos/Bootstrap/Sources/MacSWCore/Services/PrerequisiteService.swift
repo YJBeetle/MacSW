@@ -169,12 +169,31 @@ public final class PrerequisiteService: @unchecked Sendable {
         guard WineService.isSuccessfulPrerequisiteStatus(code) else {
             throw failure("VC++ 安装失败（\(code)），请查看 \(logs.path)。")
         }
+        if WineEngine.selected(prefix: prefix) == .fex {
+            try Self.cacheMigrationRedist(installer, prefix: prefix)
+        }
         for library in WineService.vcLibraries {
             try Task.checkCancellation()
             guard FileManager.default.fileExists(atPath: prefix.appendingPathComponent("drive_c/windows/system32/\(library).dll").path) else {
                 throw failure("VC++ 安装后仍缺少 \(library).dll。")
             }
         }
+    }
+
+    // Burn's own cache retains only the ARM64 payload on a fresh FEX bottle.
+    // Keep the original media file for an offline switch to an x64-only App.
+    static func cacheMigrationRedist(_ installer: URL, prefix: URL) throws {
+        let root = prefix.resolvingSymlinksInPath()
+        let folder = root.appendingPathComponent("drive_c/MacSW", isDirectory: true)
+        let target = folder.appendingPathComponent("VC_redist.x64.exe")
+        let fm = FileManager.default
+        guard folder.resolvingSymlinksInPath().path == folder.path,
+              (try? fm.destinationOfSymbolicLink(atPath: target.path)) == nil else {
+            throw failure("VC++ 缓存路径异常，拒绝写入。")
+        }
+        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        let data = try Data(contentsOf: installer, options: .mappedIfSafe)
+        try data.write(to: target, options: .atomic)
     }
 
     public func installLoginManager(media: URL, prefix: URL) async throws {

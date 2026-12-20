@@ -308,6 +308,7 @@ public final class BootstrapStore: ObservableObject {
               let engine = selectedInstallationEngine,
               let license = licenseRequest else { return }
         let request = InstallRequest(
+            cleanInstall: cleanInstall,
             engine: engine,
             serials: serials,
             language: selectedLanguage,
@@ -354,20 +355,51 @@ public final class BootstrapStore: ObservableObject {
         }
     }
 
-    private func removeIdleBottle() async throws {
-        let state = WineRuntimeService.status(prefix: paths.bottle)
-        guard runtime?.isMigratingWine != true, ![.recovery, .switchRecovery, .invalid].contains(state),
-              (WineEngine.selected(prefix: paths.bottle) == .rosetta || state == .installingFEX) else {
-            throw bootstrapError("请先在设置 → 维护中恢复容器或切回 Rosetta。")
+    // Finder may recreate .DS_Store between recursive removal and rmdir.
+    // Never repeat a recursive removal on a directory that has changed.
+    static func removeFinderRemainder(_ directory: URL) throws {
+        guard WineRuntimeService.onlyFinderMetadata(directory) else {
+            throw MacSWError.make("容器目录仍有其他文件，已停止清理。", domain: "MacSW.Bootstrap")
         }
-        try FileManager.default.removeItem(at: paths.bottle)
+        let file = directory.appendingPathComponent(".DS_Store")
+        if unlink(file.path) != 0 && errno != ENOENT { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        if rmdir(directory.path) != 0 && errno != ENOENT { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+    }
+
+    private func removeIdleBottle(cleanReinstall: Bool = false) async throws {
+        let state = WineRuntimeService.status(prefix: paths.bottle)
+        guard cleanReinstall || (canCleanIncompleteInstallation && state != .interruptedClean),
+              runtime?.isMigratingWine != true,
+              ![.recovery, .switchRecovery, .invalid, .requiresFEXMigration, .missingFEX].contains(state),
+              (WineEngine.selected(prefix: paths.bottle) == .rosetta || state == .installingFEX
+               || (cleanReinstall && [.ready, .upgrade, .interruptedClean].contains(state))) else {
+            throw bootstrapError("请先在设置 → 维护中检查容器状态。")
+        }
+        if state == .interruptedClean {
+            try Self.removeFinderRemainder(paths.bottle)
+        } else {
+            do { try FileManager.default.removeItem(at: paths.bottle) }
+            catch {
+                guard WineRuntimeService.onlyFinderMetadata(paths.bottle) else { throw error }
+                try Self.removeFinderRemainder(paths.bottle)
+            }
+        }
         let receipt = WineRuntimeService.root(prefix: paths.bottle).appendingPathComponent("receipt.json")
         if FileManager.default.fileExists(atPath: receipt.path) {
             _ = try await WineRuntimeService.perform("reset-after-removal", prefix: paths.bottle)
         }
     }
 
+    // A failed repair leaves a pending runtime just like a fresh install.
+    // Only explicit clean reinstallation may discard a previously complete bottle.
+    public var canCleanIncompleteInstallation: Bool {
+        !FileManager.default.fileExists(atPath: installationReceipt.path)
+    }
+
     public func cleanIncompleteInstallation() async throws {
+        guard canCleanIncompleteInstallation else {
+            throw bootstrapError("容器内已有安装记录。请重试安装，或先备份文件再选择全新安装。")
+        }
         guard paths.bottle.standardizedFileURL == paths.appSupportDirectory.appendingPathComponent("bottle").standardizedFileURL else {
             throw bootstrapError("容器路径异常，拒绝清理。")
         }
@@ -415,17 +447,14 @@ public final class BootstrapStore: ObservableObject {
     ) async {
         defer { installationEndedAt = .now }
         let runtimeState = WineRuntimeService.status(prefix: paths.bottle)
-        guard WineEngine.selected(prefix: paths.bottle) != .fex || runtimeState == .installingFEX else {
-            statusMessage = "已安装的 FEX 容器仍需切回 Rosetta 后重装。"
-            state = .failed(statusMessage)
-            installationTask = nil
-            installationGeneration = nil
-            return
-        }
         guard runtime?.isPerformingContainerAction != true,
               runtime?.isMigratingWine != true,
+              runtimeState != .requiresFEXMigration, runtimeState != .missingFEX,
               runtimeState != .recovery, runtimeState != .switchRecovery, runtimeState != .invalid,
-              runtimeState != .upgrade || cleanInstall else {
+              ![.upgrade, .interruptedClean].contains(runtimeState) || request.cleanInstall,
+              !paths.bottleExists || WineEngine.selected(prefix: paths.bottle) == request.engine,
+              !paths.bottleExists || request.engine != .fex || [.ready, .installingFEX, .upgrade, .interruptedClean].contains(runtimeState),
+              runtime?.isRunning != true, runtime?.isWaitingForSWCLI != true else {
             statusMessage = runtime?.isPerformingContainerAction == true
                 ? "容器操作正在进行，请稍后重试。"
                 : "请先在设置 → 维护中完成 Wine 升级或恢复，再安装。"
@@ -482,13 +511,14 @@ public final class BootstrapStore: ObservableObject {
             try? await licensing.stopIfRunning()
             let installerMSI = media.appendingPathComponent(SilentInstallerPlan.coreMSIRelativePath)
 
-            if cleanInstall, paths.bottleExists {
+            let repair = request.engine == .fex && !request.cleanInstall && paths.solidWorksInstalled
+            if request.cleanInstall, paths.bottleExists {
                 try validateInputsOutsideBottle([selectedMedia, media])
                 suspendedFontPreparation = true
                 await runtime?.suspendFontPreparationForBottleDeletion()
                 try await stopContainerBeforeDeletion()
                 try Task.checkCancellation()
-                try await removeIdleBottle()
+                try await removeIdleBottle(cleanReinstall: true)
                 try? FileManager.default.removeItem(at: installationReceipt)
                 AppPaths.invalidateInstallationState()
             }
@@ -503,7 +533,7 @@ public final class BootstrapStore: ObservableObject {
             if request.engine == .fex {
                 // Prefer the patched bundled Wineboot when initializing an empty drive_c.
                 wineboot.arguments = [
-                    wine.runtimeURL(for: paths.bottle).appendingPathComponent("lib/wine/aarch64-windows/wineboot.exe").path, "--init"
+                    wine.runtimeURL(for: paths.bottle).appendingPathComponent("lib/wine/aarch64-windows/wineboot.exe").path, repair ? "-u" : "--init"
                 ]
                 // COM prerequisites below install the pinned Mono MSI. Wine must
                 // not pause this command for add-on downloads.
@@ -568,7 +598,7 @@ public final class BootstrapStore: ObservableObject {
             if request.silent {
                 report(.installer, .running, "正在静默部署 SOLIDWORKS 主体，请勿关闭本窗口…")
                 installerArguments = SilentInstallerPlan.coreInstallArguments(
-                    msi: installerMSI, log: msiLog, serials: request.serials
+                    msi: installerMSI, log: msiLog, serials: request.serials, repair: repair
                 )
             } else {
                 // 组件选择与序列号都由官方向导接管，这里不预写任何注册表。
@@ -689,6 +719,7 @@ public final class BootstrapStore: ObservableObject {
     }
 
     private struct InstallRequest {
+        let cleanInstall: Bool
         let engine: WineEngine
         let serials: InstallSerials
         let language: SolidWorksLanguage?

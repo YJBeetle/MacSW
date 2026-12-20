@@ -45,7 +45,8 @@ struct ContainerOperationsSection: View {
             }
             HStack {
                 Button("安装或重新安装 SOLIDWORKS…") { AppShell.shared.showBootstrapWindow() }
-                    .disabled(mutationsBlocked || runtime.engine == .fex)
+                    .disabled(mutationsBlocked || runtime.isRunning || runtime.isWaitingForSWCLI
+                              || ![.ready, .installingFEX, .fresh, .baseline, .upgrade, .interruptedClean].contains(runtime.wineRuntimeState))
                 Spacer()
                 Button("查看记录与日志") {
                     NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath:

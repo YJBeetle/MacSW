@@ -84,7 +84,7 @@ struct SettingsView: View {
         } message: { action in
             if let target = action.target {
                 Text(target == .fex
-                     ? "FEX 仍在测试中，部分插件或文件操作可能不兼容。请先备份文档，退出 SOLIDWORKS，停止 SWCLI 和其他容器进程。MacSW 会在 APFS 临时副本上验证 FEX，成功后切换。可在此切回 Rosetta。"
+                     ? "FEX 仍在测试中，部分插件或文件操作可能不兼容。请先备份文档，退出 SOLIDWORKS，停止 SWCLI 和其他容器进程。MacSW 会在 APFS 临时副本上验证 FEX，成功后切换。如需切回，请使用包含 Rosetta 运行时的版本。"
                      : "请先保存文档，退出 SOLIDWORKS 并停止 SWCLI。MacSW 会将当前容器迁回 Rosetta，保留切换后写入的文件。这不会恢复更早的文件版本。")
             } else if action == .upgrade && runtime.engine == .fex {
                 Text("请先备份文档，退出 SOLIDWORKS 并停止所有容器进程。MacSW 会在 APFS 临时副本上升级并验证 FEX，成功后替换当前容器。升级期间请勿退出 MacSW。")

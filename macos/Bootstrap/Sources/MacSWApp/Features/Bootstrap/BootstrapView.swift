@@ -398,7 +398,9 @@ struct BootstrapView: View {
                     Button("停止安装", role: .destructive) { store.cancel() }
                         .disabled(store.state == .cancelling)
                 } else {
-                    Button("清理不完整安装…", role: .destructive) { showCleanupConfirmation = true }
+                    if store.canCleanIncompleteInstallation {
+                        Button("清理不完整安装…", role: .destructive) { showCleanupConfirmation = true }
+                    }
                     Button("调整选项并重试") { store.resetAfterFailure() }
                         .buttonStyle(.borderedProminent)
                 }

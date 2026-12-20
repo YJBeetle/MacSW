@@ -352,13 +352,9 @@ def status(contents, prefix):
         return "unmanaged"
     receipt = root / "receipt.json"
     has_drive = (prefix / "drive_c").exists()
-    if has_drive and is_fex_only(contents):
-        try:
-            if selected_runtime(prefix) != "fex":
-                return "invalid"
-        except (OSError, RuntimeError, ValueError):
-            return "invalid"
     if not receipt.exists() and not receipt.is_symlink():
+        if has_drive and is_fex_only(contents):
+            return "invalid"
         return "baseline" if has_drive else "fresh"
     try:
         old = read_metadata(receipt)
@@ -376,6 +372,12 @@ def status(contents, prefix):
         return "installing-fex" if matches else "invalid"
     if not has_drive:
         return "invalid" if runtime == "fex" else "fresh"
+    if is_fex_only(contents) and runtime == "rosetta":
+        prior = old.get("identity")
+        if (not prefix_matches(prefix, old) or not isinstance(prior, dict)
+                or not all(prior.get(k) for k in ("WineVersion", "MonoVersion"))):
+            return "invalid"
+        return "requires-fex-migration"
     if not prefix_matches(prefix, old):
         return "invalid" if runtime == "fex" else "baseline"
     matches_path = not old.get("active_app") or old["active_app"] == str(contents.parent.resolve())
@@ -469,8 +471,20 @@ def baseline(contents, prefix):
 
 def begin_fex_install(contents, prefix):
     check_switch_host()
+    # Foundation can pass /tmp for /private/tmp. Keep the bottle itself untrusted.
+    prefix = prefix.parent.resolve() / prefix.name
     with launch_lock(prefix, exclusive=True) as root:
-        if status(contents, prefix) == "installing-fex":
+        current = status(contents, prefix)
+        if current == "ready" and selected_runtime(prefix) == "fex":
+            receipt = root / "receipt.json"
+            record = read_metadata(receipt)
+            saved_wow64(record)
+            inspect_bottle(prefix)
+            require_idle(prefix)
+            verify_switch_app(contents, identity(contents, "fex"), "fex")
+            write_json(receipt, dict(record, installation_pending=True))
+            return
+        if current == "installing-fex":
             require_idle(prefix)
             verify_switch_app(contents, identity(contents, "fex"), "fex")
             return
@@ -970,11 +984,36 @@ def saved_wow64(receipt):
     return recorded
 
 
+def switch_local_mono(candidate, source, target):
+    # mscoree prefers windows/mono to RuntimePath. A cold FEX install has a
+    # complete ARM64 Mono tree there, unlike a bottle created under Rosetta.
+    local = candidate / "drive_c/windows/mono/mono-2.0"
+    parked = candidate / "drive_c/MacSW/FEXMono"
+    if receipt_runtime(source) == receipt_runtime(target):
+        return
+    leaving = receipt_runtime(source) == "fex"
+    src, dst = (local, parked) if leaving else (parked, local)
+    if src.resolve() != src or dst.resolve() != dst:
+        raise RuntimeError("Mono 目录指向外部，拒绝迁移。")
+    if not src.exists():
+        return
+    engine = src / "bin/libmono-2.0-arm64.dll"
+    if not engine.exists() and leaving:
+        return
+    values = (source if leaving else target)["identity"]
+    if (dst.exists() or engine.resolve() != engine or not engine.is_file()
+            or file_digest(engine) != values.get("FEXMonoDLLSHA256")):
+        raise RuntimeError("FEX Mono 目录冲突或架构模块校验失败，未切换容器。")
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    src.rename(dst)
+
+
 def stage_runtime(contents, candidate, source, target):
     source_runtime = receipt_runtime(source)
     target_runtime = receipt_runtime(target)
     if "fex" not in (source_runtime, target_runtime):
         raise RuntimeError("无效的 FEX 迁移方向。")
+    switch_local_mono(candidate, source, target)
     path = candidate / "drive_c/windows/system32"
     for arch, key in FEX_WOW64.items():
         module = runtime_root(contents, "fex") / FEX_MODULES[key]
@@ -1076,6 +1115,65 @@ def probe_fex_network(contents, candidate, workspace, log):
     print("FEX x64 TCP loopback passed", flush=True)
 
 
+# SOLIDWORKS 2025 SP5.0 PreReqs/VCRedist17, not the stripped Burn cache.
+VC_REDIST_SHA256 = "3642e3f95d50cc193e4b5a0b0ffbf7fe2c08801517758b4c8aeb7105a091208a"
+VC_X64 = ("concrt140", "msvcp140", "msvcp140_1", "msvcp140_2", "msvcp140_atomic_wait",
+          "msvcp140_codecvt_ids", "vcruntime140", "vcruntime140_1", "vcomp140", "mfc140u")
+
+
+def ensure_rosetta_vc(contents, candidate, workspace, log):
+    system = candidate / "drive_c/windows/system32"
+    if system.resolve() != system:
+        raise RuntimeError("VC++ 系统目录不安全。")
+
+    def incompatible():
+        result = []
+        for name in VC_X64:
+            path = system / (name + ".dll")
+            if path.is_symlink():
+                raise RuntimeError(f"VC++ 模块路径不安全：{path.name}")
+            if not path.is_file() or pe_machine(path) != 0x8664:
+                result.append(path.name)
+        return result
+
+    missing = incompatible()
+    if not missing:
+        return
+    installer = candidate / "drive_c/MacSW/VC_redist.x64.exe"
+    if installer.resolve() != installer or not installer.is_file():
+        raise RuntimeError(f"需要 x64 VC++ 运行库（{missing[0]}）。请先用 FEX 版本和原安装介质修复安装。")
+    with installer.open("rb") as stream:
+        bundle = stream.read(32 * 1024 * 1024)
+    if hashlib.sha256(bundle).hexdigest() != VC_REDIST_SHA256:
+        raise RuntimeError(f"无法修复 {missing[0]}：VC++ 安装包与受支持的 2025 SP5.0 介质不匹配。")
+    # Burn cannot uninstall its ARM64 MSI under x64 Wine (0x80070661).
+    # This exact bundle contains the x64 CRT and MFC cabinets as a12/a13.
+    print("正在迁移副本中补齐 x64 VC++ 运行库…", flush=True)
+    folder = workspace / "vc-x64"
+    folder.mkdir(mode=0o700)
+    cabinet = folder / "payload.cab"
+    # The second MSCF cabinet follows Burn's UI resources. cbCabinet is a
+    # little-endian DWORD at offset 8. Read only from the verified bytes.
+    offset = bundle.index(b"MSCF\0\0\0\0", bundle.index(b"MSCF\0\0\0\0") + 8)
+    length = struct.unpack_from("<I", bundle, offset + 8)[0]
+    cabinet.write_bytes(bundle[offset:offset + length])
+    tool = contents / "MacOS/7zz"
+    for archive, names in ((cabinet, ["a12", "a13"]),
+                           (folder / "a12", ["*.dll_amd64"]),
+                           (folder / "a13", ["*.dll_amd64"])):
+        with log.open("ab") as out:
+            subprocess.run([tool, "e", "-tCab", "-y", archive, *names], cwd=folder,
+                           stdout=out, stderr=out, check=True, timeout=45)
+    for name in missing:
+        source = folder / (name + "_amd64")
+        if pe_machine(source) != 0x8664:
+            raise RuntimeError(f"VC++ 文件不是 x64 模块：{name}")
+        stage_file(source, system / name)
+    missing = incompatible()
+    if missing:
+        raise RuntimeError("x64 VC++ 运行库校验失败：" + ", ".join(missing))
+
+
 def probe_switch(contents, candidate, target, workspace, log):
     # The fallback must still work if the user installed a MacSW release
     # containing only Rosetta. Its bundled Windows Python is also a real x64 PE.
@@ -1084,6 +1182,7 @@ def probe_switch(contents, candidate, target, workspace, log):
         path = runtime_root(contents, runtime) / "probe-x64.exe"
         arguments = [str(path)]
     else:
+        ensure_rosetta_vc(contents, candidate, workspace, log)
         path = candidate / "drive_c/MacSW/Python311/python.exe"
         if not path.resolve().is_relative_to(candidate):
             raise RuntimeError("Windows x64 探针路径指向容器外部。")
@@ -1199,7 +1298,7 @@ def switch_runtime_locked(contents, prefix, runtime, *, update=False):
     if previous_runtime == runtime and not update:
         print(f"当前容器已选择 {runtime}。", flush=True)
         return
-    if previous_runtime == "rosetta" and status(contents, prefix) != "ready":
+    if previous_runtime == "rosetta" and status(contents, prefix) not in ("ready", "requires-fex-migration"):
         raise RuntimeError("请先使用本 App 完成 Rosetta Wine 升级。")
     inspect_bottle(prefix)
     values = identity(contents, runtime)

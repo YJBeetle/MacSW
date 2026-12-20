@@ -32,7 +32,7 @@ public enum WineRuntimeService {
     }
 
     public enum State: String, Sendable {
-        case unmanaged, fresh, baseline, ready, upgrade, recovery, switchRecovery, invalid, missingFEX, installingFEX, requiresFEXMigration
+        case unmanaged, fresh, baseline, ready, upgrade, interruptedClean, recovery, switchRecovery, invalid, missingFEX, installingFEX, requiresFEXMigration
 
         public var maintenance: Maintenance? {
             switch self {
@@ -41,7 +41,8 @@ public enum WineRuntimeService {
             case .recovery: return .recover
             case .switchRecovery: return .recoverSwitch
             case .missingFEX: return .switchRosetta
-            case .invalid, .ready, .fresh, .unmanaged, .installingFEX, .requiresFEXMigration: return nil
+            case .invalid, .ready, .fresh, .unmanaged, .installingFEX, .interruptedClean: return nil
+            case .requiresFEXMigration: return .switchFEX
             }
         }
 
@@ -52,8 +53,9 @@ public enum WineRuntimeService {
             case .fresh: return "容器尚未初始化，安装完成后记录版本。"
             case .baseline: return "尚未记录已知可用的 Wine 版本。请确认当前版本可用后记录基线。"
             case .ready: return "容器已就绪。"
-            case .requiresFEXMigration: return "请先用双运行时版本将现有容器切换到 FEX，再打开此版本。"
-            case .installingFEX: return "FEX 首装尚未完成。请继续安装或清理不完整的容器。"
+            case .requiresFEXMigration: return "当前容器使用 Rosetta，请在维护中切换到 FEX。"
+            case .installingFEX: return "FEX 安装尚未完成。请继续安装或清理不完整的容器。"
+            case .interruptedClean: return "旧容器清理中断，请在安装向导中重新选择全新安装。"
             case .upgrade: return "请先升级容器，再启动 SOLIDWORKS。"
             case .recovery: return "上次升级未完成。请重试升级。"
             case .switchRecovery: return "上次运行时切换中断。请先恢复容器。"
@@ -153,6 +155,15 @@ public enum WineRuntimeService {
         return values
     }
 
+    static func onlyFinderMetadata(_ directory: URL) -> Bool {
+        let fm = FileManager.default
+        guard (try? directory.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == false,
+              let names = try? fm.contentsOfDirectory(atPath: directory.path) else { return false }
+        if names.isEmpty { return true }
+        let file = directory.appendingPathComponent(".DS_Store")
+        return names == [".DS_Store"] && (try? fm.attributesOfItem(atPath: file.path)[.type] as? FileAttributeType) == .typeRegular
+    }
+
     public static func status(prefix: URL, bundle: URL = BuildInfo.bundleURL) -> State {
         let directory = root(prefix: prefix)
         let fm = FileManager.default
@@ -172,19 +183,26 @@ public enum WineRuntimeService {
         guard !linked(receipt) else { return .invalid }
         let fexOnly = WineEngine.isFEXOnly(bundle: bundle)
         guard fm.fileExists(atPath: receipt.path) else {
-            return hasDrive ? (fexOnly ? .requiresFEXMigration : .baseline) : .fresh
+            return hasDrive ? (fexOnly ? .invalid : .baseline) : .fresh
         }
         do {
             let value = try JSONSerialization.jsonObject(with: Data(contentsOf: receipt)) as? [String: Any] ?? [:]
             guard let engine = WineEngine.recorded(in: value) else { return .invalid }
-            if hasDrive && fexOnly && engine == .rosetta { return .requiresFEXMigration }
             let installingFEX = engine == .fex && value["installation_pending"] as? Bool == true
+            if !hasDrive, !installingFEX,
+               fm.fileExists(atPath: prefix.appendingPathComponent(".DS_Store").path),
+               fm.fileExists(atPath: prefix.deletingLastPathComponent().appendingPathComponent("installation-complete.json").path),
+               onlyFinderMetadata(prefix) { return .interruptedClean }
             guard hasDrive || installingFEX else { return engine == .fex ? .invalid : .fresh }
             let marker = prefix.appendingPathComponent(".macsw-wine-prefix-id")
             guard !linked(marker),
                   let id = try? String(contentsOf: marker, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines),
-                  !id.isEmpty, id == value["prefix_id"] as? String else { return engine == .fex ? .invalid : .baseline }
+                  !id.isEmpty, id == value["prefix_id"] as? String else { return engine == .fex || fexOnly ? .invalid : .baseline }
             guard let recorded = value["identity"] as? [String: String] else { return .invalid }
+            if fexOnly && engine == .rosetta {
+                guard recorded["WineVersion"]?.isEmpty == false, recorded["MonoVersion"]?.isEmpty == false else { return .invalid }
+                return .requiresFEXMigration
+            }
             if engine == .fex && (!WineEngine.supportsFEX || !WineEngine.includesFEX(bundle: bundle)) {
                 return .missingFEX
             }

@@ -41,9 +41,9 @@ public final class RuntimeStore: ObservableObject {
         guard let target = action.target else { return wineRuntimeState.maintenance == action }
         guard !isRunning, !isWaitingForSWCLI, engine != target else { return false }
         if target == .rosetta {
-            return [.ready, .upgrade, .missingFEX].contains(wineRuntimeState)
+            return !WineEngine.isFEXOnly() && [.ready, .upgrade, .missingFEX].contains(wineRuntimeState)
         }
-        return wineRuntimeState == .ready && isInstalled && WineEngine.supportsFEX && WineEngine.includesFEX()
+        return [.ready, .requiresFEXMigration].contains(wineRuntimeState) && isInstalled && WineEngine.supportsFEX && WineEngine.includesFEX()
     }
 
     /// Called only after a UI confirmation. Switching requires an idle CAD session.

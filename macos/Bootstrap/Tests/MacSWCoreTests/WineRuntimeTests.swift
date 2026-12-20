@@ -111,6 +111,34 @@ final class WineRuntimeTests: XCTestCase {
         XCTAssertFalse(state.allowsLaunch)
     }
 
+    func testStandaloneMigrationNeedsMatchingBaseline() throws {
+        let (prefix, bundle, values) = try fixture()
+        try PropertyListSerialization.data(fromPropertyList: ["MacSWWineVariant": "fex"],
+                                           format: .xml, options: 0)
+            .write(to: bundle.appendingPathComponent("Contents/Info.plist"))
+        XCTAssertEqual(WineRuntimeService.status(prefix: prefix, bundle: bundle), .invalid)
+        try record(prefix: prefix, identity: values)
+        let state = WineRuntimeService.status(prefix: prefix, bundle: bundle)
+        XCTAssertEqual(state, .requiresFEXMigration)
+        XCTAssertEqual(state.maintenance, .switchFEX)
+        XCTAssertFalse(state.allowsLaunch)
+        try "foreign".write(to: prefix.appendingPathComponent(".macsw-wine-prefix-id"),
+                            atomically: true, encoding: .utf8)
+        XCTAssertEqual(WineRuntimeService.status(prefix: prefix, bundle: bundle), .invalid)
+    }
+
+    func testRepairOnlyReinstallsExistingFeatures() throws {
+        let file = URL(fileURLWithPath: "/tmp/media with spaces/test.msi")
+        let serials = InstallSerials(values: [:])
+        let fresh = SilentInstallerPlan.coreInstallArguments(msi: file, log: file, serials: serials)
+        let repair = SilentInstallerPlan.coreInstallArguments(msi: file, log: file, serials: serials, repair: true)
+        XCTAssertFalse(fresh.contains { $0.hasPrefix("REINSTALL") })
+        XCTAssertTrue(fresh.contains { $0.hasPrefix("ADDLOCAL=") })
+        XCTAssertFalse(repair.contains { $0.hasPrefix("ADDLOCAL=") })
+        XCTAssertTrue(repair.contains("REINSTALL=ALL"))
+        XCTAssertTrue(repair.contains("REINSTALLMODE=amus"))
+    }
+
     func testUnknownOrConflictingEngineCannotLaunch() throws {
         XCTAssertNil(WineEngine.recorded(in: ["format": 1, "runtime": "rosetta"]))
         XCTAssertNil(WineEngine.recorded(in: ["format": 2, "runtime": "fex"]))

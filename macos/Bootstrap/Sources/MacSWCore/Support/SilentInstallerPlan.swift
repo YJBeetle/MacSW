@@ -16,8 +16,10 @@ public enum SilentInstallerPlan {
         "TOOLBOXFOLDER=C:\\SWData"
     ]
 
-    public static func coreInstallArguments(msi: URL, log: URL, serials: InstallSerials) -> [String] {
-        msiexecArguments(msi: msi, log: log, properties: defaultMSIProperties + serials.msiProperties)
+    public static func coreInstallArguments(msi: URL, log: URL, serials: InstallSerials, repair: Bool = false) -> [String] {
+        let options = repair ? defaultMSIProperties.filter { !$0.hasPrefix("ADDLOCAL=") }
+            + ["REINSTALL=ALL", "REINSTALLMODE=amus"] : defaultMSIProperties
+        return msiexecArguments(msi: msi, log: log, properties: options + serials.msiProperties)
     }
 
     public static func languageInstallArguments(msi: URL, log: URL) -> [String] {

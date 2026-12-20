@@ -4,6 +4,50 @@ import XCTest
 
 @MainActor
 final class BootstrapStoreLifecycleTests: XCTestCase {
+    func testFinderRemainderDoesNotDeleteUnexpectedFiles() throws {
+        let directory = sandbox.appendingPathComponent("bottle")
+        try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
+        let model = directory.appendingPathComponent("model.SLDPRT")
+        try Data().write(to: directory.appendingPathComponent(".DS_Store"))
+        try Data().write(to: model)
+        XCTAssertThrowsError(try BootstrapStore.removeFinderRemainder(directory))
+        XCTAssertTrue(fileManager.fileExists(atPath: model.path))
+        try fileManager.removeItem(at: model)
+        try BootstrapStore.removeFinderRemainder(directory)
+        XCTAssertFalse(fileManager.fileExists(atPath: directory.path))
+    }
+
+    func testMigrationCacheUsesOriginalMediaAndRejectsRedirectedTarget() throws {
+        let installer = sandbox.appendingPathComponent("media.exe")
+        try Data("original".utf8).write(to: installer)
+        let prefix = sandbox.appendingPathComponent("bottle")
+        try PrerequisiteService.cacheMigrationRedist(installer, prefix: prefix)
+        let cache = prefix.appendingPathComponent("drive_c/MacSW/VC_redist.x64.exe")
+        XCTAssertEqual(try Data(contentsOf: cache), Data("original".utf8))
+        try fileManager.removeItem(at: cache)
+        try fileManager.createSymbolicLink(at: cache, withDestinationURL: installer)
+        XCTAssertThrowsError(try PrerequisiteService.cacheMigrationRedist(installer, prefix: prefix))
+    }
+
+    func testFailedRepairCannotCleanPreviouslyInstalledBottle() async throws {
+        let support = sandbox.appendingPathComponent("support")
+        let paths = AppPaths(appSupportDirectory: support)
+        let store = BootstrapStore(paths: paths)
+        try fileManager.createDirectory(at: paths.bottle, withIntermediateDirectories: true)
+        XCTAssertTrue(store.canCleanIncompleteInstallation)
+        let document = paths.bottle.appendingPathComponent("existing.SLDPRT")
+        try Data("model".utf8).write(to: document)
+        try Data("{}".utf8).write(to: support.appendingPathComponent("installation-complete.json"))
+        XCTAssertFalse(store.canCleanIncompleteInstallation)
+        do {
+            try await store.cleanIncompleteInstallation()
+            XCTFail("Cleanup must not delete an existing installation")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("已有安装记录"))
+        }
+        XCTAssertEqual(try Data(contentsOf: document), Data("model".utf8))
+    }
+
     func testWinebootReportsSignalSeparatelyFromExitCode() {
         XCTAssertNil(BootstrapStore.winebootFailure(reason: .exit, status: 0))
         XCTAssertEqual(BootstrapStore.winebootFailure(reason: .exit, status: 11), "Wine 初始化失败（退出码 11）。")

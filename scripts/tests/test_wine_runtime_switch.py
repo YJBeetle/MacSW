@@ -76,6 +76,12 @@ class WineRuntimeSwitchTests(unittest.TestCase):
         (self.contents / "Info.plist").write_bytes(plistlib.dumps({"MacSWWineVariant": "fex"}))
         shutil.rmtree(RUNTIME.runtime_root(self.contents, "rosetta"))
         RUNTIME.verify_app(self.contents, RUNTIME.identity(self.contents, "fex"))
+        self.assertEqual(RUNTIME.status(self.contents, self.prefix), "requires-fex-migration")
+        with self.assertRaises(RuntimeError):
+            RUNTIME.require_ready(self.contents, self.prefix)
+        (self.prefix / RUNTIME.PREFIX_MARKER).write_text("foreign")
+        self.assertEqual(RUNTIME.status(self.contents, self.prefix), "invalid")
+        self.receipt.unlink()
         self.assertEqual(RUNTIME.status(self.contents, self.prefix), "invalid")
         with self.assertRaisesRegex(RuntimeError, "仅包含 FEX"):
             RUNTIME.switch_runtime_locked(self.contents, self.prefix, "rosetta")
@@ -160,6 +166,25 @@ class WineRuntimeSwitchTests(unittest.TestCase):
               self.assertRaises(QueryReached)):
             RUNTIME.boot(self.contents, self.prefix, self.directory / "log",
                          runtime="fex", workspace=self.directory)
+
+    def test_repair_preserves_identity_and_rollback_in_standalone_fex(self):
+        shared = self.contents / "Resources/ManagedCOM"
+        shared.mkdir()
+        for key, name in RUNTIME.MANAGED_COM_FILES.items():
+            shutil.copyfile(RUNTIME.managed_com_file(self.contents, self.values, key), shared / name)
+        (self.contents / "Info.plist").write_bytes(plistlib.dumps({"MacSWWineVariant": "fex"}))
+        shutil.rmtree(RUNTIME.runtime_root(self.contents, "rosetta"))
+        with self.switch_fixtures():
+            RUNTIME.switch_runtime(self.contents, self.prefix, "fex")
+            record = RUNTIME.read_json(self.receipt)
+            self.assertEqual(record["rosetta_wow64"], self.original_wow64)
+            alias = self.directory / "support-link"
+            alias.symlink_to(self.prefix.parent, target_is_directory=True)
+            for path in (alias / self.prefix.name, self.prefix):
+                RUNTIME.begin_fex_install(self.contents, path)
+                self.assertEqual(RUNTIME.status(self.contents, self.prefix), "installing-fex")
+                self.assertEqual(RUNTIME.read_json(self.receipt), dict(record, installation_pending=True))
+                self.assert_clean()
 
     def test_switch_round_trip_without_fex_in_rollback_app(self):
         with self.switch_fixtures() as probe:
@@ -378,6 +403,42 @@ class WineRuntimeSwitchTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "原生会话启动超时"):
                 RUNTIME.probe_fex_network(self.contents, self.prefix, self.state, self.state / "migration.log")
             launch.assert_called_once()
+
+    def test_fex_mono_is_parked_and_restored_only_for_its_owner(self):
+        local = self.prefix / "drive_c/windows/mono/mono-2.0"
+        arm = local / "bin/libmono-2.0-arm64.dll"
+        arm.parent.mkdir(parents=True)
+        arm.write_bytes(b"FEXMonoDLLSHA256")
+        fex = {"format": 3, "runtime": "fex", "identity": self.values}
+        ros = self.initial_receipt
+        RUNTIME.switch_local_mono(self.prefix, fex, ros)
+        self.assertFalse(local.exists())
+        held = self.prefix / "drive_c/MacSW/FEXMono/bin/libmono-2.0-arm64.dll"
+        self.assertEqual(held.read_bytes(), b"FEXMonoDLLSHA256")
+        held.write_bytes(b"changed")
+        with self.assertRaisesRegex(RuntimeError, "校验失败"):
+            RUNTIME.switch_local_mono(self.prefix, ros, fex)
+        held.write_bytes(b"FEXMonoDLLSHA256")
+        RUNTIME.switch_local_mono(self.prefix, ros, fex)
+        self.assertEqual(arm.read_bytes(), b"FEXMonoDLLSHA256")
+
+    def test_rosetta_vc_requires_verified_cache_only_for_incompatible_modules(self):
+        header = bytearray(64)
+        header[:2] = b"MZ"
+        struct.pack_into("<I", header, 60, len(header))
+        for name in RUNTIME.VC_X64:
+            (self.system32 / (name + ".dll")).write_bytes(header + b"PE\0\0" + struct.pack("<H", 0x8664))
+        args = self.contents, self.prefix, self.state, self.state / "test.log"
+        RUNTIME.ensure_rosetta_vc(*args)
+        target = self.system32 / "vcruntime140.dll"
+        arm = header + b"PE\0\0" + struct.pack("<H", 0xaa64)
+        target.write_bytes(arm)
+        installer = self.prefix / "drive_c/MacSW/VC_redist.x64.exe"
+        installer.parent.mkdir(exist_ok=True)
+        installer.write_bytes(b"wrong bundle")
+        with self.assertRaisesRegex(RuntimeError, "vcruntime140.dll"):
+            RUNTIME.ensure_rosetta_vc(*args)
+        self.assertEqual(target.read_bytes(), arm)
 
     def test_probe_checks_x64_pe_and_a_matching_fex_trace(self):
         probe = RUNTIME.runtime_root(self.contents, "fex") / "probe-x64.exe"

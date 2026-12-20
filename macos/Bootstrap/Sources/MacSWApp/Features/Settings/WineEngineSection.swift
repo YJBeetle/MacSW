@@ -18,7 +18,7 @@ struct WineEngineSection: View {
         if runtime.wineRuntimeState == .switchRecovery { return runtime.wineRuntimeState.message }
         if runtime.isRunning || runtime.isWaitingForSWCLI { return "请先退出 SOLIDWORKS 并停止 SWCLI，再切换运行时。" }
         if runtime.engine == .fex {
-            return "当前使用 FEX。安装或重新安装 SOLIDWORKS 前请切回 Rosetta。"
+            return "当前使用 FEX，重新安装 SOLIDWORKS 时将继续使用 FEX。"
         }
         if !WineEngine.supportsFEX { return "FEX 需要运行 macOS 27 或更高版本的 Apple 芯片 Mac。" }
         if !runtime.isInstalled || runtime.wineRuntimeState != .ready { return "安装 SOLIDWORKS 并完成容器维护后可切换。" }
@@ -27,8 +27,8 @@ struct WineEngineSection: View {
 
     var body: some View {
         Section("SOLIDWORKS 运行时") {
-            if WineEngine.isFEXOnly() {
-                LabeledContent("运行时", value: WineEngine.fex.title)
+            if WineEngine.isFEXOnly() || !WineEngine.includesFEX() {
+                LabeledContent("此版本提供", value: WineEngine.isFEXOnly() ? WineEngine.fex.title : WineEngine.rosetta.title)
             } else {
                 runtimePicker
                 Text(detail).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
