@@ -340,21 +340,42 @@ class PreviewPromotionTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, 'Unsupported'):
                 publisher.preview_source(self.sha, values)
 
-    def test_require_full_swcli_not_daily_or_ambiguous(self):
-        job = dict(name='Lightweight checks', id=12, conclusion='success',
+    def test_upstream_swcli_receipt_must_match_the_exact_native_release(self):
+        values = dict(SWCLI_VERSION='0.4.0', SWCLI_SOURCE_COMMIT=self.sha)
+        proof = dict(repository='YJBeetle/SWCLI', version='0.4.0', tag='v0.4.0', commit=self.sha,
+                     prerelease=False, native_verified=True)
+
+        def check(receipt, *, sha=self.sha, valid_digest=True):
+            data = json.dumps(receipt).encode()
+            asset = dict(name='provenance.json', digest='sha256:' + hashlib.sha256(data).hexdigest())
+            release = dict(tag_name='v0.4.0', draft=False, prerelease=False, assets=[asset])
+            if not valid_digest:
+                asset['digest'] = 'invalid'
+            with (patch.object(publisher, 'api', side_effect=[release, dict(sha=sha)]),
+                  patch.object(publisher.urllib.request, 'urlopen', return_value=io.BytesIO(data))):
+                publisher.verify_swcli_release(values)
+
+        check(proof)
+        for changes in [dict(native_verified=False), dict(commit='b'*40), dict(prerelease=True),
+                        dict(version='0.3.2'), dict(repository='other/SWCLI')]:
+            with self.assertRaises(RuntimeError):
+                check(dict(proof, **changes))
+        with self.assertRaises(RuntimeError):
+            check(proof, sha='b'*40)
+        with self.assertRaises(RuntimeError):
+            check(proof, valid_digest=False)
+
+    def test_release_requires_one_successful_unit_step_without_log_access(self):
+        job = dict(name='Lightweight checks', conclusion='success',
                    steps=[dict(name='Run unit tests', conclusion='success')])
-        with patch.object(publisher.subprocess, 'check_output', return_value=b''), \
-                patch.object(publisher, 'run') as call:
-            for modes in (['full'], ['host'], [], ['full', 'host']):
-                def write_log(args, stdout, timeout):
-                    for mode in modes:
-                        stdout.write(f'2026-12-16T07:09:32Z   MACSW_SWCLI_TESTS: {mode}\n'.encode())
-                call.side_effect = write_log
-                if modes == ['full']:
-                    publisher.require_full_checks([job])
-                else:
-                    with self.assertRaises(RuntimeError):
-                        publisher.require_full_checks([job])
+        with patch.object(publisher, 'run', side_effect=AssertionError('unexpected log download')):
+            publisher.require_unit_checks([job])
+            for jobs in ([], [job, job], [dict(job, conclusion='failure')], [dict(job, steps=[])],
+                         [dict(job, steps=job['steps'] * 2)],
+                         [dict(job, steps=[dict(job['steps'][0], conclusion='skipped')])],
+                         [dict(job, steps=[dict(job['steps'][0], conclusion='failure')])]):
+                with self.assertRaisesRegex(RuntimeError, 'unit checks'):
+                    publisher.require_unit_checks(jobs)
 
     def test_hidden_verification_rejects_other_archive_commit_and_skipped_cleanup(self):
         steps = [dict(name=s, conclusion='success') for s in
@@ -436,10 +457,12 @@ class PreviewPromotionTests(unittest.TestCase):
                     'git/ref/tags/v0.3.0': None, 'releases?per_page=100': []}[route.removeprefix(publisher.ROOT+'/')]
         def collection(route, key):
             if key == 'jobs':
+                checks = dict(name='Lightweight checks', conclusion='success',
+                              steps=[dict(name='Run unit tests', conclusion='success')])
                 if split and '/10/' in route:
-                    return [dict(name='Build & package', conclusion='success', steps=[
+                    return [checks, dict(name='Build & package', conclusion='success', steps=[
                         dict(name='Defer CAD to signed dual-runtime preview', conclusion='success')])]
-                return rows if '/15/' in route else [
+                return rows if '/15/' in route else [checks,
                     dict(name='Build & package', conclusion='success'),
                     dict(name='SOLIDWORKS installation & runtime (visible-smoke)', conclusion='success',
                          steps=[dict(name='Lightweight visible SOLIDWORKS smoke', conclusion='success')])]
@@ -451,7 +474,7 @@ class PreviewPromotionTests(unittest.TestCase):
         for name, result in [('fetch_artifact', None), ('candidate_source', (self.sha, None)),
                              ('unpack_candidate', archive), ('preview_source', None),
                              ('validate_candidate', (proof, 'id')), ('validate_dual_runtime', None),
-                             ('verify_preview_evidence', None), ('require_full_checks', None)]:
+                             ('verify_preview_evidence', None), ('verify_swcli_release', None)]:
             self.enterContext(patch.object(publisher, name, return_value=result))
         self.enterContext(patch.object(publisher.signing.policy, 'source_versions', return_value=metadata))
         self.enterContext(patch.object(publisher.signing.policy, 'git', return_value='test'))

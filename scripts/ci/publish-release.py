@@ -424,24 +424,38 @@ def preview_source(sha, values):
         raise RuntimeError('Preview SWCLI source pin mismatch')
 
 
-def require_full_checks(jobs):
+def verify_swcli_release(values):
+    """Reuse the upstream native release receipt for the exact SWCLI gitlink."""
+    version = values['SWCLI_VERSION']
+    pin = values['SWCLI_SOURCE_COMMIT']
+    if not re.fullmatch(r'[0-9]+[.][0-9]+[.][0-9]+', version) or not re.fullmatch('[0-9a-f]{40}', pin):
+        raise RuntimeError('Expected a pinned stable SWCLI version')
+    tag = 'v' + version
+    repo = 'YJBeetle/SWCLI'
+    release = api(f'repos/{repo}/releases/tags/{tag}')
+    assets = [asset for asset in release['assets'] if asset['name'] == 'provenance.json']
+    if (release['tag_name'] != tag or release['draft'] or release['prerelease'] or len(assets) != 1
+            or api(f'repos/{repo}/commits/{tag}')['sha'] != pin):
+        raise RuntimeError('SWCLI release does not match the pinned source')
+    url = f'https://github.com/{repo}/releases/download/{tag}/provenance.json'
+    with urllib.request.urlopen(url, timeout=60) as response:
+        data = response.read(1024 * 1024)
+    if assets[0].get('digest') != 'sha256:' + hashlib.sha256(data).hexdigest():
+        raise RuntimeError('SWCLI release receipt digest mismatch')
+    proof = json.loads(data)
+    if (proof.get('repository') != repo or proof.get('tag') != tag or proof.get('version') != version
+            or proof.get('commit') != pin or proof.get('prerelease') is not False
+            or proof.get('native_verified') is not True):
+        raise RuntimeError('Missing matching SWCLI native verification')
+
+
+def require_unit_checks(jobs):
+    # Both supported modes include host checks. The pinned workflow rejects
+    # unknown modes. Job step results remain available after logs expire.
     checks = [j for j in jobs if j['name'] == 'Lightweight checks']
     if (len(checks) != 1 or checks[0]['conclusion'] != 'success' or
-            [s['conclusion'] for s in checks[0]['steps'] if s['name'] == 'Run unit tests'] != ['success']):
+            [s['conclusion'] for s in checks[0].get('steps', []) if s['name'] == 'Run unit tests'] != ['success']):
         raise RuntimeError('Missing successful unit checks')
-    # The original dispatch API does not return its inputs. Check the runner
-    # environment header for this job only, without printing or retaining logs.
-    with tempfile.TemporaryFile() as log:
-        # New gh versions reject ANSI-formatted logs even on file descriptors.
-        args = ['gh', 'api', f"{ROOT}/actions/jobs/{checks[0]['id']}/logs"]
-        if b'--allow-escape-sequences' in subprocess.check_output(['gh', 'api', '--help']):
-            args.append('--allow-escape-sequences')
-        run(args, stdout=log, timeout=120)
-        log.seek(0)
-        modes = [line.split()[-1] for line in log
-                 if re.fullmatch(rb'\S+\s+MACSW_SWCLI_TESTS: (full|host)\s*', line)]
-    if modes != [b'full']:
-        raise RuntimeError('Cannot prove full SWCLI checks; use a full candidate build')
 
 
 def verify_preview_evidence(output, signing_id, sha, proof):
@@ -641,6 +655,8 @@ def publish(signing_run_id, output, *, prepare_preview=False, preview_check_run_
         raise RuntimeError("Expected an original tag push")
     profiles = signing.policy.release_profiles(values, sha) if release_tag else ()
     build_jobs = collection(f'{ROOT}/actions/runs/{build_id}/jobs', 'jobs')
+    require_unit_checks(build_jobs)
+    verify_swcli_release(values)
     deferred = split or provenance['runtime_verification']['result'] == 'signed-dual-cad-passed'
     if deferred != signing.deferred_preview(build_jobs) or (deferred and build.get('event') != 'workflow_dispatch'):
         raise RuntimeError('Signed CAD evidence does not match original build mode')
@@ -658,7 +674,6 @@ def publish(signing_run_id, output, *, prepare_preview=False, preview_check_run_
     if original['id'] != provenance['artifact_id'] or original['digest'] != provenance['artifact_digest']:
         raise RuntimeError('Signing provenance refers to another build artifact')
     if preview:
-        require_full_checks(build_jobs)
         if (build['event'] != 'workflow_dispatch' or build.get('run_attempt') != 1
                 or record.get('run_attempt') != 1
                 or provenance['app_archive'] != f"build/archive/MacSW-{values['APP_VERSION']}-macOS.zip"
