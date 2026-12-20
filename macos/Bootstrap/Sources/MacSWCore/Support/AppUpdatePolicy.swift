@@ -11,16 +11,26 @@ public enum AppUpdatePolicy {
         let root = WineRuntimeService.root(prefix: prefix)
         let receipt = root.appendingPathComponent("receipt.json")
         let files = FileManager.default
-        guard !files.fileExists(atPath: root.appendingPathComponent("pending.json").path) else { return nil }
+        let pending = root.appendingPathComponent("pending.json")
+        let marker = prefix.appendingPathComponent(".macsw-wine-prefix-id")
+        let drive = prefix.appendingPathComponent("drive_c")
+        guard ![root, pending, receipt, marker].contains(where: {
+            (try? files.destinationOfSymbolicLink(atPath: $0.path)) != nil
+        }), !files.fileExists(atPath: pending.path) else { return nil }
         let engine: WineEngine
         if files.fileExists(atPath: receipt.path) {
-            guard let data = try? Data(contentsOf: receipt),
+            var directory: ObjCBool = false
+            guard files.fileExists(atPath: drive.path, isDirectory: &directory), directory.boolValue,
+                  let id = try? String(contentsOf: marker, encoding: .utf8)
+                    .trimmingCharacters(in: .whitespacesAndNewlines), !id.isEmpty,
+                  let data = try? Data(contentsOf: receipt),
                   let record = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  record["prefix_id"] as? String == id,
                   let selected = WineEngine.recorded(in: record),
                   record["installation_pending"] as? Bool != true else { return nil }
             engine = selected
         } else {
-            guard !files.fileExists(atPath: prefix.appendingPathComponent("drive_c").path) else { return nil }
+            guard !files.fileExists(atPath: drive.path), !files.fileExists(atPath: marker.path) else { return nil }
             engine = .rosetta
         }
         guard engine != .fex || supportsFEX else { return nil }
