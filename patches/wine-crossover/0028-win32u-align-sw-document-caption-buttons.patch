@@ -1,9 +1,9 @@
 --- a/dlls/win32u/defwnd.c
 +++ b/dlls/win32u/defwnd.c
-@@ -1343,7 +1343,105 @@
+@@ -1343,7 +1343,124 @@
      return TRUE;
  }
- 
+
 -static BOOL draw_frame_caption( HDC dc, RECT *r, UINT flags )
 +/* SW paints the two document navigation buttons itself. Keep the normal
 + * non-client rectangles for input and adjust only the adjacent glyphs. */
@@ -56,6 +56,12 @@
 +    return NtGdiGradientFill( dc, v, 2, &mesh, 1, GRADIENT_FILL_RECT_V );
 +}
 +
++/* Per-window bits above WIN_HAS_IME_WIN in ntuser_private.h. */
++#define SW_HOT_MIN   0x0100
++#define SW_HOT_MAX   0x0200
++#define SW_HOT_CLOSE 0x0400
++#define SW_HOT_MASK  (SW_HOT_MIN | SW_HOT_MAX | SW_HOT_CLOSE)
++
 +static BOOL draw_sw_caption_face( HDC dc, const RECT *r, UINT flags, BOOL active )
 +{
 +    int x = r->left, y = r->top, w = r->right - x, h = r->bottom - y;
@@ -73,6 +79,16 @@
 +        RGB(233,163,146), RGB(224,144,126), RGB(172,60,40), RGB(196,73,46),
 +        RGB(196,73,46), RGB(224,124,86)
 +    };
++    static const COLORREF hot[] = {
++        RGB(46,84,118), RGB(29,87,113), RGB(223,247,255), RGB(115,221,255),
++        RGB(189,224,243), RGB(120,182,217), RGB(33,106,164), RGB(11,143,197),
++        RGB(11,143,197), RGB(59,228,250)
++    };
++    static const COLORREF hot_close[] = {
++        RGB(116,47,37), RGB(109,43,25), RGB(255,225,205), RGB(255,191,116),
++        RGB(255,174,148), RGB(252,117,91), RGB(207,34,9), RGB(239,87,10),
++        RGB(239,87,10), RGB(255,193,61)
++    };
 +    /* Inactive SW document buttons share a continuous pale face, including
 +     * Close. This is window activation, independent of DFCS_INACTIVE. */
 +    static const COLORREF inactive[] = {
@@ -82,6 +98,9 @@
 +    };
 +    const COLORREF *palette = !active ? inactive : ((flags & 0xf) == DFCS_CAPTIONCLOSE ? close : colors);
 +    int i, edge, shade = flags & DFCS_PUSHED ? 30 : 0;
++
++    if (active && (flags & DFCS_HOT) && !(flags & (DFCS_PUSHED | DFCS_INACTIVE)))
++        palette = (flags & 0xf) == DFCS_CAPTIONCLOSE ? hot_close : hot;
 +
 +    /* Match the outer edge, inner highlight and split blue face of SW's
 +     * navigation controls. Keep the original hit rectangle unchanged. */
@@ -107,10 +126,10 @@
  {
      RECT rect;
      int small_diam = make_square_rect( r, &rect ) - 2;
-@@ -1359,7 +1457,21 @@
- 
+@@ -1359,7 +1476,21 @@
+
      static const WCHAR marlettW[] = {'M','a','r','l','e','t','t',0};
- 
+
 -    draw_push_button( dc, r, flags & 0xff00 );
 +    BOOL themed = sw_document_caption( hwnd ) &&
 +        draw_sw_caption_face( dc, r, flags, win_get_flags( hwnd ) & WIN_NCACTIVATED );
@@ -127,13 +146,13 @@
 +        }
 +    }
 +    else draw_push_button( dc, r, flags & 0xff00 );
- 
+
      switch (flags & 0xf)
      {
-@@ -1385,6 +1497,14 @@
+@@ -1385,6 +1516,14 @@
      prev_font = NtGdiSelectFont( dc, font );
      NtGdiGetTextExtentExW( dc, str, 1, 0, NULL, NULL, &size, 0 );
- 
+
 +    if (themed && !(flags & DFCS_INACTIVE))
 +    {
 +        int dx, dy;
@@ -145,7 +164,7 @@
      if (flags & DFCS_INACTIVE)
      {
          NtGdiGetAndSetDCDword( dc, NtGdiSetTextColor, get_sys_color(COLOR_BTNHIGHLIGHT), NULL );
-@@ -1491,6 +1611,8 @@
+@@ -1491,6 +1630,8 @@
  static void draw_close_button( HWND hwnd, HDC hdc, BOOL down, BOOL grayed )
  {
      RECT rect;
@@ -154,7 +173,7 @@
      DWORD style = get_window_long( hwnd, GWL_STYLE );
      DWORD ex_style = get_window_long( hwnd, GWL_EXSTYLE );
      UINT flags = DFCS_CAPTIONCLOSE;
-@@ -1513,7 +1635,7 @@
+@@ -1513,7 +1654,7 @@
      }
      else
      {
@@ -163,14 +182,15 @@
          rect.bottom = rect.top + get_system_metrics( SM_CYSIZE ) - 2;
          rect.top += 2;
          rect.right -= 2;
-@@ -1521,12 +1643,14 @@
- 
+@@ -1521,12 +1662,15 @@
+
      if (down) flags |= DFCS_PUSHED;
      if (grayed) flags |= DFCS_INACTIVE;
 -    draw_frame_caption( hdc, &rect, flags );
++    if (sw && (win_get_flags( hwnd ) & SW_HOT_CLOSE)) flags |= DFCS_HOT;
 +    draw_frame_caption( hwnd, hdc, &rect, flags );
  }
- 
+
  static void draw_max_button( HWND hwnd, HDC hdc, BOOL down, BOOL grayed )
  {
      RECT rect;
@@ -179,9 +199,9 @@
      UINT flags;
      DWORD style = get_window_long( hwnd, GWL_STYLE );
      DWORD ex_style = get_window_long( hwnd, GWL_EXSTYLE );
-@@ -1537,19 +1661,21 @@
+@@ -1537,19 +1681,22 @@
      flags = (style & WS_MAXIMIZE) ? DFCS_CAPTIONRESTORE : DFCS_CAPTIONMAX;
- 
+
      get_inside_rect( hwnd, COORDS_WINDOW, &rect, style, ex_style );
 -    if (style & WS_SYSMENU) rect.right -= get_system_metrics( SM_CXSIZE );
 -    rect.left = rect.right - get_system_metrics( SM_CXSIZE );
@@ -193,9 +213,10 @@
      if (down) flags |= DFCS_PUSHED;
      if (grayed) flags |= DFCS_INACTIVE;
 -    draw_frame_caption( hdc, &rect, flags );
++    if (sw && (win_get_flags( hwnd ) & SW_HOT_MAX)) flags |= DFCS_HOT;
 +    draw_frame_caption( hwnd, hdc, &rect, flags );
  }
- 
+
  static void draw_min_button( HWND hwnd, HDC hdc, BOOL down, BOOL grayed )
  {
      RECT rect;
@@ -204,8 +225,8 @@
      UINT flags;
      DWORD style = get_window_long( hwnd, GWL_STYLE );
      DWORD ex_style = get_window_long( hwnd, GWL_EXSTYLE );
-@@ -1561,16 +1687,16 @@
- 
+@@ -1561,16 +1708,17 @@
+
      get_inside_rect( hwnd, COORDS_WINDOW, &rect, style, ex_style );
      if (style & WS_SYSMENU)
 -        rect.right -= get_system_metrics( SM_CXSIZE );
@@ -221,48 +242,49 @@
      if (down) flags |= DFCS_PUSHED;
      if (grayed) flags |= DFCS_INACTIVE;
 -    draw_frame_caption( hdc, &rect, flags );
++    if (sw && (win_get_flags( hwnd ) & SW_HOT_MIN)) flags |= DFCS_HOT;
 +    draw_frame_caption( hwnd, hdc, &rect, flags );
  }
- 
+
  static void draw_nc_caption( HDC hdc, RECT *rect, HWND hwnd, DWORD  style,
-@@ -1582,6 +1708,7 @@
+@@ -1582,6 +1730,7 @@
      HMENU sys_menu;
      BOOL gradient = FALSE;
      UINT pen_color = COLOR_3DFACE;
 +    BOOL sw = sw_document_caption( hwnd );
      int len;
- 
+
      if ((ex_style & (WS_EX_STATICEDGE|WS_EX_CLIENTEDGE|WS_EX_DLGMODALFRAME)) == WS_EX_STATICEDGE)
-@@ -1593,7 +1720,8 @@
+@@ -1593,7 +1742,8 @@
      r.bottom--;
- 
+
      NtUserSystemParametersInfo( SPI_GETGRADIENTCAPTIONS, 0, &gradient, 0 );
 -    draw_caption_bar( hdc, &r, style, active, gradient );
 +    if (!sw || !draw_sw_bar( hdc, &r, active ))
 +        draw_caption_bar( hdc, &r, style, active, gradient );
- 
+
      if ((style & WS_SYSMENU) && !(ex_style & WS_EX_TOOLWINDOW))
      {
-@@ -1612,15 +1740,15 @@
+@@ -1612,15 +1762,15 @@
          /* Draw a grayed close button if disabled or if SC_CLOSE is not there */
          draw_close_button( hwnd, hdc, FALSE,
                             (state & (MF_DISABLED | MF_GRAYED)) || (state == 0xFFFFFFFF) );
 -        r.right -= get_system_metrics( SM_CYCAPTION ) - 1;
 +        r.right -= sw ? sw_button_width() : get_system_metrics( SM_CYCAPTION ) - 1;
- 
+
          if ((style & WS_MAXIMIZEBOX) || (style & WS_MINIMIZEBOX))
          {
              draw_max_button( hwnd, hdc, FALSE, !(style & WS_MAXIMIZEBOX) );
 -            r.right -= get_system_metrics( SM_CXSIZE ) + 1;
 +            r.right -= sw ? sw_button_width() : get_system_metrics( SM_CXSIZE ) + 1;
- 
+
              draw_min_button( hwnd, hdc, FALSE, !(style & WS_MINIMIZEBOX) );
 -            r.right -= get_system_metrics( SM_CXSIZE ) + 1;
 +            r.right -= sw ? sw_button_width() : get_system_metrics( SM_CXSIZE ) + 1;
          }
      }
- 
-@@ -1636,7 +1764,9 @@
+
+@@ -1636,7 +1786,9 @@
          else
              hFont = NtGdiHfontCreate( &nclm.lfCaptionFont, sizeof(nclm.lfCaptionFont), 0, 0, NULL );
          hOldFont = NtGdiSelectFont( hdc, hFont );
@@ -273,10 +295,19 @@
              NtGdiGetAndSetDCDword( hdc, NtGdiSetTextColor, get_sys_color( COLOR_CAPTIONTEXT ), NULL );
          else
              NtGdiGetAndSetDCDword( hdc, NtGdiSetTextColor, get_sys_color( COLOR_INACTIVECAPTIONTEXT ), NULL );
-@@ -2056,6 +2186,15 @@
+@@ -1870,7 +2022,7 @@
+      * attempt to minimize redrawings lead to a not restored caption.
+      */
+     if (wparam) win_set_flags( hwnd, WIN_NCACTIVATED, 0 );
+-    else win_set_flags( hwnd, 0, WIN_NCACTIVATED );
++    else win_set_flags( hwnd, 0, WIN_NCACTIVATED | SW_HOT_MASK );
+
+     /* This isn't documented but is reproducible in at least XP SP2 and
+      * Outlook 2007 depends on it
+@@ -2056,6 +2208,15 @@
                      if (pt.x < rects.window.left) return HTSYSMENU;
                  }
- 
+
 +                if (sw_document_caption( hwnd ))
 +                {
 +                    int pos = rects.window.right - pt.x, width = sw_button_width();
@@ -289,3 +320,90 @@
                  /* Check close button */
                  if (style & WS_SYSMENU)
                  {
+@@ -2388,6 +2549,57 @@
+     return get_sys_color_brush( COLOR_WINDOW );
+ }
+
++static void update_sw_caption_hover( HWND hwnd, WPARAM hit )
++{
++    UINT flags = win_get_flags( hwnd ), old = flags & SW_HOT_MASK, next = 0;
++    DWORD style;
++    HDC dc;
++
++    if (flags & WIN_NCACTIVATED)
++    {
++        if (hit == HTMINBUTTON) next = SW_HOT_MIN;
++        if (hit == HTMAXBUTTON) next = SW_HOT_MAX;
++        if (hit == HTCLOSE) next = SW_HOT_CLOSE;
++    }
++    if (old == next) return;
++    if (!sw_document_caption( hwnd ))
++    {
++        if (old) win_set_flags( hwnd, 0, SW_HOT_MASK );
++        return;
++    }
++    if (!old && next)
++    {
++        TRACKMOUSEEVENT event = { sizeof(event), TME_LEAVE | TME_NONCLIENT, hwnd, 0 };
++        TRACKMOUSEEVENT current = { sizeof(current), TME_QUERY };
++        /* Wine tracks a single request per thread. Preserve an existing
++         * NC hover request on this window, including its timeout. */
++        if (!NtUserTrackMouseEvent( &current )) return;
++        if (current.hwndTrack == hwnd && (current.dwFlags & TME_NONCLIENT))
++        {
++            event.dwFlags |= current.dwFlags & TME_HOVER;
++            event.dwHoverTime = current.dwHoverTime;
++        }
++        if (current.hwndTrack != hwnd || !(current.dwFlags & TME_NONCLIENT) ||
++            !(current.dwFlags & TME_LEAVE))
++            if (!NtUserTrackMouseEvent( &event )) return;
++    }
++    if (!(dc = NtUserGetWindowDC( hwnd )))
++    {
++        if (!next) win_set_flags( hwnd, 0, SW_HOT_MASK );
++        return;
++    }
++    win_set_flags( hwnd, next, SW_HOT_MASK );
++    style = get_window_long( hwnd, GWL_STYLE );
++    if ((old | next) & SW_HOT_MIN) draw_min_button( hwnd, dc, FALSE, !(style & WS_MINIMIZEBOX) );
++    if ((old | next) & SW_HOT_MAX) draw_max_button( hwnd, dc, FALSE, !(style & WS_MAXIMIZEBOX) );
++    if ((old | next) & SW_HOT_CLOSE)
++    {
++        UINT state = get_menu_state( NtUserGetSystemMenu( hwnd, FALSE ), SC_CLOSE, MF_BYCOMMAND );
++        draw_close_button( hwnd, dc, FALSE, state & (MF_DISABLED | MF_GRAYED) );
++    }
++    NtUserReleaseDC( hwnd, dc );
++}
++
+ static LRESULT handle_nc_mouse_move( HWND hwnd, WPARAM wparam, LPARAM lparam )
+ {
+     RECT rect;
+@@ -2478,6 +2690,7 @@
+         return handle_nc_activate( hwnd, wparam, lparam );
+
+     case WM_NCLBUTTONDOWN:
++        update_sw_caption_hover( hwnd, 0 );
+         return handle_nc_lbutton_down( hwnd, wparam, lparam );
+
+     case WM_NCRBUTTONDOWN:
+@@ -2490,10 +2703,12 @@
+         return handle_nc_button_dbl_click( hwnd, wparam, lparam );
+
+     case WM_NCMOUSEMOVE:
++        update_sw_caption_hover( hwnd, wparam );
+         result = handle_nc_mouse_move( hwnd, wparam, lparam );
+         break;
+
+     case WM_NCMOUSELEAVE:
++        update_sw_caption_hover( hwnd, 0 );
+         result = handle_nc_mouse_leave( hwnd );
+         break;
+
+@@ -2640,6 +2855,7 @@
+         break;
+
+     case WM_CANCELMODE:
++        update_sw_caption_hover( hwnd, 0 );
+         menu_sys_key = 0;
+         end_menu( hwnd );
+         if (get_capture() == hwnd) NtUserReleaseCapture();

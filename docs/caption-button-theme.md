@@ -211,3 +211,25 @@ Windows 蓝色皮肤，不能描述为原生 macOS 控件或已经实现了 macO
 
 源码、主题文件、加载日志、结果 JSON 和实际窗口截图留在上述临时目录，未打包进产品。
 临时路径仅便于本机复核，不作为长期可获取的仓库附件。
+
+## 文档窗口按钮悬停
+
+SOLIDWORKS 2025 SP5 的 sldappu.dll 中，swDocumentCaptionButton 的
+paintButtonWithRect 根据状态选取不同的图像偏移，调用 swCM_LoadPNGFromResource
+和 swCM_DrawImageByIndex。这里仅用左侧导航键和 Windows 截图作外观参考，不分发其资源。
+
+0028 在激活的文档窗口中跟踪非客户区鼠标移动和离开，最小化、最大化或还原按钮
+悬停时下半部为蓝色，关闭按钮为橙红色。移到相邻按钮只重绘新旧两枚。
+回归时从左侧导航键依次滑过右侧三键，再直接移出窗口，确认高亮跟随且不残留。
+另测按住拖出、失焦、禁用和关闭主题，确保不覆盖原有状态。
+
+在已应用补丁的 Wine 源码和对应的配置输出目录上运行以下命令。
+
+```sh
+python3 scripts/diagnostics/verify_caption_hover.py "$WINE_SOURCE" "$WINE_BUILD"
+```
+
+探针直接编译 0028 的绘制和鼠标状态处理函数，模拟 GDI 和鼠标跟踪。
+它比较 96 至 288 DPI 下 288 组普通与悬停渐变参数，覆盖禁用、按下、失焦和还原按钮。
+另检查跨按钮移动、离开、跟踪失败、绘图上下文不可用和已有悬停通知的保留。
+消息是否由真实 SOLIDWORKS 窗口转交给 Wine、实际像素和鼠标命中区域仍需实机检查。
