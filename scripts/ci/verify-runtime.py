@@ -1299,6 +1299,27 @@ class RuntimeGate:
                 raise RuntimeError("SOLIDWORKS survived daemon shutdown")
             time.sleep(0.3)
 
+    def check_signed_toolbox(self, host):
+        self.phase("visible.toolbox")
+        self.same_host(host)
+        output = self.cwd / "visible/toolbox"
+        output.mkdir(parents=True, exist_ok=True)
+        script = next(path for path in shared_gates() if path.name == "verify-toolbox.py")
+        self.command([sys.executable, script, "--output-dir", output,
+                      "--cli-command", self.cli, "--endpoint", self.env["SWCLI_ENDPOINT"],
+                      "--request-timeout", str(REQUEST_TIMEOUT_SECONDS),
+                      "--wine-prefix", self.prefix, "--require-toolbox"], timeout=self.timeouts["toolbox"])
+        proof = runtime_record(output / "toolbox.json", "Signed Toolbox")
+        sample = proof.get("sample") or {}
+        if (proof.get("completed") is not True or proof.get("outcome") != "passed"
+                or proof.get("native_test") != "passed" or proof.get("cleanup_errors") != []
+                or proof.get("evidence_errors") != [] or not sample.get("sha256_before")
+                or sample["sha256_before"] != sample.get("sha256_after")):
+            raise RuntimeError("Signed Toolbox sample verification failed")
+        self.same_host(host)
+        self.record["coverage"]["visible"] += "-and-toolbox"
+        print("Signed Toolbox sample passed (read-only, unchanged, same host)", flush=True)
+
     def run_visible(self):
         script = shared_visible_gate()
         sample, = modeling_samples(self.prefix, part_only=True)
@@ -1316,6 +1337,8 @@ class RuntimeGate:
             if self.profile == "visible-release":
                 self.check_release_model("visible", host)
                 self.record["coverage"]["visible"] += "-and-read-only-open"
+            if self.architecture and os.environ.get("MACSW_STANDALONE_PREVIEW") == "true":
+                self.check_signed_toolbox(host)
             self.phase("visible.visible-smoke")
             with HostMetrics(self, "visible"):
                 self.capture_sw_window("visible", "start")

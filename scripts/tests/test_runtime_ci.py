@@ -1434,6 +1434,23 @@ class RuntimeAdapterTests(unittest.TestCase):
         self.assertEqual(gate.record["full_acceptance_eligible"], diagnostic_set is None)
         self.assertEqual(gate.record["budgets_seconds"]["test_set"], ci.SET_TIMEOUT_SECONDS["full"])
 
+    def test_signed_toolbox_requires_native_open_and_unchanged_sample(self):
+        gate = ci.RuntimeGate(self.app, self.root / "evidence", profile="visible-release")
+        gate.record["coverage"] = {"visible": "release"}
+        proof = {"completed": True, "outcome": "passed", "native_test": "passed",
+                 "cleanup_errors": [], "evidence_errors": [],
+                 "sample": {"sha256_before": "a", "sha256_after": "a"}}
+        with patch.object(gate, "command") as command, patch.object(gate, "same_host") as same, \
+                patch.object(ci, "runtime_record", return_value=proof):
+            gate.check_signed_toolbox({"process_id": 1})
+            self.assertEqual(same.call_count, 2)
+            self.assertIn("--require-toolbox", command.call_args.args[0])
+            self.assertNotIn("--inventory-only", command.call_args.args[0])
+            for key, value in (("native_test", "not-run"), ("outcome", "skipped"),
+                               ("sample", {"sha256_before": "a", "sha256_after": "b"})):
+                with patch.dict(proof, {key: value}), self.assertRaises(RuntimeError):
+                    gate.check_signed_toolbox({"process_id": 1})
+
     def test_visible_release_models_before_smoke_stops_same_daemon(self):
         gate = ci.RuntimeGate(self.app, self.root / "evidence", profile="visible-release")
         self.install_modeling_samples(gate.prefix)
