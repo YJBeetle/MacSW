@@ -20,6 +20,23 @@ final class SolidWorksResourceMonitorServiceTests: XCTestCase {
         AppPaths.invalidateInstallationState()
     }
 
+    func testInstallRepairAndManualRestore() throws {
+        try service.applyInstallationDefault(paths: paths)
+        for version in ["initial", "repair"] {
+            try Data(version.utf8).write(to: executable)
+            try service.applyInstallationDefault(paths: paths)
+            XCTAssertEqual(service.state(paths: paths), .disabled)
+        }
+        try service.setUserPreference(disabled: false, paths: paths)
+        XCTAssertEqual(try Data(contentsOf: executable), Data("repair".utf8))
+        try service.applyInstallationDefault(paths: paths)
+        XCTAssertEqual(service.state(paths: paths), .enabled)
+        try service.setUserPreference(disabled: true, paths: paths)
+        try Data().write(to: executable)
+        try service.applyInstallationDefault(paths: paths)
+        XCTAssertEqual(service.state(paths: paths), .disabled)
+    }
+
     func testDisableAndRestoreRenameExecutable() throws {
         try Data().write(to: executable)
 

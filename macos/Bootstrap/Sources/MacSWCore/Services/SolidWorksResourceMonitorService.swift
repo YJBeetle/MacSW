@@ -54,6 +54,28 @@ public struct SolidWorksResourceMonitorService {
         }
     }
 
+    /// A repair can put a new exe next to a disabled copy. Keep explicit opt-in
+    /// across installs without enabling a crashing component by default.
+    public func applyInstallationDefault(paths: AppPaths) throws {
+        guard state(paths: paths) == .enabled,
+              !fileManager.fileExists(atPath: optIn(paths).path) else { return }
+        try setDisabled(true, paths: paths)
+    }
+
+    public func setUserPreference(disabled: Bool, paths: AppPaths) throws {
+        try setDisabled(disabled, paths: paths)
+        let marker = optIn(paths)
+        if disabled {
+            if fileManager.fileExists(atPath: marker.path) { try fileManager.removeItem(at: marker) }
+        } else {
+            try Data().write(to: marker, options: .atomic)
+        }
+    }
+
+    private func optIn(_ paths: AppPaths) -> URL {
+        paths.appSupportDirectory.appendingPathComponent("resource-monitor-enabled")
+    }
+
     private func locations(paths: AppPaths) -> (executable: URL, disabled: URL) {
         let directory = paths.solidWorksExecutable.deletingLastPathComponent()
         return (

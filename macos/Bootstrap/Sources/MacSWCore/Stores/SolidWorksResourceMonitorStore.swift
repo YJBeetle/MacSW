@@ -33,7 +33,7 @@ public final class SolidWorksResourceMonitorStore: ObservableObject {
 
     public func setDisabled(_ disabled: Bool) {
         do {
-            try service.setDisabled(disabled, paths: paths)
+            try service.setUserPreference(disabled: disabled, paths: paths)
             refresh()
             statusMessage = disabled
                 ? "已禁用；下次启动 SOLIDWORKS 生效。"

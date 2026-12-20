@@ -677,6 +677,7 @@ public final class BootstrapStore: ObservableObject {
             try await validateInstalledRuntime()
             _ = try await WineRuntimeService.perform(request.engine == .fex ? "finish-fex-install" : "baseline",
                                                      prefix: paths.bottle)
+            try SolidWorksResourceMonitorService().applyInstallationDefault(paths: paths)
             try writeInstallationReceipt()
             report(.validation, .completed, "主程序、SldWorks.Application COM 注册与主题库校验通过")
             state = .completed
