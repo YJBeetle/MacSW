@@ -17,6 +17,10 @@ import tempfile
 import urllib.request
 import xml.etree.ElementTree as ET
 import zipfile
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import distribution_channel as channels
 
 SPARKLE_URL = 'https://github.com/sparkle-project/Sparkle/releases/download/2.10.0/Sparkle-for-Swift-Package-Manager.zip'
 SPARKLE_SHA256 = '17e28312b8e18ab7cdbbe09a6fb28cc55a5479ec6c371dbc07cdecd2a14fd959'
@@ -33,7 +37,7 @@ def create_feed(info, filename, length, signature, release_notes):
     build = info['CFBundleVersion']
     if (not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', version) or
             not re.fullmatch(r'[1-9][0-9]*', build) or
-            filename != f'MacSW-{version}-macOS-signed.zip' or length <= 0 or
+            filename != channels.archive(info) or length <= 0 or
             len(base64.b64decode(signature, validate=True)) != 64):
         raise ValueError('Invalid stable update metadata')
     release = f'https://github.com/{REPOSITORY}/releases/tag/v{version}'
@@ -114,9 +118,13 @@ def prepare(output):
     notes = (RELEASE_NOTES / f'v{version}.md').read_text(encoding='utf-8')
     if not notes.strip():
         raise ValueError('Release notes must not be empty')
+    if channels.channel(info) != "standard":
+        channels.check_feed(info)
+    if archive.name != channels.archive(info):
+        raise ValueError("Archive and update channel disagree")
     secret = os.environ.get('SPARKLE_PRIVATE_KEY', '').strip()
     signature = sign_update(archive, info['SUPublicEDKey'], secret)
-    (output / 'appcast.xml').write_bytes(create_feed(info, archive.name, archive.stat().st_size, signature, notes))
+    (output / channels.feed(info)).write_bytes(create_feed(info, archive.name, archive.stat().st_size, signature, notes))
     print('Stable update feed generated for the final notarized ZIP; not published.')
 
 if __name__ == '__main__':

@@ -19,6 +19,7 @@ PROJECT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT / "scripts"))
 sys.path.insert(0, str(PROJECT / "scripts/swcli"))
 import wine_runtime
+import distribution_channel as channel
 import wine_fex
 import swcli_runtime
 
@@ -253,18 +254,17 @@ def verify_payload(app):
     if (app / SPARKLE_ROOT).exists():
         import base64
         info = plistlib.loads((contents / "Info.plist").read_bytes())
-        if fex_only:
-            if (info.get("LSMinimumSystemVersion") != "27.0"
-                    or "SUFeedURL" in info or "SUPublicEDKey" in info
-                    or info.get("SUEnableAutomaticChecks") is not False
-                    or info.get("SUAllowsAutomaticUpdates") is not False):
-                raise RuntimeError("FEX-only builds require macOS 27 and must omit the shared update feed")
-            return
+        try:
+            channel.check_feed(info)
+            if channel.channel(info) == "rosetta" and wine_fex.bundled(app):
+                raise ValueError("Unexpected second runtime")
+        except ValueError as error:
+            raise RuntimeError("Invalid distribution update channel") from error
         try:
             key = base64.b64decode(info.get("SUPublicEDKey", ""), validate=True)
         except ValueError:
             key = b''
-        if len(key) != 32 or info.get("SUFeedURL") != 'https://github.com/YJBeetle/MacSW/releases/latest/download/appcast.xml':
+        if len(key) != 32:
             raise RuntimeError("Distribution requires the reviewed Sparkle feed and a valid EdDSA public key")
         if info.get('SUAllowsAutomaticUpdates') is not False:
             raise RuntimeError("Unattended update installation is not allowed for the Wine runtime")
@@ -283,26 +283,37 @@ def refresh_signed_hashes(app):
     wine_fex.refresh_signed_hashes(app)
 
 
-def stage_fex_only(app):
+def stage_single_runtime(app, variant):
+    if variant not in ("rosetta", "fex"):
+        raise ValueError("Expected a single Wine runtime")
+    inventory(app)
     contents = app / "Contents"
     if not wine_fex.bundled(app) or wine_runtime.is_fex_only(contents):
-        raise RuntimeError("FEX-only staging requires an unmodified dual-runtime bundle")
+        raise RuntimeError("Single-runtime staging requires an unmodified dual-runtime bundle")
     if (contents / "_CodeSignature").exists() or (app / wine_fex.ROOT / wine_fex.PROFILE).exists():
-        raise RuntimeError("FEX-only staging requires an unsigned bundle")
+        raise RuntimeError("Single-runtime staging requires an unsigned bundle")
     verify_payload(app)
-    values = wine_runtime.identity(contents)
-    shared = contents / "Resources/ManagedCOM"
-    shared.mkdir()
-    for key, name in wine_runtime.MANAGED_COM_FILES.items():
-        shutil.copyfile(wine_runtime.managed_com_file(contents, values, key), shared / name)
-    (app / WINE_ALIAS).unlink()
-    shutil.rmtree(app / WINE_ROOT)
+    if variant == "rosetta":
+        shutil.rmtree(app / wine_fex.ROOT)
+        path = wine_fex.manifest_for(app)
+        manifest = plistlib.loads(path.read_bytes())
+        path.write_bytes(plistlib.dumps({k: v for k, v in manifest.items() if not k.startswith("FEX")}))
+    else:
+        values = wine_runtime.identity(contents)
+        shared = contents / "Resources/ManagedCOM"
+        shared.mkdir()
+        for key, name in wine_runtime.MANAGED_COM_FILES.items():
+            shutil.copyfile(wine_runtime.managed_com_file(contents, values, key), shared / name)
+        (app / WINE_ALIAS).unlink()
+        shutil.rmtree(app / WINE_ROOT)
     info_path = contents / "Info.plist"
     info = plistlib.loads(info_path.read_bytes())
-    info.update(MacSWWineVariant="fex", LSMinimumSystemVersion="27.0",
-                SUEnableAutomaticChecks=False, SUAllowsAutomaticUpdates=False)
-    for key in ("SUFeedURL", "SUPublicEDKey"):
-        info.pop(key, None)
+    info["MacSWWineVariant"] = variant
+    if variant == "fex":
+        info["LSMinimumSystemVersion"] = "27.0"
+    info["SUFeedURL"] = channel.BASE + channel.feed(info)
+    info["SUEnableAutomaticChecks"] = False
+    info["SUAllowsAutomaticUpdates"] = False
     info_path.write_bytes(plistlib.dumps(info))
     inventory(app)
     verify_payload(app)
@@ -449,7 +460,7 @@ def sign_entries(app, entries, identity, team, keychain, entitlement_dir, fex_en
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("operation", choices=("inventory", "check-payload", "stage-fex-only", "sign", "verify"))
+    parser.add_argument("operation", choices=("inventory", "check-payload", "stage-fex-only", "stage-rosetta-only", "sign", "verify"))
     parser.add_argument("--app", required=True, type=Path)
     parser.add_argument("--team")
     parser.add_argument("--identity")
@@ -462,8 +473,8 @@ def main():
     elif args.operation == "check-payload":
         inventory(args.app)
         verify_payload(args.app)
-    elif args.operation == "stage-fex-only":
-        stage_fex_only(args.app)
+    elif args.operation in ("stage-fex-only", "stage-rosetta-only"):
+        stage_single_runtime(args.app, args.operation.split("-")[1])
     elif not args.team:
         parser.error("--team is required")
     elif args.operation == "verify":

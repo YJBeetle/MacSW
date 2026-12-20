@@ -20,6 +20,7 @@ import tempfile
 
 PROJECT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(PROJECT / "scripts"))
+import distribution_channel
 import sign_app
 import wine_fex
 
@@ -262,8 +263,15 @@ def notarize(app, output, team, identity, key_id="", issuer=""):
              "f=ctypes.CFUNCTYPE(ctypes.c_int,ctypes.c_int)(lambda x:x+1); "
              "assert f(41)==42; print('NATIVE_PYTHON_SIGNED_PASS')"])
         run([app / "Contents/MacOS/7zz", "i"])
-        run([sys.executable, "-B", PROJECT / "scripts/ci/verify-toolbox-native.py",
-             "--app", app, "--evidence", output / "native-probes"], timeout=1200)
+        # Signing runs on macOS 26. Only the isolated macOS 27 cross-package job
+        # can execute the FEX loader, after checking the notarized archive.
+        if sign_app.wine_runtime.is_fex_only(app / "Contents"):
+            if os.environ.get("MACSW_STANDALONE_PREVIEW") != "true":
+                raise RuntimeError("FEX-only signing requires the standalone preview workflow")
+            print("FEX runtime primitives pending on macOS 27")
+        else:
+            run([sys.executable, "-B", PROJECT / "scripts/ci/verify-toolbox-native.py",
+                 "--app", app, "--evidence", output / "native-probes"], timeout=1200)
         # Runtime probes must not have mutated the signed bundle.
         sign_app.verify(app, team)
         submission = output / "notary-submission.zip"
@@ -289,11 +297,11 @@ def notarize(app, output, team, identity, key_id="", issuer=""):
         version = info["CFBundleShortVersionString"]
         if not re.fullmatch(r"[A-Za-z0-9._-]+", version):
             raise RuntimeError("Unsafe App version")
-        final = output / ("MacSW-" + version + "-macOS-signed.zip")
+        final = output / distribution_channel.archive(info)
         run(["/usr/bin/ditto", "-c", "-k", "--sequesterRsrc", "--keepParent", app, final], timeout=600)
         (output / (final.name + ".sha256")).write_text(sign_app.digest(final) + "  " + final.name + "\n")
         submission.unlink()
-        print("Developer ID checks, runtime primitives, notarization and stapling passed.")
+        print("Developer ID checks, notarization and stapling passed.")
     finally:
         values.clear()
         failed = sys.exc_info()[0] is not None

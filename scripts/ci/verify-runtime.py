@@ -752,6 +752,8 @@ class RuntimeGate:
             allowed_evidence = {self.root / "evidence" / signed_name}
             if architecture == "fex":
                 allowed_evidence.add(self.root / "evidence/signed-fex-fresh-install")
+                if os.environ.get("MACSW_STANDALONE_PREVIEW") == "true":
+                    allowed_evidence.add(self.root / "evidence/signed-fex-repair")
         if app.resolve() != self.root / "MacSW.app" or evidence.resolve() not in allowed_evidence:
             raise RuntimeError("Only the isolated CI App and evidence paths are allowed")
         self.app = app

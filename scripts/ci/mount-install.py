@@ -184,7 +184,8 @@ def install():
                 time.sleep(1)
             subprocess.run(["/bin/test", "-s", str(mountpoint / filename)], check=True, timeout=30)
             print("ISO mounted read-only; installing through MacSWCore with on-demand reads.", flush=True)
-            installation = subprocess.Popen([str(helper), "install"], env=child_env, stdin=subprocess.DEVNULL)
+            operation = "repair-fex" if os.environ.get("MACSW_CI_REPAIR_FEX") == "1" else "install"
+            installation = subprocess.Popen([str(helper), operation], env=child_env, stdin=subprocess.DEVNULL)
             deadline = time.monotonic() + 6900
             while installation.poll() is None:
                 stats = os.statvfs(root)

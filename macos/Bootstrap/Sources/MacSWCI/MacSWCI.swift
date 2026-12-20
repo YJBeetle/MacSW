@@ -39,8 +39,19 @@ struct MacSWCI {
         let licensing = LicenseServerStore(paths: paths)
         let evidence = root.appendingPathComponent("evidence")
         switch CommandLine.arguments.dropFirst().first {
-        case "install":
-            guard !paths.bottleExists else { throw failure("CI requires a fresh bottle; refusing to reuse one.") }
+        case "install", "repair-fex":
+            let repair = CommandLine.arguments[1] == "repair-fex"
+            if repair {
+                guard WineEngine.isFEXOnly(), paths.solidWorksInstalled,
+                      env["MACSW_CI_INSTALL_ENGINE"] == "fex",
+                      paths.bottle.resolvingSymlinksInPath().path == root.appendingPathComponent("app-support/bottle").path,
+                      try await WineRuntimeService.perform("selected-runtime", prefix: paths.bottle)
+                          .trimmingCharacters(in: .whitespacesAndNewlines) == "fex" else {
+                    throw failure("Repair requires the isolated installed FEX-only bottle.")
+                }
+            } else {
+                guard !paths.bottleExists else { throw failure("CI requires a fresh bottle; refusing to reuse one.") }
+            }
             guard let media = env["MACSW_CI_MEDIA"], let assetsPath = env["MACSW_CI_ASSETS"],
                   let serial = env["SW_SERIAL_SOLIDWORKS"], !serial.isEmpty else {
                 throw failure("Missing CI installation inputs.")
@@ -69,6 +80,7 @@ struct MacSWCI {
             while bootstrap.isInspectingMedia { try await Task.sleep(nanoseconds: 100_000_000) }
             bootstrap.serials = InstallSerials(values: [.solidWorks: serial])
             bootstrap.silentInstall = true
+            bootstrap.cleanInstall = false
             let language = env["MACSW_CI_LANGUAGE"] ?? "chinese-simplified"
             if language == "english" {
                 bootstrap.selectedLanguage = nil
@@ -101,7 +113,7 @@ struct MacSWCI {
             }
             try writeEvidence(["completed": true, "engine": engine.rawValue],
                               directory: evidence, name: "installation-engine.json")
-            print("CI fresh official installation completed with \(engine.rawValue).")
+            print("CI official installation completed with \(engine.rawValue).")
         case "fixtures":
             guard paths.solidWorksInstalled, let assetsPath = env["MACSW_CI_ASSETS"],
                   URL(fileURLWithPath: assetsPath).resolvingSymlinksInPath().path == root.appendingPathComponent("private/assets").path else {
@@ -194,7 +206,7 @@ struct MacSWCI {
                 throw failure("CI Wine server did not stop.")
             }
         default:
-            throw failure("Usage: MacSWCI install|fixtures|prepare|cleanup")
+            throw failure("Usage: MacSWCI install|repair-fex|fixtures|prepare|cleanup")
         }
     }
 
