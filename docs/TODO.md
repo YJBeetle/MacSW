@@ -1,18 +1,28 @@
 # 项目待办
 
-## 独立发行包
+## v0.3.3 双运行时过渡版
 
-- [x] 接入双运行时过渡版、两个 Sparkle 更新地址和独立签名包的手动发布校验。见[发行顺序](direct-distribution.md#独立包发行顺序)。
-- [x] 新装和修复安装默认禁用资源监视器，保留用户在维护页明确开启的选择。
-- [ ] 在真实过渡版上验证旧版升级与两条更新路径，再固定过渡版的版本及更新文件摘要。
-- [ ] 在同一候选上验收独立包的真实 CAD、Toolbox、FEX 冷装和保留数据重装、双向迁移及隐藏模式。交叉切换限定在 macOS 27。
+- [x] 准备[发行说明](releases/v0.3.3.md)和构建 27。继续提供一个双运行时 App，默认 Rosetta。
+- [x] 接入 FEX 原容器重装、Mono 释放保护、文档窗口按钮悬停和资源监视器启用偏好。
+- [x] 内置 SWCLI 0.4.0，默认仅跑宿主集成测试。发布时校验 SWCLI 上游凭据，保留 MacSW 真实 CAD 验收。
+- [ ] 核对[独立包预览 #60 第 2 次尝试](https://github.com/YJBeetle/MacSW/actions/runs/50618439635/job/156289462975)的冷装、重装与退出结果。该轮基于 96720b7，仅供回归参考。
+- [ ] 对同一份 v0.3.3 候选完成双运行时构建、签名公证预览、真实 CAD、回切和 FEX 冷装。再用原构建补验隐藏软件 OpenGL 建模、保存重开与清场。保留运行编号和原始产物，验收与发布分开。
+- [ ] 用隔离副本验证 v0.3.2 → v0.3.3，分别检查 Rosetta、FEX 容器升级后的运行时、SWCLI 客户端和后端版本、启动及开档。过渡版三个更新地址应提供同一份签名更新。
 
-## 当前优先级
+## v0.4.0 首次拆包
 
-官方安装、主界面启动和新建 Part 已验证。发布标签要求同一构建的可见 SOLIDWORKS
-冒烟和隐藏软件 OpenGL 冒烟均通过。隐藏完整 CAD 套件用于独立手动诊断。
-失败记录、当前诊断版本和未完成边界见 [原生建模 CI 调查](native-modeling-investigation.md)。
-以下构建系统迁移不阻塞功能验证。
+- [x] 接入两个 Sparkle 更新地址、独立包手动发布检查和双向容器迁移。见[发行顺序](direct-distribution.md#独立包发行顺序)。
+- [ ] 过渡版公开后固定其版本和 appcast.xml 摘要，验证旧版经由过渡版分别进入 Rosetta 和 FEX 渠道，迁移未完成时不得选错包。
+- [ ] 首次拆包完整验收两份独立签名包的真实 CAD、Toolbox、FEX 冷装和保留数据重装、双向迁移及隐藏模式。交叉切换限定在 macOS 27。
+
+## 拆包后的验收优化
+
+- [ ] 每版保留两套独立包验签、系统兼容性、真实启动、核心建模、保存重开、导出及退出。安装器、Wine、Mono、FEX、容器格式或迁移逻辑变化时，加跑冷装、重装和 macOS 27 双向迁移。定期执行完整回归，无法确定影响范围时也跑完整回归。
+- [ ] 同步调整工作流与发布器的证据校验，并测试缺失、跳过或跨提交的报告会阻止发布。在此之前仍要求全部五轮签名包验收。
+
+## 后续诊断与兼容性
+
+历史记录见[原生建模 CI 调查](native-modeling-investigation.md)。诊断套件与正式发行验收分开。
 
 - [ ] 定位隐藏 CAD 诊断中的原生超时/关闭异常与软件渲染内存问题；不作为签名／公证门禁。
 - [x] v0.2.4 的全新安装和官方基底缓存恢复都通过了可见和隐藏软件 OpenGL 冒烟。候选 CI 从安装介质全新安装，标签 CI 校验缓存并复制到隔离容器。见 [候选 CI](https://github.com/YJBeetle/MacSW/actions/runs/46870468387) 和 [标签 CI](https://github.com/YJBeetle/MacSW/actions/runs/46890620528)。
@@ -61,6 +71,6 @@
 - [x] 将 SwiftUI 重构为菜单栏启动器、独立 Bootstrap 窗口和设置窗口；Core 服务与视图分 target，增加标准本地 Run 动作。
 - [ ] 使用全新容器回归新的可取消 Bootstrap、文本/.reg 序列号预载、安装完成后自动启动，以及托管 FlexNet 的安装/卸载与多服务器合并。
 - [x] Developer ID 签名、Apple 公证和签名包在 macOS 15 上初始化全新容器均已通过。见 [v0.2.4 签发 CI](https://github.com/YJBeetle/MacSW/actions/runs/46908433589)。
-- [x] GitHub Actions 已验证缓存命中和构建归档。v0.2.4 已公开发布并设为最新，六个附件均通过匿名下载校验。见 [标签 CI](https://github.com/YJBeetle/MacSW/actions/runs/46890620528) 和 [发布 CI](https://github.com/YJBeetle/MacSW/actions/runs/46916129936)。
+- [x] GitHub Actions 已验证缓存命中和构建归档。v0.2.4 发布时已完成 latest 切换，六个附件均通过匿名下载校验。见 [标签 CI](https://github.com/YJBeetle/MacSW/actions/runs/46890620528) 和 [发布 CI](https://github.com/YJBeetle/MacSW/actions/runs/46916129936)。
 
 最终仍只交付独立 `MacSW.app`，固定使用单容器，不引入用户运行时对源码目录或外部脚本的依赖。
