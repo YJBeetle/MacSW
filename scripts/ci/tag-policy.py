@@ -59,6 +59,8 @@ def release_profiles(values, sha):
     if policy != "desktop-auto":
         raise RuntimeError("Unexpected immutable tag runtime profile")
     both = ("visible-release", "hidden-release")
+    if values.get("MACSW_RELEASE_LAYOUT") == "split":
+        return both
     # Ignore the current tag. Without a trustworthy previous version, test both.
     try:
         tag = git("describe", "--tags", "--first-parent", "--abbrev=0",
@@ -84,6 +86,8 @@ def main():
         raise RuntimeError("Tag policy is restricted to upstream version-tag pushes")
     sha = os.environ["GITHUB_SHA"]
     print(json.dumps(validate_tag(os.environ["GITHUB_REF"][10:], sha)))
+    if source_versions(sha).get("MACSW_RELEASE_LAYOUT") == "split":
+        raise RuntimeError("Use manual standalone preview promotion for split releases")
     profiles = release_profiles(source_versions(sha), sha)
     with open(os.environ["GITHUB_OUTPUT"], "a") as output:
         print("profiles=" + json.dumps(profiles), file=output)

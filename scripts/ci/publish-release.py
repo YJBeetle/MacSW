@@ -25,6 +25,7 @@ PROJECT = Path(__file__).resolve().parents[2]
 spec = importlib.util.spec_from_file_location('signing_input', PROJECT / 'scripts/ci/signing-input.py')
 signing = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(signing)
+import distribution_channel as channels
 REPOSITORY = signing.REPOSITORY
 ROOT = f'repos/{REPOSITORY}'
 NAMESPACE = '{http://www.andymatuschak.org/xml-namespaces/sparkle}'
@@ -93,11 +94,23 @@ def fetch_artifact(item, path):
         raise RuntimeError('Artifact service digest mismatch; nothing extracted')
 
 
-def validate_signing_run(record, jobs, *, preview=False):
+def validate_signing_run(record, jobs, *, preview=False, split=False):
+    if split:
+        if not preview or [j['conclusion'] for j in jobs if j['name'] == 'accept-candidate'] != ['skipped']:
+            raise RuntimeError('A standalone pair requires manual preview verification')
+        # The ordinary accept job only attests one ZIP. Verify the pair separately.
+        jobs = [j for j in jobs if j['name'] != 'accept-candidate']
+        if {j['name'] for j in jobs} != {'verify-source', 'sign-and-notarize',
+                                          'verify-signed-bootstrap', 'verify-signed-dual-runtime'}:
+            raise RuntimeError('Incomplete standalone signing jobs')
+        dual, = [j for j in jobs if j['name'] == 'verify-signed-dual-runtime']
+        for step in PAIR_STEPS:
+            if [x['conclusion'] for x in dual['steps'] if x['name'] == step] != ['success']:
+                raise RuntimeError('Incomplete standalone check: ' + step)
     if preview:
         if (record.get('display_title') != PREVIEW_TITLE or record.get('event') != 'workflow_dispatch'
-                or len(jobs) != 5 or any(j.get('conclusion') != 'success' for j in jobs)):
-            raise RuntimeError('Expected all five successful signing preview jobs')
+                or len(jobs) != (4 if split else 5) or any(j.get('conclusion') != 'success' for j in jobs)):
+            raise RuntimeError('Incomplete signing preview jobs')
     elif record.get('display_title') == PREVIEW_TITLE:
         raise RuntimeError('Verification preview runs cannot publish a release')
     dual_jobs = [j for j in jobs if j.get('name') == 'verify-signed-dual-runtime']
@@ -168,9 +181,10 @@ def versions():
                           (PROJECT / 'config/versions.env').read_text(), re.M))
 
 
-def unpack_candidate(path, destination, version):
-    archive = f'MacSW-{version}-macOS-signed.zip'
-    expected = {archive, archive + '.sha256', 'appcast.xml', *JSON_FILES}
+def unpack_candidate(path, destination, version, variant='standard'):
+    info = dict(CFBundleShortVersionString=version, MacSWWineVariant=variant, LSMinimumSystemVersion='27.0')
+    archive = channels.archive(info)
+    expected = {archive, archive + '.sha256', channels.feed(info), *JSON_FILES}
     with zipfile.ZipFile(path) as bundle:
         if len(bundle.namelist()) != len(expected) or set(bundle.namelist()) != expected:
             raise RuntimeError('Unexpected signing candidate members')
@@ -182,7 +196,7 @@ def unpack_candidate(path, destination, version):
 
 
 def verify_feed(candidate, archive, info):
-    tree = ET.fromstring((candidate / 'appcast.xml').read_bytes())
+    tree = ET.fromstring((candidate / channels.feed(info)).read_bytes())
     items = tree.findall('./channel/item')
     if len(items) != 1:
         raise RuntimeError('Expected one stable update item')
@@ -209,7 +223,7 @@ def verify_feed(candidate, archive, info):
              '-inkey', root / 'public.der', '-in', archive, '-sigfile', root / 'signature'], timeout=120)
 
 
-def validate_candidate(candidate, archive, values, sha, *, source_public_key=None):
+def validate_candidate(candidate, archive, values, sha, *, source_public_key=None, variant='standard'):
     version = values['APP_VERSION']
     if (candidate / (archive.name + '.sha256')).read_text().split() != [digest(archive), archive.name]:
         raise RuntimeError('Final archive checksum mismatch')
@@ -226,14 +240,25 @@ def validate_candidate(candidate, archive, values, sha, *, source_public_key=Non
                 manifest['SWCLISourceCommit'] != values['SWCLI_SOURCE_COMMIT'] or
                 info['SUPublicEDKey'] != (source_public_key if source_public_key is not None else
                                            (PROJECT / 'config/sparkle-public-key.txt').read_text().strip()) or
-                info['SUFeedURL'] != f'https://github.com/{REPOSITORY}/releases/latest/download/appcast.xml'):
+                channels.channel(info) != variant or archive.name != channels.archive(info) or
+                info['SUFeedURL'] != channels.BASE + channels.feed(info)):
             raise RuntimeError('Candidate identity differs from the reviewed source')
+        if variant != 'standard':
+            root = 'MacSW.app/Contents/Resources/'
+            if (signing.app_has_fex(archive) != (variant == 'fex') or
+                    ((root + 'Wine/bin/wine') in bundle.namelist()) != (variant == 'rosetta') or
+                    (variant == 'fex' and root + 'WineFEX/bin/wine' not in bundle.namelist())):
+                raise RuntimeError('Unexpected standalone Wine payload')
     provenance = json.loads((candidate / 'provenance.json').read_text())
     tag_release = provenance.get('release_tag')
     runtime_result = (signing.runtime_result(signing.policy.release_profiles(values, sha)) if tag_release else 'visible-smoke-passed')
     if not tag_release and provenance.get('wine_fex') and provenance.get('signed_runtime') and (
             provenance.get('runtime_verification', {}).get('result') == 'signed-dual-cad-passed'):
         runtime_result = 'signed-dual-cad-passed'
+    if variant != 'standard':
+        if tag_release or provenance.get('wine_fex') is not True:
+            raise RuntimeError('Standalone input must originate from a dual preview')
+        runtime_result = 'pending-signed-cad'
     if (provenance.get('repository') != REPOSITORY or provenance.get('source_commit') != sha or
             (tag_release and tag_release != 'v' + version) or
             provenance.get('runtime_verification') != {'required': True, 'result': runtime_result}):
@@ -242,9 +267,18 @@ def validate_candidate(candidate, archive, values, sha, *, source_public_key=Non
     return provenance, result['id']
 
 
-def prepare_assets(candidate, archive, build_zip, provenance, values, destination):
+def prepare_assets(candidate, archive, build_zip, provenance, values, destination, pair=None):
     destination.mkdir()
-    for path in (archive, candidate / 'appcast.xml'):
+    if pair:
+        fex, bridge = pair
+        paths = (archive, candidate / 'appcast-rosetta.xml', fex, fex.parent / 'appcast-fex.xml')
+        (destination / 'appcast.xml').write_bytes(bridge)
+    else:
+        paths = (archive, candidate / 'appcast.xml')
+        if values.get('MACSW_RELEASE_LAYOUT') == 'bridge':
+            for engine in ('rosetta', 'fex'):
+                shutil.copyfile(candidate / 'appcast.xml', destination / f'appcast-{engine}.xml')
+    for path in paths:
         shutil.copyfile(path, destination / path.name)
     sources = {'wine-' + values['WINE_VERSION'] + '.tar.xz': values['WINE_SOURCE_SHA256'],
                'mono-' + values['MONO_SOURCE_COMMIT'] + '.tar.gz': values['MONO_SOURCE_SHA256']}
@@ -259,11 +293,14 @@ def prepare_assets(candidate, archive, build_zip, provenance, values, destinatio
                 raise RuntimeError('Source archive checksum mismatch')
     # Fixed metadata and stored entries make retries byte-for-byte deterministic.
     with zipfile.ZipFile(destination / 'release-info.zip', 'w') as bundle:
-        for name in JSON_FILES:
+        entries = {name: candidate / name for name in JSON_FILES}
+        if pair:
+            entries.update({'fex/' + name: fex.parent / name for name in JSON_FILES})
+        for name, source in entries.items():
             entry = zipfile.ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0))
             entry.create_system = 3
             entry.external_attr = 0o100644 << 16
-            bundle.writestr(entry, (candidate / name).read_bytes())
+            bundle.writestr(entry, source.read_bytes())
     checksums = ''.join(f'{digest(p)}  {p.name}\n' for p in sorted(destination.iterdir()))
     (destination / 'SHA256SUMS').write_text(checksums)
     return {p.name: {'sha256': digest(p), 'size': p.stat().st_size} for p in destination.iterdir()}
@@ -282,7 +319,7 @@ def release_for_tag(tag):
 def verify_uploaded(release, expected):
     assets = release['assets']
     if len(assets) != len(expected) or {a['name'] for a in assets} != set(expected):
-        raise RuntimeError('Release asset set differs from the verified six files')
+        raise RuntimeError('Release asset set differs from the verified files')
     for asset in assets:
         value = expected[asset['name']]
         if asset['size'] != value['size'] or asset.get('digest') != 'sha256:' + value['sha256']:
@@ -305,7 +342,16 @@ def ensure_newer_release(latest, values):
     if (not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', previous) or
             tuple(map(int, previous.split('.'))) >= tuple(map(int, values['APP_VERSION'].split('.')))):
         raise RuntimeError('Refusing to publish an older version as latest')
-    feeds = [asset for asset in latest['assets'] if asset['name'] == 'appcast.xml']
+    names = {asset['name'] for asset in latest['assets']}
+    if any(name.endswith('-fex-macOS-signed.zip') for name in names) and values.get('MACSW_RELEASE_LAYOUT') != 'split':
+        raise RuntimeError('Cannot collapse standalone update channels')
+    channels_present = {'appcast-rosetta.xml', 'appcast-fex.xml'}
+    for name in sorted(channels_present if names & channels_present else {'appcast.xml'}):
+        check_previous_build(latest, values, name)
+
+
+def check_previous_build(latest, values, name):
+    feeds = [asset for asset in latest['assets'] if asset['name'] == name]
     if len(feeds) != 1:
         raise RuntimeError('Previous update feed is missing; cannot verify build ordering')
     request = urllib.request.Request(feeds[0]['browser_download_url'], headers={'User-Agent': 'MacSW-release-verifier'})
@@ -447,6 +493,84 @@ def verify_hidden(check_id, binding, output):
     return reports['hidden-release']
 
 
+PAIR_STEPS = (
+    'Verify standalone signatures and Sparkle feeds',
+    'Check signed FEX Mono engines and concurrent barriers before CAD installation',
+    'Verify signed Rosetta CAD runtime', 'Switch to FEX and verify signed CAD runtime',
+    'Verify rollback and signed archive integrity',
+    'Install SOLIDWORKS in a blank FEX prefix using the signed candidate',
+    'Verify signed CAD runtime after FEX first installation',
+    'Reinstall FEX in place after cold installation',
+    'Verify signed FEX CAD after preserving reinstall',
+    'Clean up signed runtime bottle', 'Redact signed runtime evidence',
+)
+PAIR_PROFILES = ('rosetta', 'fex', 'rosetta-rollback', 'fex-fresh-install', 'fex-repair')
+
+
+def verify_pair(path, sha, rosetta, fex):
+    with zipfile.ZipFile(path) as bundle:
+        def read(name):
+            if bundle.namelist().count(name) != 1:
+                raise RuntimeError('Missing or duplicate standalone evidence: ' + name)
+            return json.loads(bundle.read(name))
+
+        if (read('standalone-archives.json') != dict(rosetta=rosetta, fex=fex) or
+                read('signed-runtime-input.json') != dict(source_commit=sha, signed_app_sha256=rosetta,
+                                                         rollback='rosetta')):
+            raise RuntimeError('Standalone evidence refers to another build or archive')
+        for profile in PAIR_PROFILES:
+            root = 'signed-' + profile
+            report = read(root + '/runtime.json')
+            proof = read(root + '/visible/toolbox/toolbox.json')
+            sample = proof.get('sample') or {}
+            coverage = report.get('coverage', {}).get('visible', '')
+            if (not coverage.endswith('-and-toolbox') or proof.get('completed') is not True
+                    or proof.get('outcome') != 'passed' or proof.get('native_test') != 'passed'
+                    or proof.get('cleanup_errors') != [] or proof.get('evidence_errors') != []
+                    or not re.fullmatch('[0-9a-f]{64}', sample.get('sha256_before') or '')
+                    or sample['sha256_before'] != sample.get('sha256_after')):
+                raise RuntimeError('Incomplete Toolbox evidence for ' + profile)
+            report['coverage']['visible'] = coverage.removesuffix('-and-toolbox')
+            signing.validate_signed_runtime(report, profile.split('-')[0], rollback=profile == 'rosetta-rollback')
+
+
+def bridge_feed(values, sha):
+    # Pin the last dual release in the reviewed split source. Never redirect
+    # legacy clients directly to an architecture they cannot select.
+    version = values.get('MACSW_BRIDGE_VERSION', '')
+    if (not re.fullmatch(r'[0-9]+[.][0-9]+[.][0-9]+', version)
+            or tuple(map(int, version.split('.'))) >= tuple(map(int, values['APP_VERSION'].split('.')))):
+        raise RuntimeError('Pin a previous dual bridge version')
+    tag = 'v' + version
+    commit = signing.policy.git('rev-parse', '--verify', 'refs/tags/' + tag + '^{commit}').strip()
+    run(['git', 'merge-base', '--is-ancestor', commit, sha])
+    old = signing.policy.source_versions(commit)
+    release = api(f'{ROOT}/releases/tags/{tag}')
+    if (old.get('MACSW_RELEASE_LAYOUT') != 'bridge' or not signing.policy.release_wine_fex(old)
+            or old['APP_VERSION'] != version or int(old['APP_BUILD']) >= int(values['APP_BUILD'])
+            or release['draft'] or release['prerelease'] or release['tag_name'] != tag
+            or signing.policy.git('show', commit + ':config/sparkle-public-key.txt') !=
+               signing.policy.git('show', sha + ':config/sparkle-public-key.txt')):
+        raise RuntimeError('Invalid bridge release')
+    base = f'https://github.com/{REPOSITORY}/releases/download/{tag}/'
+    feed, = [a for a in release['assets'] if a['name'] == 'appcast.xml']
+    archive = f'MacSW-{version}-macOS-signed.zip'
+    if feed['browser_download_url'] != base + 'appcast.xml' or not any(
+            a['name'] == archive for a in release['assets']):
+        raise RuntimeError('Missing bridge assets')
+    with urllib.request.urlopen(base + 'appcast.xml', timeout=60) as response:
+        data = response.read(1024 * 1024)
+    checksum = hashlib.sha256(data).hexdigest()
+    if checksum != values.get('MACSW_BRIDGE_FEED_SHA256') or feed['digest'] != 'sha256:' + checksum:
+        raise RuntimeError('Bridge feed changed')
+    item, = ET.fromstring(data).findall('./channel/item')
+    if (item.findtext(NAMESPACE + 'version') != old['APP_BUILD'] or
+            item.findtext(NAMESPACE + 'shortVersionString') != version or
+            item.find('enclosure').get('url') != base + archive):
+        raise RuntimeError('Bridge feed points to another release')
+    return data
+
+
 def publish(signing_run_id, output, *, prepare_preview=False, preview_check_run_id=''):
     preview = prepare_preview or bool(preview_check_run_id)
     if preview and (os.environ.get('GITHUB_EVENT_NAME') != 'workflow_dispatch'
@@ -462,10 +586,11 @@ def publish(signing_run_id, output, *, prepare_preview=False, preview_check_run_
     output.mkdir(parents=True, exist_ok=False)
     record = api(f'{ROOT}/actions/runs/{signing_run_id}')
     jobs = collection(f'{ROOT}/actions/runs/{signing_run_id}/jobs', 'jobs')
-    validate_signing_run(record, jobs, preview=preview)
+    split = preview and any(j['name'] == 'accept-candidate' and j['conclusion'] == 'skipped' for j in jobs)
+    validate_signing_run(record, jobs, preview=preview, split=split)
     signing_sha = record['head_sha']
     artifact = select_artifact(collection(f'{ROOT}/actions/runs/{signing_run_id}/artifacts', 'artifacts'),
-                               PREVIEW_ARTIFACT if preview else 'MacSW-Developer-ID-candidate', signing_run_id, signing_sha)
+                               'MacSW-Developer-ID-candidate-preview' if split else PREVIEW_ARTIFACT if preview else 'MacSW-Developer-ID-candidate', signing_run_id, signing_sha)
     candidate_zip = output / 'candidate-artifact.zip'
     fetch_artifact(artifact, candidate_zip)
     sha, release_tag = candidate_source(record, candidate_zip)
@@ -482,9 +607,31 @@ def publish(signing_run_id, output, *, prepare_preview=False, preview_check_run_
         raise RuntimeError('Invalid stable version/build')
     tag = 'v' + values['APP_VERSION']
     candidate = output / 'candidate'
-    archive = unpack_candidate(candidate_zip, candidate, values['APP_VERSION'])
-    provenance, notary_id = validate_candidate(candidate, archive, values, sha, source_public_key=source_public_key)
-    validate_dual_runtime(jobs, provenance, archive, values, preview=preview)
+    layout = values.get('MACSW_RELEASE_LAYOUT', 'standard')
+    if layout not in ('standard', 'bridge', 'split') or split != (layout == 'split') or (
+            layout != 'standard' and not signing.policy.release_wine_fex(values)):
+        raise RuntimeError('Signing mode does not match the immutable release layout')
+    pair = None
+    variant = 'rosetta' if split else 'standard'
+    archive = unpack_candidate(candidate_zip, candidate, values['APP_VERSION'], variant)
+    provenance, notary_id = validate_candidate(candidate, archive, values, sha, source_public_key=source_public_key, variant=variant)
+    if split:
+        artifacts = collection(f'{ROOT}/actions/runs/{signing_run_id}/artifacts', 'artifacts')
+        second = select_artifact(artifacts, 'MacSW-standalone-fex-preview', signing_run_id, sha)
+        fex_zip = output / 'fex-artifact.zip'
+        fetch_artifact(second, fex_zip)
+        fex = unpack_candidate(fex_zip, output / 'fex', values['APP_VERSION'], 'fex')
+        other, fex_notary = validate_candidate(fex.parent, fex, values, sha,
+                                               source_public_key=source_public_key, variant='fex')
+        if other != provenance or fex_notary == notary_id:
+            raise RuntimeError('Standalone archives need one build and two notarizations')
+        evidence = select_artifact(artifacts, 'MacSW-signed-dual-runtime-evidence', signing_run_id, sha)
+        reports = output / 'pair-reports.zip'
+        fetch_artifact(evidence, reports)
+        verify_pair(reports, sha, digest(archive), digest(fex))
+        pair = (fex, bridge_feed(values, sha))
+    else:
+        validate_dual_runtime(jobs, provenance, archive, values, preview=preview)
     build_id = str(provenance['build_run_id'])
     if not re.fullmatch(r'[1-9][0-9]*', build_id):
         raise RuntimeError('Invalid provenance build ID')
@@ -494,7 +641,7 @@ def publish(signing_run_id, output, *, prepare_preview=False, preview_check_run_
         raise RuntimeError("Expected an original tag push")
     profiles = signing.policy.release_profiles(values, sha) if release_tag else ()
     build_jobs = collection(f'{ROOT}/actions/runs/{build_id}/jobs', 'jobs')
-    deferred = provenance['runtime_verification']['result'] == 'signed-dual-cad-passed'
+    deferred = split or provenance['runtime_verification']['result'] == 'signed-dual-cad-passed'
     if deferred != signing.deferred_preview(build_jobs) or (deferred and build.get('event') != 'workflow_dispatch'):
         raise RuntimeError('Signed CAD evidence does not match original build mode')
     signing.validate_jobs(build_jobs, release_tag=release_tag, profiles=profiles,
@@ -519,12 +666,17 @@ def publish(signing_run_id, output, *, prepare_preview=False, preview_check_run_
             raise RuntimeError('Unexpected preview build input')
         helpers = select_artifact(collection(f'{ROOT}/actions/runs/{build_id}/artifacts', 'artifacts'),
                                   'MacSW-CI-Helpers', build_id, sha)
-        verify_preview_evidence(output, signing_run_id, sha, provenance['signed_runtime'])
+        if not split:
+            verify_preview_evidence(output, signing_run_id, sha, provenance['signed_runtime'])
         binding = dict(source_commit=sha, build_run_id=build_id, signing_run_id=signing_run_id,
                        app_sha256=provenance['app_sha256'], signed_app_sha256=digest(archive),
                        app_archive=provenance['app_archive'], original_id=original['id'],
                        original_digest=original['digest'], helpers_id=helpers['id'],
                        helpers_digest=helpers['digest'], preview_id=artifact['id'], preview_digest=artifact['digest'])
+        if split:
+            binding.update(fex_id=second['id'], fex_digest=second['digest'], signed_fex_sha256=digest(fex),
+                           fex_notary_id=fex_notary, evidence_id=evidence['id'], evidence_digest=evidence['digest'],
+                           bridge_sha256=hashlib.sha256(pair[1]).hexdigest())
         if prepare_preview:
             if api(f'{ROOT}/git/ref/tags/{tag}', optional=True) or release_for_tag(tag):
                 raise RuntimeError('Version already exists; do not race an existing release')
@@ -534,12 +686,16 @@ def publish(signing_run_id, output, *, prepare_preview=False, preview_check_run_
         hidden = verify_hidden(preview_check_run_id, binding, output)
         promotion = dict(binding, check_run_id=preview_check_run_id, hidden_release=hidden)
         # Add a separate attestation. Do not relabel the dispatch as a tag build.
+        if split:
+            provenance['runtime_verification']['result'] = 'signed-standalone-pair-passed'
+            promotion['verified_profiles'] = list(PAIR_PROFILES)
+            (fex.parent / 'provenance.json').write_text(json.dumps(dict(provenance, preview_promotion=promotion), indent=2) + '\n')
         provenance['preview_promotion'] = promotion
         (candidate / 'provenance.json').write_text(json.dumps(provenance, indent=2) + '\n')
     build_zip = output / 'build-artifact.zip'
     fetch_artifact(original, build_zip)
     assets = output / 'assets'
-    expected = prepare_assets(candidate, archive, build_zip, provenance, values, assets)
+    expected = prepare_assets(candidate, archive, build_zip, provenance, values, assets, pair)
     notes = PROJECT / f'docs/releases/{tag}.md'
     body = (source_notes if release_tag or preview else notes.read_text() if notes.exists() else None) or f'MacSW {values["APP_VERSION"]} · build {values["APP_BUILD"]}\n\nSource: {sha}\nSWCLI: {values["SWCLI_VERSION"]}\n\nDeveloper ID signed and notarized. See SHA256SUMS and release-info.zip.'
     if api(f'{ROOT}/git/ref/heads/master')['object']['sha'] != os.environ['GITHUB_SHA']:
@@ -614,7 +770,7 @@ def publish(signing_run_id, output, *, prepare_preview=False, preview_check_run_
     summary = os.environ.get('GITHUB_STEP_SUMMARY')
     if summary:
         with open(summary, 'a') as stream:
-            stream.write(f"Published [{tag}]({release['html_url']}); six original assets and anonymous download hashes verified.\n")
+            stream.write(f"Published [{tag}]({release['html_url']}); {len(expected)} assets and anonymous download hashes verified.\n")
     print(json.dumps(receipt, indent=2))
 
 

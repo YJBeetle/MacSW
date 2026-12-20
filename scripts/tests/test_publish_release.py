@@ -155,6 +155,23 @@ class PublicationTests(unittest.TestCase):
             first = publisher.prepare_assets(candidate, app, build, provenance, values, root / 'first')
             second = publisher.prepare_assets(candidate, app, build, provenance, values, root / 'second')
             self.assertEqual(first, second)
+            bridge = root / 'bridge'
+            publisher.prepare_assets(candidate, app, build, provenance,
+                                     dict(values, MACSW_RELEASE_LAYOUT='bridge'), bridge)
+            for variant in ('rosetta', 'fex'):
+                feed = f'appcast-{variant}.xml'
+                self.assertEqual((bridge / feed).read_bytes(), b'feed')
+                (candidate / feed).write_text(variant)
+            fex = candidate / 'MacSW-0.1.8-fex-macOS-signed.zip'
+            fex.write_bytes(b'other signed original')
+            split = root / 'split'
+            publisher.prepare_assets(candidate, app, build, provenance, values, split, (fex, b'legacy'))
+            self.assertEqual((split / fex.name).read_bytes(), fex.read_bytes())
+            self.assertEqual((split / 'appcast.xml').read_bytes(), b'legacy')
+            self.assertEqual((split / 'appcast-fex.xml').read_bytes(), b'fex')
+            self.assertEqual((split / 'appcast-rosetta.xml').read_bytes(), b'rosetta')
+            with zipfile.ZipFile(split / 'release-info.zip') as z:
+                self.assertIn('fex/notary-result.json', z.namelist())
             self.assertEqual(len(first), 6)
             self.assertEqual(app.read_bytes(), b'signed original')
             self.assertEqual((root / 'first' / app.name).read_bytes(), app.read_bytes())
@@ -211,6 +228,76 @@ class PreviewPromotionTests(unittest.TestCase):
         self.enterContext(patch.dict(publisher.os.environ, GITHUB_SHA=self.sha,
                                      GITHUB_EVENT_NAME='workflow_dispatch'))
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+
+    def test_split_only_accepts_explicit_verified_pair(self):
+        record = dict(self.record, path='.github/workflows/sign-app.yml',
+                      display_title=publisher.PREVIEW_TITLE)
+        jobs = [dict(name=name, conclusion='success') for name in
+                ('verify-source', 'sign-and-notarize', 'verify-signed-bootstrap', 'verify-signed-dual-runtime')]
+        jobs.append(dict(name='accept-candidate', conclusion='skipped'))
+        jobs[3]['steps'] = [dict(name=name, conclusion='success') for name in publisher.PAIR_STEPS]
+        publisher.validate_signing_run(record, jobs, preview=True, split=True)
+        for preview, split in [(True, False), (False, True)]:
+            with self.assertRaises(RuntimeError):
+                publisher.validate_signing_run(record, jobs, preview=preview, split=split)
+        for step in jobs[3]['steps']:
+            step['conclusion'] = 'skipped'
+            with self.assertRaises(RuntimeError):
+                publisher.validate_signing_run(record, jobs, preview=True, split=True)
+            step['conclusion'] = 'success'
+
+    def test_pair_evidence_requires_both_hashes_and_every_toolbox_check(self):
+        data = {'standalone-archives.json': dict(rosetta='ros', fex='fex'),
+                'signed-runtime-input.json': dict(source_commit=self.sha, signed_app_sha256='ros',
+                                                  rollback='rosetta')}
+        for name in publisher.PAIR_PROFILES:
+            data[f'signed-{name}/runtime.json'] = dict(coverage=dict(visible='cad-and-toolbox'))
+            data[f'signed-{name}/visible/toolbox/toolbox.json'] = dict(
+                completed=True, outcome='passed', native_test='passed', cleanup_errors=[], evidence_errors=[],
+                sample=dict(sha256_before='a'*64, sha256_after='a'*64))
+        def check(ros='ros'):
+            path = self.root / 'reports.zip'
+            with zipfile.ZipFile(path, 'w') as z:
+                for key, value in data.items():
+                    z.writestr(key, json.dumps(value))
+            publisher.verify_pair(path, self.sha, ros, 'fex')
+        with patch.object(publisher.signing, 'validate_signed_runtime') as verify:
+            check()
+            self.assertEqual([c.args[1] for c in verify.call_args_list],
+                             ['rosetta', 'fex', 'rosetta', 'fex', 'fex'])
+            self.assertTrue(verify.call_args_list[2].kwargs['rollback'])
+            with self.assertRaises(RuntimeError):
+                check('different')
+            data['signed-fex-repair/visible/toolbox/toolbox.json']['sample']['sha256_after'] = 'b'*64
+            with self.assertRaises(RuntimeError):
+                check()
+            del data['signed-fex-fresh-install/runtime.json']
+            with self.assertRaisesRegex(RuntimeError, 'fresh-install'):
+                check()
+
+    def test_split_pins_original_dual_feed(self):
+        base = 'https://github.com/YJBeetle/MacSW/releases/download/v0.3.4/'
+        archive = 'MacSW-0.3.4-macOS-signed.zip'
+        xml = (f'<rss xmlns:s="{publisher.NAMESPACE[1:-1]}"><channel><item><s:version>27</s:version>'
+               f'<s:shortVersionString>0.3.4</s:shortVersionString><enclosure url="{base}{archive}"/>'
+               '</item></channel></rss>').encode()
+        digest = hashlib.sha256(xml).hexdigest()
+        old = dict(MACSW_RELEASE_LAYOUT='bridge', MACSW_RELEASE_WINE_FEX='true',
+                   APP_VERSION='0.3.4', APP_BUILD='27')
+        assets = [dict(name=archive), dict(name='appcast.xml', browser_download_url=base+'appcast.xml',
+                                            digest='sha256:'+digest)]
+        release = dict(draft=False, prerelease=False, tag_name='v0.3.4', assets=assets)
+        self.enterContext(patch.object(publisher, 'api', return_value=release))
+        self.enterContext(patch.object(publisher, 'run'))
+        self.enterContext(patch.object(publisher.signing.policy, 'git', return_value='test'))
+        self.enterContext(patch.object(publisher.signing.policy, 'source_versions', return_value=old))
+        self.enterContext(patch.object(publisher.urllib.request, 'urlopen', side_effect=lambda *a, **k: io.BytesIO(xml)))
+        values = dict(APP_VERSION='0.4.0', APP_BUILD='28', MACSW_BRIDGE_VERSION='0.3.4',
+                      MACSW_BRIDGE_FEED_SHA256=digest)
+        self.assertEqual(publisher.bridge_feed(values, self.sha), xml)
+        for changes in [dict(MACSW_BRIDGE_FEED_SHA256=''), dict(APP_BUILD='27'), dict(MACSW_BRIDGE_VERSION='')]:
+            with self.assertRaises(RuntimeError):
+                publisher.bridge_feed(dict(values, **changes), self.sha)
 
     def test_preview_still_requires_explicit_input_and_all_jobs(self):
         record = dict(self.record, path='.github/workflows/sign-app.yml',
@@ -306,7 +393,13 @@ class PreviewPromotionTests(unittest.TestCase):
         self.assertIn('steps.redact-runtime.outcome == \'success\'', text)
         self.assertIn('original signing input', text)
 
+    def test_split_binding_requires_same_source_and_hidden_recheck(self):
+        self.check_preflight(split=True)
+
     def test_preview_preflight_only_reads_and_never_creates_a_tag(self):
+        self.check_preflight(split=False)
+
+    def check_preflight(self, split):
         record = dict(self.record, path='.github/workflows/sign-app.yml', run_attempt=1,
                       display_title=publisher.PREVIEW_TITLE)
         build = dict(self.record, path='.github/workflows/build-app.yml', run_attempt=1)
@@ -325,17 +418,32 @@ class PreviewPromotionTests(unittest.TestCase):
         output = self.root/'outputs'
         archive = self.root/'archive'
         archive.write_bytes(b'unchanged')
+        artifacts = [preview]
+        if split:
+            metadata.update(MACSW_RELEASE_LAYOUT='split', MACSW_RELEASE_WINE_FEX='true')
+            rows[-1]['conclusion'] = 'skipped'
+            rows[-2]['steps'] = [dict(name=x, conclusion='success') for x in publisher.PAIR_STEPS]
+            preview['name'] = 'MacSW-Developer-ID-candidate-preview'
+            artifacts.extend([dict(preview, id=17, name='MacSW-standalone-fex-preview'),
+                              dict(preview, id=18, name='MacSW-signed-dual-runtime-evidence')])
+            proof['runtime_verification']['result'] = 'pending-signed-cad'
+            self.enterContext(patch.object(publisher, 'verify_pair'))
+            self.enterContext(patch.object(publisher, 'bridge_feed', return_value=b'bridge'))
+
         def read(route, *, optional=False):
             # No body or method parameter: every mutating call fails the test.
             return {'actions/runs/15': record, 'actions/runs/10': build,
                     'git/ref/tags/v0.3.0': None, 'releases?per_page=100': []}[route.removeprefix(publisher.ROOT+'/')]
         def collection(route, key):
             if key == 'jobs':
+                if split and '/10/' in route:
+                    return [dict(name='Build & package', conclusion='success', steps=[
+                        dict(name='Defer CAD to signed dual-runtime preview', conclusion='success')])]
                 return rows if '/15/' in route else [
                     dict(name='Build & package', conclusion='success'),
                     dict(name='SOLIDWORKS installation & runtime (visible-smoke)', conclusion='success',
                          steps=[dict(name='Lightweight visible SOLIDWORKS smoke', conclusion='success')])]
-            return [preview] if '/15/' in route else [original, helpers]
+            return artifacts if '/15/' in route else [original, helpers]
         self.enterContext(patch.dict(publisher.os.environ, GITHUB_OUTPUT=str(output),
                                    GITHUB_REPOSITORY=publisher.REPOSITORY, GITHUB_REF='refs/heads/master'))
         for name, value in [('api', read), ('collection', collection)]:
@@ -347,8 +455,14 @@ class PreviewPromotionTests(unittest.TestCase):
             self.enterContext(patch.object(publisher, name, return_value=result))
         self.enterContext(patch.object(publisher.signing.policy, 'source_versions', return_value=metadata))
         self.enterContext(patch.object(publisher.signing.policy, 'git', return_value='test'))
+        if split:
+            publisher.validate_candidate.side_effect = [(proof, 'id'), (proof, 'other')] * 2
         publisher.publish('15', self.root/'preflight', prepare_preview=True)
         binding = json.loads(output.read_text().removeprefix('binding='))
+        if split:
+            self.assertEqual(binding['fex_id'], 17)
+            self.assertEqual(binding['evidence_id'], 18)
+            self.assertEqual(binding['bridge_sha256'], hashlib.sha256(b'bridge').hexdigest())
         self.assertEqual(binding['build_run_id'], '10')
         self.assertEqual(binding['signing_run_id'], '15')
         self.assertEqual(binding['signed_app_sha256'], hashlib.sha256(b'unchanged').hexdigest())

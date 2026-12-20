@@ -267,6 +267,7 @@ jobs:
             ${{ runner.temp }}/macsw-fex-distribution/MacSW-*-macOS-signed.zip
             ${{ runner.temp }}/macsw-fex-distribution/*.sha256
             ${{ runner.temp }}/macsw-fex-distribution/provenance.json
+            ${{ runner.temp }}/macsw-fex-distribution/signing-inventory.json
             ${{ runner.temp }}/macsw-fex-distribution/appcast-fex.xml
             ${{ runner.temp }}/macsw-fex-distribution/notary-*.json
           retention-days: 14
