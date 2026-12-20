@@ -36,6 +36,12 @@ final class AppUpdater: NSObject, ObservableObject, SPUUpdaterDelegate {
         automaticChecks = controller.updater.automaticallyChecksForUpdates
     }
 
+    func feedURLString(for updater: SPUUpdater) -> String? {
+        AppUpdatePolicy.migrationFeed(
+            variant: Bundle.main.object(forInfoDictionaryKey: "MacSWWineVariant") as? String,
+            prefix: runtime.paths.bottle, supportsFEX: WineEngine.supportsFEX)
+    }
+
     func check() { controller?.checkForUpdates(nil) }
 
     func setAutomaticChecks(_ enabled: Bool) {

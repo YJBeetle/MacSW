@@ -4,6 +4,29 @@ import Foundation
 public enum AppUpdatePolicy {
     public static let feedURL = "https://github.com/YJBeetle/MacSW/releases/latest/download/appcast.xml"
 
+    /// The last dual-runtime build follows the bottle. Standalone builds always
+    /// use their sealed Info.plist feed, even before an explicit migration.
+    public static func migrationFeed(variant: String?, prefix: URL, supportsFEX: Bool) -> String? {
+        guard variant == nil || variant == "standard" else { return nil }
+        let root = WineRuntimeService.root(prefix: prefix)
+        let receipt = root.appendingPathComponent("receipt.json")
+        let files = FileManager.default
+        guard !files.fileExists(atPath: root.appendingPathComponent("pending.json").path) else { return nil }
+        let engine: WineEngine
+        if files.fileExists(atPath: receipt.path) {
+            guard let data = try? Data(contentsOf: receipt),
+                  let record = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let selected = WineEngine.recorded(in: record),
+                  record["installation_pending"] as? Bool != true else { return nil }
+            engine = selected
+        } else {
+            guard !files.fileExists(atPath: prefix.appendingPathComponent("drive_c").path) else { return nil }
+            engine = .rosetta
+        }
+        guard engine != .fex || supportsFEX else { return nil }
+        return feedURL.replacingOccurrences(of: "appcast.xml", with: "appcast-\(engine.rawValue).xml")
+    }
+
     public static func blockingReason(maintenance: Bool, processes: [WineProcess]) -> String? {
         if maintenance { return "安装、迁移或服务操作尚未结束，请完成后再安装更新。" }
         if ProcessInventory.isSolidWorksRunning(processes) {
