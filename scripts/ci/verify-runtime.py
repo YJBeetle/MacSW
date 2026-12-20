@@ -756,7 +756,8 @@ class RuntimeGate:
                 allowed_evidence.add(self.root / "evidence/signed-fex-fresh-install")
                 if os.environ.get("MACSW_STANDALONE_PREVIEW") == "true":
                     allowed_evidence.add(self.root / "evidence/signed-fex-repair")
-        if app.resolve() != self.root / "MacSW.app" or evidence.resolve() not in allowed_evidence:
+        evidence = evidence.resolve()
+        if app.resolve() != self.root / "MacSW.app" or evidence not in allowed_evidence:
             raise RuntimeError("Only the isolated CI App and evidence paths are allowed")
         self.app = app
         self.evidence = evidence
@@ -819,7 +820,9 @@ class RuntimeGate:
             for name in ("WINELOADER", "WINESERVER", "WINEDLLPATH", "DYLD_LIBRARY_PATH"):
                 self.env.pop(name, None)
             self.env["MACSW_CI_SIGNED_RUNTIME"] = "true"
-            self.cwd = self.cwd / signed_name
+            # Repair preserves drive C: and the previous phase's model outputs.
+            # Use the validated evidence phase for all signed work directories.
+            self.cwd = self.cwd / evidence.name
         self.cwd.mkdir(parents=True, exist_ok=True)
         temporary = self.cwd / "tmp"
         temporary.mkdir(exist_ok=True)

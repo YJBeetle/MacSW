@@ -978,6 +978,27 @@ class RuntimeAdapterTests(unittest.TestCase):
         self.assertEqual(result.stdout.splitlines(), ["python", "socket-imported", "created", "bound",
                                                       "listening", "connected", "accepted", "received"])
 
+    def test_signed_fex_repair_preserves_prior_model_outputs(self):
+        outputs = []
+        with patch.dict(os.environ, {"MACSW_CI_APP": str(self.app), "MACSW_STANDALONE_PREVIEW": "true"}):
+            for phase in ("signed-fex", "signed-fex-fresh-install", "signed-fex-repair"):
+                gate = ci.RuntimeGate(self.app, self.root / "evidence" / phase,
+                                      profile="visible-release", architecture="fex")
+                try:
+                    output = gate.prefix / "drive_c/MacSW/CI" / phase / "visible/release-model"
+                    with patch.object(ci, "HostMetrics", side_effect=RuntimeError("model directory ready")):
+                        with self.assertRaisesRegex(RuntimeError, "model directory ready"):
+                            gate.check_release_model("visible", {})
+                        marker = output / "modeling.json"
+                        marker.write_text(phase)
+                        outputs.append(marker)
+                        with self.assertRaises(FileExistsError):
+                            gate.check_release_model("visible", {})
+                finally:
+                    gate.mapping.unlink()
+        self.assertEqual([path.read_text() for path in outputs],
+                         ["signed-fex", "signed-fex-fresh-install", "signed-fex-repair"])
+
     def test_failed_fex_preparation_preserves_original_failure_and_limits_evidence(self):
         with patch.dict(os.environ, {"MACSW_CI_APP": str(self.app)}):
             gate = ci.RuntimeGate(self.app, self.root / "evidence/signed-fex",
