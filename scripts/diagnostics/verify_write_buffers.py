@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+import sys
 
 PROJECT = Path(__file__).resolve().parents[2]
 
@@ -19,9 +20,19 @@ def main():
     choice.add_argument('--app', type=Path)
     choice.add_argument('--runtime', type=Path)
     parser.add_argument('--evidence', type=Path, required=True)
+    parser.add_argument('--fex', action='store_true', help='Probe FEX in a dual-runtime App')
     args = parser.parse_args()
+    if args.fex and not args.app:
+        parser.error('--fex requires --app')
     wine = (args.runtime or args.app / 'Contents/Frameworks/wine').resolve()
     loader = wine / 'lib/wine/x86_64-unix/MacSW'
+    sys.path.insert(0, str(PROJECT / 'scripts/swcli'))
+    import wine_runtime
+    contents = args.app.resolve() / 'Contents' if args.app else None
+    fex = args.fex or (contents and wine_runtime.is_fex_only(contents))
+    if fex:
+        wine = wine_runtime.runtime_root(contents, 'fex')
+        loader = wine_runtime.loader_path(contents, 'fex')
     server = wine / 'bin/wineserver'
     if not loader.is_file() or not server.is_file():
         raise RuntimeError('Wine loader or wineserver is missing')
@@ -37,6 +48,9 @@ def main():
         env = dict(os.environ, WINEPREFIX=str(Path(directory) / 'bottle'),
                    WINELOADER=str(loader), WINESERVER=str(server), WINEDEBUG='-all',
                    WINEDLLOVERRIDES='winemenubuilder.exe=d;mscoree,mshtml=')
+        if fex:
+            env = wine_runtime.environment(contents, Path(directory) / 'bottle', 'fex')
+            env['WINEDLLOVERRIDES'] += ';mscoree,mshtml='
         def run(name, arguments, timeout):
             log = evidence / (name + '.log')
             with log.open('xb') as output:

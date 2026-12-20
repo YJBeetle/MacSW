@@ -1,5 +1,5 @@
 # Scope	Patch (application order)	Rebuilt Wine modules
-# Keep FEX loader and ntdll from the pinned runtime until ABI compatibility is verified.
+# Both runtimes rebuild ntdll. The standalone Rosetta launcher and FEX app loader differ.
 rosetta	0001-winemac-macsw-branding.patch	loader
 both	0002-winemac-metal-layer-clipping.patch	winemac.drv
 both	0003-win32u-no-capture-resend.patch	win32u
@@ -13,11 +13,11 @@ both	0010-comctl32-treeview-image-spacing.patch	comctl32_v6
 both	0012-win32u-preserve-custom-font-links.patch	win32u
 both	0013-winemac-screen-readback.patch	winemac.drv
 both	0014-msxml-schema-cache-namespace.patch	msxml3
-rosetta	0015-ntdll-probe-executable-file-mappings.patch	ntdll
+both	0015-ntdll-probe-executable-file-mappings.patch	ntdll
 both	0016-shell-native-file-manager.patch	explorer,shell32
 both	0017-comdlg32-native-file-panels.patch	comdlg32
 both	0018-shell32-disable-host-menu-builder.patch	shell32
-rosetta	0019-ntdll-serialize-process-write-buffer-flush.patch	ntdll
+both	0019-ntdll-serialize-process-write-buffer-flush.patch	ntdll
 both	0020-msxml-preserve-empty-element-namespace.patch	msxml3
 both	0021-winemac-refresh-display-topology.patch	win32u,winemac.drv
 both	0022-winemac-own-cocoa-startup-state.patch	winemac.drv

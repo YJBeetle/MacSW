@@ -55,3 +55,14 @@ CI 在打包后执行，日志与结果单独上传。完整源码构建、工�
 
 原始采样、原版／修复版模型 JSONL 和独立探针结果位于本机
 `/private/tmp/macsw-current-stall.qXKtGY`，不包含在发布包中。
+
+## FEX 对照
+
+FEX 和 Rosetta 的 macOS 路径都调用同一段线程寄存器查询逻辑。
+在 #338 拆出的 FEX 签名副本上，原版和同时带 0015、0019 的 ARM64
+ntdll 都通过了 x64、x86 各 1 线程和 8 线程的进度测试，8 线程均完成
+4,000 次调用。原版未复现死锁。保留共同保护，避免只在 Rosetta 侧修复。
+0015 的空前缀启动通过，未故意制造文件映射失败。
+
+双运行时包可用 `scripts/diagnostics/verify_write_buffers.py --fex --app <App路径> --evidence <新目录>`
+检查 FEX。独立 FEX 包会自动选择 ARM64 Wine。
