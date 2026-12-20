@@ -6,6 +6,8 @@ packaged helper using actual bottle drive mappings, never by assuming Z:.
 """
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from datetime import datetime, timezone
 import filecmp
 import hashlib
@@ -1054,11 +1056,67 @@ class RuntimeGate:
         # Acquisition is useful failure evidence but does not prove readiness.
         self.record["host_acquisitions"] = acquisitions
 
+    def sample_daemon_exit(self, launcher, mode):
+        """One bounded snapshot on the isolated runner, before any forced cleanup."""
+        report = {"utc_time": datetime.now(timezone.utc).isoformat(), "launcher_pid": launcher,
+                  "threshold_seconds": 12, "processes": []}
+        try:
+            result = subprocess.run(["/bin/ps", "-axo", "pid=,ppid=,stat=,comm="],
+                                    capture_output=True, text=True, timeout=5, check=True,
+                                    env={"LC_ALL": "C", "LANG": "C"})
+            roles = {r"c:\macsw\python311\python.exe": "python.exe",
+                     r"c:\macsw\python311\pythonw.exe": "pythonw.exe",
+                     r"c:\program files\solidworks\sldworks.exe": "sldworks.exe"}
+            for line in result.stdout.splitlines():
+                fields = line.split(None, 3)
+                if len(fields) != 4 or not fields[0].isdigit() or not fields[1].isdigit():
+                    continue
+                pid, parent = map(int, fields[:2])
+                role = "launcher" if pid == launcher and self.foreground is not None else roles.get(fields[3].lower())
+                if role and pid > 1:
+                    report["processes"].append({"role": role, "unix_pid": pid, "parent": parent,
+                                                "state": fields[2][:1]})
+
+            def sample(row):
+                pid = row["unix_pid"]
+                output = self.evidence / f"{mode}-exit-sample-{pid}.log"
+                row["evidence"] = output.name
+                try:
+                    sampled = subprocess.run(["/usr/bin/sample", str(pid), "2", "10", "-file", str(output)],
+                                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                             stderr=subprocess.DEVNULL, timeout=SAMPLE_TIMEOUT_SECONDS,
+                                             env={"LC_ALL": "C", "LANG": "C"})
+                    row["exit_code"] = sampled.returncode
+                except (OSError, subprocess.SubprocessError) as error:
+                    row["diagnostic_error"] = type(error).__name__
+                row["evidence_present"] = output.is_file()
+
+            # Capture daemon, worker, SW and launcher together; any may disappear mid-sample.
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                list(pool.map(sample, report["processes"][:4]))
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+            report["diagnostic_error"] = type(error).__name__
+        self.record.setdefault("daemon_exit_samples", {})[mode] = report
+
+    @contextmanager
+    def exit_diagnostics(self):
+        # Keep the original 90 s wait running while the diagnostic collects stacks.
+        mode = self.record["phase"].split(".", 1)[0]
+        mode = mode if mode in ("visible", "hidden") else "daemon"
+        timer = threading.Timer(12, self.sample_daemon_exit, args=(self.foreground.pid, mode))
+        timer.start()
+        try:
+            yield
+        finally:
+            timer.cancel()
+            timer.join()
+
     def stop(self):
         self.command([self.cli, "daemon", "stop", "--json"])
         if self.foreground is not None:
-            if self.foreground.wait(timeout=90) != 0:
-                raise RuntimeError("swclid shutdown failed")
+            with self.exit_diagnostics():
+                if self.foreground.wait(timeout=90) != 0:
+                    raise RuntimeError("swclid shutdown failed")
             self.foreground = None
         if self.log:
             self.log.close()
@@ -1277,7 +1335,13 @@ class RuntimeGate:
         # The shared entrypoint already requested public daemon stop. Its
         # acknowledgment is not sufficient: require normal launcher exit and
         # disappearance of SW on this isolated hosted VM, before forced cleanup.
-        if self.foreground is None or self.foreground.wait(timeout=90) != 0:
+        if self.foreground is None:
+            raise RuntimeError("swclid did not exit normally")
+        with self.exit_diagnostics():
+            self.wait_for_visible_exit()
+
+    def wait_for_visible_exit(self):
+        if self.foreground.wait(timeout=90) != 0:
             raise RuntimeError("swclid did not exit normally")
         self.record["server_exit_code"] = self.foreground.returncode
         self.foreground = None

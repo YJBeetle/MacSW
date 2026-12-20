@@ -1561,9 +1561,57 @@ class RuntimeAdapterTests(unittest.TestCase):
         with patch.object(ci.subprocess, "run", return_value=SimpleNamespace(returncode=0, stdout="")):
             gate.finish_visible_daemon()
         daemon.wait.assert_called_once_with(timeout=90)
+        self.assertNotIn("daemon_exit_samples", gate.record)
         self.assertEqual(gate.record["server_exit_code"], 0)
         self.assertTrue(gate.record["host_process_exited"])
         self.assertIsNone(gate.foreground)
+
+    def test_exit_sample_collects_only_known_processes_without_changing_deadline(self):
+        gate = self.gate(profile="visible-smoke")
+        gate.record["phase"] = "visible.visible-smoke"
+        gate.foreground = Mock(pid=101)
+        timeout = subprocess.TimeoutExpired(["swcli"], 90)
+        gate.foreground.wait.side_effect = timeout
+        rows = (r"101 1 S /private/launcher" "\n"
+                r"102 101 S C:\MacSW\Python311\python.exe" "\n"
+                r"103 1 R C:\MacSW\Python311\python.exe" "\n"
+                r"104 1 S C:\Program Files\SOLIDWORKS\SLDWORKS.exe" "\n"
+                r"105 1 R C:\unrelated\python.exe" "\n"
+                r"106 1 S /private/other/python3" "\n")
+        def run(command, **kwargs):
+            if command[0] == "/bin/ps":
+                return SimpleNamespace(stdout=rows)
+            if command[1] == "103":
+                raise ProcessLookupError("private text")
+            Path(command[-1]).write_text("stack")
+            return SimpleNamespace(returncode=0)
+
+        def fire(seconds, callback, args):
+            self.assertEqual(seconds, 12)
+            timer = Mock()
+            timer.start.side_effect = lambda: callback(*args)
+            return timer
+
+        with patch.object(ci.threading, "Timer", side_effect=fire), patch.object(ci.subprocess, "run", side_effect=run):
+            with self.assertRaises(subprocess.TimeoutExpired) as caught:
+                gate.finish_visible_daemon()
+        self.assertIs(caught.exception, timeout)
+        gate.foreground.wait.assert_called_once_with(timeout=90)
+        report = gate.record["daemon_exit_samples"]["visible"]
+        self.assertEqual([p["unix_pid"] for p in report["processes"]], [101, 102, 103, 104])
+        self.assertEqual(report["processes"][2]["diagnostic_error"], "ProcessLookupError")
+        self.assertEqual(sum(p["evidence_present"] for p in report["processes"]), 3)
+        self.assertNotIn("private", json.dumps(report))
+
+    def test_exit_snapshot_failure_does_not_hide_launcher_failure(self):
+        gate = self.gate()
+        gate.foreground = Mock(pid=123)
+        gate.foreground.wait.return_value = 7
+        with patch.object(ci.subprocess, "run", side_effect=OSError("private text")):
+            gate.sample_daemon_exit(123, "hidden")
+            with self.assertRaisesRegex(RuntimeError, "did not exit normally"):
+                gate.finish_visible_daemon()
+        self.assertEqual(gate.record["daemon_exit_samples"]["hidden"]["diagnostic_error"], "OSError")
 
     def test_visible_exit_rejects_abnormal_daemon_or_surviving_sw(self):
         gate = self.gate(profile="visible-smoke")
