@@ -85,7 +85,20 @@ FEX_PE_MODULES = {
        )
        for cpu, arch in (("ARM64", "aarch64-windows"), ("X86", "i386-windows"))},
 }
+# FEX translates the guest CLR as well as the application. The ARM64
+# engine alone does not cover x64 CCWs or 32-bit COM helpers.
+FEX_MONO_OVERLAYS = {
+    "FEXMonoX64SHA256": ("MonoCCWModuleSHA256", "bin/libmono-2.0-x86_64.dll"),
+    "FEXMonoX86SHA256": ("MonoPatchSHA256", "bin/libmono-2.0-x86.dll"),
+    "FEXMonoMscorlibSHA256": ("MonoMscorlibSHA256", "lib/mono/4.5/mscorlib.dll"),
+}
+FEX_MONO_LOCAL = {key: relative for key, (_, relative) in FEX_MONO_OVERLAYS.items()}
+FEX_MONO_LOCAL["FEXMonoDLLSHA256"] = "bin/libmono-2.0-arm64.dll"
+# Pre-overlay 11.3.0 installations could park the stock MSI without recording its hash.
+LEGACY_MONO_ARM64 = "03d9223853e9581420a937091ed516a0aec2534060cef63214baff603308d090"
 FEX_MODULES = {
+    **{key: "share/wine/mono/wine-mono-{FEXMonoVersion}/" + path
+       for key, (_, path) in FEX_MONO_OVERLAYS.items()},
     "FEXLoaderSHA256": "lib/wine/aarch64-unix/MacSW.app/Contents/MacOS/wine",
     "FEXWineSHA256": "bin/wine",
     "FEXWineserverSHA256": "bin/wineserver",
@@ -535,12 +548,25 @@ def prepare_fex_install(contents, prefix):
                                    runtime / FEX_MODULES["FEXMonoMSISHA256"].format(**values),
                                    "/qn", "/norestart"], log, runtime="fex", timeout=300)
             stop(contents, prefix, log, runtime="fex")
-        target = mono / "lib/mono/4.5/mscorlib.dll"
+        sync_fex_mono(contents, prefix, values)
+
+
+def sync_fex_mono(contents, prefix, values, *, verify_only=False):
+    # mscoree prefers the MSI copy over RuntimePath, including after repair.
+    mono = prefix / "drive_c/windows/mono/mono-2.0"
+    runtime = runtime_root(contents, "fex")
+    for key, relative in FEX_MONO_LOCAL.items():
+        target = mono / relative
         if not target.is_file() or not target.resolve().is_relative_to(prefix.resolve()):
-            raise RuntimeError("FEX Wine Mono 安装目标缺失或指向容器外。")
-        # mscoree prefers C:\\windows\\mono over the configured RuntimePath.
-        # Replace only the managed IL assembly; the ARM64 Mono engine stays in place.
-        stage_file(managed_com_file(contents, values, "MonoMscorlibSHA256"), target)
+            raise RuntimeError(f"FEX Mono 安装目标缺失或指向容器外: {relative}")
+        if file_digest(target) == values[key]:
+            continue
+        source = runtime / FEX_MODULES[key].format(**values)
+        if verify_only or file_digest(source) != values[key]:
+            raise RuntimeError(f"FEX Mono 校验失败: {relative}")
+        stage_file(source, target)
+        if file_digest(target) != values[key]:
+            raise RuntimeError(f"FEX Mono 写入校验失败: {relative}")
 
 
 def finish_fex_install(contents, prefix):
@@ -554,9 +580,7 @@ def finish_fex_install(contents, prefix):
         executable = prefix / "drive_c/Program Files"
         if not any(executable.glob("**/SLDWORKS.exe")):
             raise RuntimeError("未找到已安装的 SOLIDWORKS。")
-        target = prefix / "drive_c/windows/mono/mono-2.0/lib/mono/4.5/mscorlib.dll"
-        if file_digest(target) != values["MonoMscorlibSHA256"]:
-            raise RuntimeError("FEX 完成前的 Mono COM 程序集校验失败。")
+        sync_fex_mono(contents, prefix, values, verify_only=True)
         record = read_metadata(receipt)
         del record["installation_pending"]
         write_json(receipt, record)
@@ -728,11 +752,8 @@ def boot(contents, prefix, log, *, runtime="rosetta", workspace=None):
         target.parent.mkdir(parents=True, exist_ok=True)
         stage_file(managed_com_file(contents, values, key), target)
     if runtime == "fex":
-        local_mscorlib = prefix / "drive_c/windows/mono/mono-2.0/lib/mono/4.5/mscorlib.dll"
-        if local_mscorlib.is_file():
-            if not local_mscorlib.resolve().is_relative_to(prefix.resolve()):
-                raise RuntimeError("FEX Mono 路径指向容器外部。")
-            stage_file(managed_com_file(contents, values, "MonoMscorlibSHA256"), local_mscorlib)
+        if (prefix / "drive_c/windows/mono/mono-2.0").exists():
+            sync_fex_mono(contents, prefix, values)
     # Check protocol dependencies after wineboot, before allowing a launch.
     run(contents, prefix, [r"C:\windows\system32\reg.exe", "query", r"HKCR\SldWorks.Application\CLSID"],
         log, **options)
@@ -1001,8 +1022,12 @@ def switch_local_mono(candidate, source, target):
     if not engine.exists() and leaving:
         return
     values = (source if leaving else target)["identity"]
+    expected = {values.get("FEXMonoDLLSHA256")}
+    if not leaving:
+        expected = ({source["parked_fex_mono"]} if "parked_fex_mono" in source
+                    else expected | {LEGACY_MONO_ARM64})
     if (dst.exists() or engine.resolve() != engine or not engine.is_file()
-            or file_digest(engine) != values.get("FEXMonoDLLSHA256")):
+            or file_digest(engine) not in expected):
         raise RuntimeError("FEX Mono 目录冲突或架构模块校验失败，未切换容器。")
     dst.parent.mkdir(parents=True, exist_ok=True)
     src.rename(dst)
@@ -1311,6 +1336,9 @@ def switch_runtime_locked(contents, prefix, runtime, *, update=False):
         target["rosetta_wow64"] = (saved_wow64(source) if previous_runtime == "fex"
                                  else wow64_registry(prefix / "system.reg"))
         saved_wow64(target)
+    if previous_runtime == "fex" and runtime == "rosetta" and (
+            prefix / "drive_c/windows/mono/mono-2.0/bin/libmono-2.0-arm64.dll").is_file():
+        target["parked_fex_mono"] = source["identity"]["FEXMonoDLLSHA256"]
     if source == target:
         print(f"{runtime} 运行时已是当前版本。", flush=True)
         return
@@ -1436,7 +1464,8 @@ def migrate(contents, prefix, *, retry=False):
             stop(contents, prefix, log)
             write_json(root / "last-upgrade.json", journal)
             write_json(root / "receipt.json", {"format": 2, "prefix_id": old["prefix_id"],
-                                               "identity": values, "active_app": active_app})
+                                               "identity": values, "active_app": active_app,
+                                               **{k: old[k] for k in ("parked_fex_mono",) if k in old}})
             (root / "pending.json").unlink()
             print("升级及依赖检查完成；请启动 SOLIDWORKS 验收。", flush=True)
         except Exception as error:

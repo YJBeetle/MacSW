@@ -243,3 +243,19 @@ RuntimePath／RegAsm 绑定和依赖检查；旧 App 与容器备份保留。备
 启动和空文档列表读取，COM 宿主 PID 为 420。现有许可配置未改动。
 这是新共享包的启动及运行时原语验证，本次未重跑手动 Toolbox 配置确认或
 完整装配体保存重开，不将此前 GUI 证据冒充为这次新包的实测。
+
+## FEX 的 Mono 引擎覆盖
+
+在 #338 的独立 FEX 测试副本上，x64 和显式 ARM64 的 COM 过度释放探针都曾在
+`cominterop.c:3392` 触发断言。AnyCPU 在该环境中加载 x64 引擎，不能替代 ARM64 探针。
+
+- x86、x64 引擎和 mscorlib 来自双运行时打包阶段已校验的共享 Mono 产物。
+  删除 Rosetta 目录前将它们复制进 WineFEX，保留 FEX 自带的 BTLS 动态库。
+- ARM64 引擎由 `scripts/experiments/wine-arm64/build-mono.sh` 使用相同的
+  Mono 源码归档和固定版本 llvm-mingw 编译。归档哈希在编译前校验。
+- 容器内的 `C:\windows\mono\mono-2.0` 优先于 RuntimePath。首装、修复和
+  迁移时同步三个引擎和 mscorlib，安装结束再检查四个文件的摘要。
+- 在 macOS 27 的签名包上运行 `scripts/ci/verify-toolbox-native.py --fex`。
+  探针检查三种架构的额外 Release 和重新获取引用，并检查 x64 和 ARM64 的
+  BTLS 本地证书解析。ARM64 用例还要求日志证明原生引擎已加载。
+  这些探针不覆盖完整 Toolbox 界面操作。

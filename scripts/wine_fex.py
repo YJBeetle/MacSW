@@ -15,7 +15,7 @@ import tempfile
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import wine_patches
 sys.path.insert(0, str(Path(__file__).resolve().parent / "swcli"))
-from wine_runtime import FEX_PE_MODULES
+from wine_runtime import FEX_MONO_OVERLAYS, FEX_PE_MODULES
 
 PROJECT = Path(__file__).resolve().parents[1]
 EXPERIMENT = PROJECT / "scripts/experiments/wine-arm64"
@@ -80,6 +80,8 @@ MODULES = {
     "FEXEmulatorX86SHA256": f"{PE}/libwow64fex.dll",
     "FEXProbeX64SHA256": "probe-x64.exe",
     "FEXMonoDLLSHA256": MONO_DLL,
+    **{key: f"{MONO}/wine-mono-{MONO_VERSION}/{relative}"
+       for key, (_, relative) in FEX_MONO_OVERLAYS.items()},
     **FEX_PE_MODULES,
 }
 SIGNED_MODULES = {key: relative for key, relative in MODULES.items()
@@ -176,6 +178,9 @@ def verify_payload(app):
     if any(manifest.get(key) != value for key, value in expected.items()):
         raise RuntimeError("Bundled FEX provenance differs from the pinned inputs")
 
+    if any(manifest.get(key) != manifest.get(shared)
+           for key, (shared, _) in FEX_MONO_OVERLAYS.items()):
+        raise RuntimeError("FEX Mono guest modules differ from shared patch identities")
     runtime = app / ROOT
     if runtime.is_symlink() or runtime.resolve() != runtime or not runtime.is_dir():
         raise RuntimeError("Expected a standalone FEX runtime directory")
@@ -301,6 +306,21 @@ def fetch(dist):
             download.replace(target)
 
 
+def stage_guest_mono(app, manifest):
+    if manifest.get("MonoVersion") != MONO_VERSION:
+        raise RuntimeError("Wine Mono guest version mismatch")
+    source = app / "Contents/Resources/Wine" / MONO / f"wine-mono-{MONO_VERSION}"
+    for key, (shared, relative) in FEX_MONO_OVERLAYS.items():
+        src = require_file(source / relative)
+        if digest(src) != manifest.get(shared):
+            raise RuntimeError(f"Invalid shared Mono module: {shared}")
+        target = require_file(app / ROOT / MODULES[key])
+        shutil.copy2(src, target)
+        if digest(target) != manifest[shared]:
+            raise RuntimeError(f"Invalid FEX Mono module: {key}")
+        manifest[key] = manifest[shared]
+
+
 def stage(app, dist, work):
     if app.is_symlink() or not app.is_dir():
         raise RuntimeError("Optional FEX packaging requires the staged MacSW.app")
@@ -328,6 +348,8 @@ def stage(app, dist, work):
         mono.mkdir(parents=True, exist_ok=True)
         subprocess.run(["/usr/bin/tar", "-xf", dist / MONO_ASSET, "-C", mono], check=True)
         shutil.copy2(dist / MONO_MSI, mono / MONO_MSI)
+        subprocess.run(["/bin/bash", EXPERIMENT / "build-mono.sh", dist,
+                        require_file(runtime / MONO_DLL), staging], check=True, env=environment)
         subprocess.run([toolchain_bin / "x86_64-w64-mingw32-clang",
                         "-Os", "-o", runtime / "probe-x64.exe", EXPERIMENT / "probe-x64.c"],
                        check=True, env=environment)
@@ -340,6 +362,7 @@ def stage(app, dist, work):
         runtime.rename(app / ROOT)
     path = manifest_for(app)
     manifest = plistlib.loads(path.read_bytes())
+    stage_guest_mono(app, manifest)
     manifest.update(IDENTITY)
     manifest["FEXPatchSHA256"] = patch_digest()
     manifest.update({key: digest(require_file(app / ROOT / relative)) for key, relative in MODULES.items()})
@@ -354,7 +377,9 @@ def stage(app, dist, work):
         f"FEX downstream patches: {SOURCE_URL}/blob/{SOURCE_REVISION}/pkgs/fex_2611/default.nix\n"
         f"Upstream Wine source: https://dl.winehq.org/wine/source/11.x/wine-{VERSION}.tar.xz\n"
         "MacSW patched modules: https://github.com/YJBeetle/MacSW/tree/master/patches/wine-crossover\n"
-        f"ARM64 Wine Mono source: https://github.com/wine-mono/wine-mono/tree/wine-mono-{MONO_VERSION}\n"
+        f"Base Wine Mono archive source: https://github.com/wine-mono/wine-mono/tree/wine-mono-{MONO_VERSION}\n"
+        f"Native and guest Mono engines: https://github.com/YJBeetle/mono/tree/{manifest['MonoSourceCommit']}\n"
+        f"Mono source archive SHA-256: {manifest['MonoSourceSHA256']}\n"
         + "".join(f"{name}: {url}\nSHA-256: {sha256}\n" for name, (url, sha256) in ASSETS.items()),
         encoding="utf-8",
     )

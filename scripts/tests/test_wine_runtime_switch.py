@@ -55,6 +55,28 @@ class WineRuntimeSwitchTests(unittest.TestCase):
         self.initial_receipt = RUNTIME.read_json(self.receipt)
         self.initial_inode = self.prefix.stat().st_ino
 
+    def test_fex_msi_and_repair_refresh_all_engines(self):
+        root = self.prefix / "drive_c/windows/mono/mono-2.0"
+        arm = root / "bin/libmono-2.0-arm64.dll"
+        arm.parent.mkdir(parents=True)
+        arm.write_bytes(b"native")
+        for key, (_, relative) in RUNTIME.FEX_MONO_OVERLAYS.items():
+            target = root / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(b"unpatched")
+        with self.assertRaisesRegex(RuntimeError, "Mono"):
+            RUNTIME.sync_fex_mono(self.contents, self.prefix, self.values, verify_only=True)
+        RUNTIME.sync_fex_mono(self.contents, self.prefix, self.values)
+        RUNTIME.sync_fex_mono(self.contents, self.prefix, self.values, verify_only=True)
+        self.assertEqual(arm.read_bytes(), b"FEXMonoDLLSHA256")
+        for key, (_, relative) in RUNTIME.FEX_MONO_OVERLAYS.items():
+            self.assertEqual((root / relative).read_bytes(), key.encode())
+        target.unlink()
+        target.symlink_to(self.external)
+        with self.assertRaisesRegex(RuntimeError, "容器外"):
+            RUNTIME.sync_fex_mono(self.contents, self.prefix, self.values)
+        self.assertEqual(self.external.read_text(), "host document")
+
     def test_pending_fex_install_blocks_launch_and_existing_prefix_is_preserved(self):
         fresh = self.directory / "fresh"
         with (patch.object(RUNTIME, "check_switch_host"),
@@ -421,6 +443,15 @@ class WineRuntimeSwitchTests(unittest.TestCase):
         held.write_bytes(b"FEXMonoDLLSHA256")
         RUNTIME.switch_local_mono(self.prefix, ros, fex)
         self.assertEqual(arm.read_bytes(), b"FEXMonoDLLSHA256")
+
+    def test_parked_mono_uses_prior_receipt_when_the_engine_changed(self):
+        held = self.prefix / "drive_c/MacSW/FEXMono/bin/libmono-2.0-arm64.dll"
+        held.parent.mkdir(parents=True)
+        held.write_bytes(b"previous verified engine")
+        old = dict(self.initial_receipt, parked_fex_mono=RUNTIME.file_digest(held))
+        fex = {"format": 3, "runtime": "fex", "identity": self.values}
+        RUNTIME.switch_local_mono(self.prefix, old, fex)
+        self.assertFalse(held.exists())
 
     def test_rosetta_vc_requires_verified_cache_only_for_incompatible_modules(self):
         header = bytearray(64)

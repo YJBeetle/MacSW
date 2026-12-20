@@ -25,6 +25,20 @@ class FEXPackagingTests(unittest.TestCase):
         self.runtime = self.app / wine_fex.ROOT
         self.manifest = wine_fex.manifest_for(self.app)
 
+    def test_fex_stages_verified_guest_mono_from_the_dual_bundle(self):
+        values = {"MonoVersion": wine_fex.MONO_VERSION}
+        for key, (shared, _) in wine_fex.FEX_MONO_OVERLAYS.items():
+            relative = wine_fex.MODULES[key]
+            src = self.put(self.app / "Contents/Resources/Wine" / relative, shared.encode())
+            self.put(self.runtime / relative, b"stock")
+            values[shared] = wine_fex.digest(src)
+        wine_fex.stage_guest_mono(self.app, values)
+        for key, (shared, _) in wine_fex.FEX_MONO_OVERLAYS.items():
+            self.assertEqual(wine_fex.digest(self.runtime / wine_fex.MODULES[key]), values[shared])
+        src.write_bytes(b"stale")
+        with self.assertRaisesRegex(RuntimeError, "shared Mono"):
+            wine_fex.stage_guest_mono(self.app, values)
+
     def test_nested_packaging_applies_git_and_unified_patches_in_order(self):
         root = self.app.parent / "checkout"
         source = root / "build/app/.package/test/source"
@@ -113,6 +127,7 @@ class FEXPackagingTests(unittest.TestCase):
                 patch.object(wine_fex, "MONO_MSI_SHA256", wine_fex.digest(msi)):
             self.put(self.manifest, plistlib.dumps(
                 {"WineVersion": "11.23", **wine_fex.IDENTITY, **modules,
+                 **{shared: modules[k] for k, (shared, _) in wine_fex.FEX_MONO_OVERLAYS.items()},
                  "FEXPatchSHA256": wine_fex.patch_digest()}))
             wine_fex.verify_payload(self.app)
             loader = self.runtime / wine_fex.LOADER_BIN
