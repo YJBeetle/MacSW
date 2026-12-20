@@ -366,6 +366,14 @@ SOLIDWORKS。两轮都检查进程加载的模块、样件打开、建模、保�
 
 1. 先以 `MACSW_RELEASE_LAYOUT="bridge"` 和 `MACSW_RELEASE_WINE_FEX="true"` 发布一个新版本和递增构建号的双运行时 App。沿用双运行时验收。发布目录中的 `appcast.xml`、`appcast-rosetta.xml`、`appcast-fex.xml` 此时内容相同。旧客户端升级到过渡版后，Sparkle 根据已完成的容器记录选择后续地址。空白容器默认 Rosetta，记录损坏、迁移未完成或系统不支持所选 FEX 时沿用旧地址。
 2. 实测升级后，在下一个版本的 `config/versions.env` 设置 `MACSW_RELEASE_LAYOUT="split"`、`MACSW_BRIDGE_VERSION`（不带 v）和 `MACSW_BRIDGE_FEED_SHA256`（已公开过渡版 appcast.xml 的 SHA-256）。保留双运行时构建和 desktop-auto。发布检查要求过渡版是已发布的祖先版本，公钥一致，过渡版三个更新文件的 GitHub 资产摘要均与固定值一致，且旧入口的下载地址和字节数与过渡包匹配。后续独立版仍保留这个旧地址和过渡包。
-3. 在 master 手动构建，启用 `include_wine_fex`、`signed_preview_build`。签名时启用 `preview_only` 和 `standalone_preview`。两个 ZIP 必须来自同一次构建并分别通过公证。macOS 27 上验证 Rosetta → FEX → Rosetta，再执行 FEX 冷装及原容器重装。五个阶段都要有可校验的 SOLIDWORKS 和 Toolbox 记录。
+3. 在 master 手动构建，启用 `include_wine_fex`、`signed_preview_build`。签名时启用 `preview_only` 和 `standalone_preview`。两个 ZIP 必须来自同一次构建并分别通过公证。macOS 27 上验证 Rosetta → FEX → Rosetta，再执行 FEX 冷装及原容器重装。首次拆包的五个阶段都要有可校验的 SOLIDWORKS 和 Toolbox 记录。
 4. 使用上文的 Verify MacSW preview 和 Publish verified MacSW Release 两次手动操作。预检会核对原始签名 ZIP、两份签名清单、运行时证据及过渡版。隐藏验收绑定两份原包及证据摘要。仍要求首次运行通过。独立包模式禁止直接推标签发布。
 5. 发布目录含两个原始 ZIP、两个独立更新文件、旧版入口、源码、双份签名及公证记录和 SHA256SUMS。检查两个独立更新文件的版本和构建号均递增，分别使用对应的 App 验证更新。切换独立包仍需用户主动迁移。
+
+### 拆包后的验收分级
+
+首次拆包及补丁号为 3 的倍数的版本一律完整验收。其余补丁版与同一主次版本最近的完整基准比较，例如 0.4.1、0.4.2 都与 0.4.0 比较，0.4.3 再跑完整验收。基准必须是已公开的独立版祖先，两个包的发布记录都要证明五轮通过。
+
+只有累计差异限于文档、README、运行时设置视图 WineEngineSection.swift 和版本号、构建号时，才省去 FEX 冷装及原容器重装两轮。仍执行 Rosetta 安装、两个签名包的真实 CAD、Toolbox、macOS 27 双向迁移及回切、清场与隐藏验收。其余变更或无法确认基准时执行全部五轮。
+
+发布器按签名提交重新判断范围。若仅部分安装步骤跳过、所需报告缺失或复核时无法证明精简条件，停止发布。release-info.zip 内两份 provenance.json 的 preview_promotion.verified_profiles 记录实际完成的阶段。

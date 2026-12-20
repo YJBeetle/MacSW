@@ -240,11 +240,81 @@ class PreviewPromotionTests(unittest.TestCase):
         for preview, split in [(True, False), (False, True)]:
             with self.assertRaises(RuntimeError):
                 publisher.validate_signing_run(record, jobs, preview=preview, split=split)
+        permitted = self.enterContext(patch.object(publisher.split_policy, 'core_allowed', return_value=False))
         for step in jobs[3]['steps']:
             step['conclusion'] = 'skipped'
             with self.assertRaises(RuntimeError):
                 publisher.validate_signing_run(record, jobs, preview=True, split=True)
             step['conclusion'] = 'success'
+
+        for step in jobs[3]['steps']:
+            if step['name'] in publisher.INSTALL_STEPS:
+                step['conclusion'] = 'skipped'
+        def validate():
+            return publisher.validate_signing_run(record, jobs, preview=True, split=True)
+        with self.assertRaises(RuntimeError):
+            validate()
+        permitted.return_value = True
+        self.assertEqual(validate(), publisher.split_policy.CORE)
+        for step in jobs[3]['steps']:
+            with self.subTest(step=step['name']), patch.dict(step, conclusion=(
+                    'success' if step['name'] in publisher.INSTALL_STEPS else 'skipped')), self.assertRaises(RuntimeError):
+                validate()
+        jobs[3]['steps'].pop()
+        with self.assertRaises(RuntimeError):
+            validate()
+
+    def test_split_plan_rechecks_published_baseline_and_cumulative_diff(self):
+        plan = publisher.split_policy
+        base = 'b' * 40
+        current = dict(APP_VERSION='0.4.1', APP_BUILD='29', MACSW_RELEASE_LAYOUT='split')
+        previous = dict(current, APP_VERSION='0.4.0', APP_BUILD='28')
+        paths = ['config/versions.env', 'docs/releases/v0.4.1.md',
+                 'macos/Bootstrap/Sources/MacSWApp/Features/Settings/WineEngineSection.swift']
+        def git(op, *args):
+            if op == 'rev-parse':
+                self.assertEqual(args[-1], 'refs/tags/v0.4.0^{commit}')
+                return base
+            if op == 'merge-base':
+                self.assertEqual(args, ('--is-ancestor', base, self.sha))
+                return ''
+            if op == 'diff':
+                self.assertEqual(args[-3:], (base, self.sha, '--'))
+                return '\n'.join(paths)
+            self.assertEqual(op, 'show')
+            values = previous if args[0].startswith(base) else current
+            return '\n'.join(f'{k}="{v}"' for k, v in values.items())
+        policy = publisher.signing.policy
+        self.enterContext(patch.object(policy, 'git', side_effect=git))
+        self.enterContext(patch.object(policy, 'source_versions', side_effect=lambda sha: current if sha == self.sha else previous))
+        def check():
+            return plan.core_allowed(self.sha, policy, lambda tag: release)
+        def receipt(commit, profiles):
+            stream = io.BytesIO()
+            with zipfile.ZipFile(stream, 'w') as z:
+                for prefix in ('', 'fex/'):
+                    z.writestr(prefix + 'provenance.json', json.dumps(dict(
+                        source_commit=commit, preview_promotion=dict(verified_profiles=profiles))))
+            return stream.getvalue()
+        raw = receipt(base, plan.FULL)
+        asset = dict(name='release-info.zip', digest='sha256:' + hashlib.sha256(raw).hexdigest(),
+                     browser_download_url='https://github.com/YJBeetle/MacSW/releases/download/v0.4.0/release-info.zip')
+        release = dict(tag_name='v0.4.0', draft=False, prerelease=False, assets=[asset])
+        self.enterContext(patch.object(plan.urllib.request, 'urlopen', side_effect=lambda *a, **kw: io.BytesIO(raw)))
+        self.assertTrue(check())
+        for change in [dict(APP_VERSION='0.4.0'), dict(APP_VERSION='0.4.3'), dict(WINE_VERSION='new'),
+                       dict(MACSW_RELEASE_LAYOUT='bridge')]:
+            with patch.dict(current, change):
+                self.assertFalse(check())
+        for path in ['scripts/sign_app.py', 'Dependencies/SWCLI', 'patches/wine/x.patch', 'unknown']:
+            paths.append(path)
+            self.assertFalse(check())
+            paths.pop()
+        with patch.dict(release, draft=True):
+            self.assertFalse(check())
+        for raw in [receipt(self.sha, plan.FULL), receipt(base, plan.CORE), b'invalid']:
+            asset['digest'] = 'sha256:' + hashlib.sha256(raw).hexdigest()
+            self.assertFalse(check())
 
     def test_pair_evidence_requires_both_hashes_and_every_toolbox_check(self):
         data = {'standalone-archives.json': dict(rosetta='ros', fex='fex'),
@@ -255,12 +325,12 @@ class PreviewPromotionTests(unittest.TestCase):
             data[f'signed-{name}/visible/toolbox/toolbox.json'] = dict(
                 completed=True, outcome='passed', native_test='passed', cleanup_errors=[], evidence_errors=[],
                 sample=dict(sha256_before='a'*64, sha256_after='a'*64))
-        def check(ros='ros'):
+        def check(ros='ros', profiles=publisher.PAIR_PROFILES):
             path = self.root / 'reports.zip'
             with zipfile.ZipFile(path, 'w') as z:
                 for key, value in data.items():
                     z.writestr(key, json.dumps(value))
-            publisher.verify_pair(path, self.sha, ros, 'fex')
+            publisher.verify_pair(path, self.sha, ros, 'fex', profiles)
         with patch.object(publisher.signing, 'validate_signed_runtime') as verify:
             check()
             self.assertEqual([c.args[1] for c in verify.call_args_list],
@@ -274,6 +344,14 @@ class PreviewPromotionTests(unittest.TestCase):
             del data['signed-fex-fresh-install/runtime.json']
             with self.assertRaisesRegex(RuntimeError, 'fresh-install'):
                 check()
+
+            for key in list(data):
+                if key.startswith(('signed-fex-fresh-install/', 'signed-fex-repair/')):
+                    del data[key]
+            check(profiles=publisher.split_policy.CORE)
+            del data['signed-rosetta-rollback/runtime.json']
+            with self.assertRaisesRegex(RuntimeError, 'rollback'):
+                check(profiles=publisher.split_policy.CORE)
 
     def test_split_pins_original_dual_feed(self):
         base = 'https://github.com/YJBeetle/MacSW/releases/download/v0.3.4/'

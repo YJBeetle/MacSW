@@ -26,6 +26,7 @@ spec = importlib.util.spec_from_file_location('signing_input', PROJECT / 'script
 signing = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(signing)
 import distribution_channel as channels
+from ci import split_policy
 REPOSITORY = signing.REPOSITORY
 ROOT = f'repos/{REPOSITORY}'
 NAMESPACE = '{http://www.andymatuschak.org/xml-namespaces/sparkle}'
@@ -95,6 +96,7 @@ def fetch_artifact(item, path):
 
 
 def validate_signing_run(record, jobs, *, preview=False, split=False):
+    core = False
     if split:
         if not preview or [j['conclusion'] for j in jobs if j['name'] == 'accept-candidate'] != ['skipped']:
             raise RuntimeError('A standalone pair requires manual preview verification')
@@ -104,8 +106,12 @@ def validate_signing_run(record, jobs, *, preview=False, split=False):
                                           'verify-signed-bootstrap', 'verify-signed-dual-runtime'}:
             raise RuntimeError('Incomplete standalone signing jobs')
         dual, = [j for j in jobs if j['name'] == 'verify-signed-dual-runtime']
+        core = any(x['name'] in INSTALL_STEPS and x['conclusion'] == 'skipped' for x in dual['steps'])
+        if core and not split_policy.core_allowed(record['head_sha'], signing.policy, release_for_tag):
+            raise RuntimeError('Full FEX installation checks required')
         for step in PAIR_STEPS:
-            if [x['conclusion'] for x in dual['steps'] if x['name'] == step] != ['success']:
+            expected = 'skipped' if core and step in INSTALL_STEPS else 'success'
+            if [x['conclusion'] for x in dual['steps'] if x['name'] == step] != [expected]:
                 raise RuntimeError('Incomplete standalone check: ' + step)
     if preview:
         if (record.get('display_title') != PREVIEW_TITLE or record.get('event') != 'workflow_dispatch'
@@ -130,6 +136,7 @@ def validate_signing_run(record, jobs, *, preview=False, split=False):
             any(j['conclusion'] != 'success' for j in legacy_jobs) or
             any(j['conclusion'] not in ('success', 'skipped') for j in dual_jobs)):
         raise RuntimeError('Both trusted signing and macOS 15 bootstrap jobs must pass')
+    return split_policy.CORE if core else PAIR_PROFILES
 
 
 def validate_dual_runtime(jobs, provenance, archive, values, *, preview=False):
@@ -507,21 +514,24 @@ def verify_hidden(check_id, binding, output):
     return reports['hidden-release']
 
 
-PAIR_STEPS = (
+CORE_STEPS = (
     'Verify standalone signatures and Sparkle feeds',
     'Check signed FEX Mono engines and concurrent barriers before CAD installation',
     'Verify signed Rosetta CAD runtime', 'Switch to FEX and verify signed CAD runtime',
     'Verify rollback and signed archive integrity',
+    'Clean up signed runtime bottle', 'Redact signed runtime evidence',
+)
+INSTALL_STEPS = (
     'Install SOLIDWORKS in a blank FEX prefix using the signed candidate',
     'Verify signed CAD runtime after FEX first installation',
     'Reinstall FEX in place after cold installation',
     'Verify signed FEX CAD after preserving reinstall',
-    'Clean up signed runtime bottle', 'Redact signed runtime evidence',
 )
-PAIR_PROFILES = ('rosetta', 'fex', 'rosetta-rollback', 'fex-fresh-install', 'fex-repair')
+PAIR_STEPS = CORE_STEPS + INSTALL_STEPS
+PAIR_PROFILES = split_policy.FULL
 
 
-def verify_pair(path, sha, rosetta, fex):
+def verify_pair(path, sha, rosetta, fex, profiles=PAIR_PROFILES):
     with zipfile.ZipFile(path) as bundle:
         def read(name):
             if bundle.namelist().count(name) != 1:
@@ -532,7 +542,7 @@ def verify_pair(path, sha, rosetta, fex):
                 read('signed-runtime-input.json') != dict(source_commit=sha, signed_app_sha256=rosetta,
                                                          rollback='rosetta')):
             raise RuntimeError('Standalone evidence refers to another build or archive')
-        for profile in PAIR_PROFILES:
+        for profile in profiles:
             root = 'signed-' + profile
             report = read(root + '/runtime.json')
             proof = read(root + '/visible/toolbox/toolbox.json')
@@ -613,7 +623,7 @@ def publish(signing_run_id, output, *, prepare_preview=False, preview_check_run_
     record = api(f'{ROOT}/actions/runs/{signing_run_id}')
     jobs = collection(f'{ROOT}/actions/runs/{signing_run_id}/jobs', 'jobs')
     split = preview and any(j['name'] == 'accept-candidate' and j['conclusion'] == 'skipped' for j in jobs)
-    validate_signing_run(record, jobs, preview=preview, split=split)
+    pair_profiles = validate_signing_run(record, jobs, preview=preview, split=split)
     signing_sha = record['head_sha']
     artifact = select_artifact(collection(f'{ROOT}/actions/runs/{signing_run_id}/artifacts', 'artifacts'),
                                'MacSW-Developer-ID-candidate-preview' if split else PREVIEW_ARTIFACT if preview else 'MacSW-Developer-ID-candidate', signing_run_id, signing_sha)
@@ -654,7 +664,7 @@ def publish(signing_run_id, output, *, prepare_preview=False, preview_check_run_
         evidence = select_artifact(artifacts, 'MacSW-signed-dual-runtime-evidence', signing_run_id, sha)
         reports = output / 'pair-reports.zip'
         fetch_artifact(evidence, reports)
-        verify_pair(reports, sha, digest(archive), digest(fex))
+        verify_pair(reports, sha, digest(archive), digest(fex), pair_profiles)
         pair = (fex, bridge_feed(values, sha))
     else:
         validate_dual_runtime(jobs, provenance, archive, values, preview=preview)
@@ -715,7 +725,7 @@ def publish(signing_run_id, output, *, prepare_preview=False, preview_check_run_
         # Add a separate attestation. Do not relabel the dispatch as a tag build.
         if split:
             provenance['runtime_verification']['result'] = 'signed-standalone-pair-passed'
-            promotion['verified_profiles'] = list(PAIR_PROFILES)
+            promotion['verified_profiles'] = list(pair_profiles)
             (fex.parent / 'provenance.json').write_text(json.dumps(dict(provenance, preview_promotion=promotion), indent=2) + '\n')
         provenance['preview_promotion'] = promotion
         (candidate / 'provenance.json').write_text(json.dumps(provenance, indent=2) + '\n')

@@ -52,6 +52,7 @@ jobs:
       source_sha: ${{ steps.source.outputs.source_sha }}
       release_tag: ${{ steps.source.outputs.release_tag }}
       wine_fex: ${{ steps.verify-build.outputs.wine_fex }}
+      core_only: ${{ steps.plan.outputs.core_only }}
     steps:
       # workflow_run's GITHUB_SHA identifies default-branch code, not the build source.
       - name: Checkout trusted policy from master
@@ -89,6 +90,21 @@ jobs:
           fetch-depth: 0
           submodules: recursive
           persist-credentials: false
+      - name: Determine standalone installation coverage
+        if: inputs.standalone_preview
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MACSW_SOURCE_SHA: ${{ steps.source.outputs.source_sha }}
+        run: |
+          python3 -B - <<'PYTHON'
+          import os, runpy
+          api = runpy.run_path('scripts/ci/publish-release.py')
+          core = api['split_policy'].core_allowed(os.environ['MACSW_SOURCE_SHA'], api['signing'].policy, api['release_for_tag'])
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as out:
+              print('core_only=' + str(core).lower(), file=out)
+          print('Standalone coverage:', 'core' if core else 'full')
+          PYTHON
       - name: Wait for verified original App before signing credentials
         id: verify-build
         env:
@@ -511,6 +527,7 @@ jobs:
           PY
 
       - name: Install SOLIDWORKS in a blank FEX prefix using the signed candidate
+        if: needs.verify-source.outputs.core_only != 'true'
         timeout-minutes: 120
         env:
           RCLONE_CONFIG_B64: ${{ secrets.RCLONE_CONFIG_B64 }}
@@ -530,6 +547,7 @@ jobs:
           python3 -B scripts/ci/mount-install.py
 
       - name: Verify signed CAD runtime after FEX first installation
+        if: needs.verify-source.outputs.core_only != 'true'
         run: |
           python3 -B scripts/ci/runner_hostname.py bash -euo pipefail <<'BASH'
           root="$RUNNER_TEMP/MacSW-runtime"
@@ -542,7 +560,7 @@ jobs:
           python3 -B scripts/sign_app.py verify --app "$MACSW_CI_APP" --team "$SIGNING_TEAM_ID"
 
       - name: Reinstall FEX in place after cold installation
-        if: inputs.standalone_preview
+        if: inputs.standalone_preview && needs.verify-source.outputs.core_only != 'true'
         timeout-minutes: 120
         env:
           RCLONE_CONFIG_B64: ${{ secrets.RCLONE_CONFIG_B64 }}
@@ -561,7 +579,7 @@ jobs:
           test -f "$root/app-support/bottle/$marker"
 
       - name: Verify signed FEX CAD after preserving reinstall
-        if: inputs.standalone_preview
+        if: inputs.standalone_preview && needs.verify-source.outputs.core_only != 'true'
         run: |
           root="$RUNNER_TEMP/MacSW-runtime"
           python3 -B scripts/ci/runner_hostname.py .venv/bin/python scripts/ci/verify-runtime.py \
