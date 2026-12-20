@@ -12,7 +12,7 @@ MacSW 是独立项目，与 Dassault Systèmes 或 SOLIDWORKS 没有关联，也
 
 ## 运行时与更新
 
-当前公开版仍使用双运行时。计划拆包后，文件名含 `rosetta` 的版本使用 x86_64 Wine，含 `fex` 的版本需要 Apple 芯片和 macOS 27 或更高版本。
+从 0.4.0 开始，在[发行页](https://github.com/YJBeetle/MacSW/releases/latest)选择一个 ZIP。文件名含 `rosetta` 的版本使用 x86-64 Wine 和 Rosetta 2。含 `fex` 的版本使用 ARM64 Wine 和 FEX，需要 Apple 芯片和 macOS 27 或更高版本。参阅[下载选择与双向迁移指引](docs/releases/v0.4.0.md)。
 从旧版自动更新时，先安装双运行时过渡版，重新打开 MacSW，再检查更新。过渡版会根据容器当前的运行时选择独立包。主动更换发行包前请备份并退出 SOLIDWORKS，再按提示迁移原容器。
 
 新装或重装后默认禁用 SOLIDWORKS 资源监视器，避免其崩溃弹窗。可在「设置 → 维护」重新启用，之后重装会保留这一选择。

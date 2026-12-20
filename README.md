@@ -14,7 +14,7 @@ installation media or licenses, or a product feature for modifying its official 
 
 ## Runtime and updates
 
-The current public build bundles both runtimes. After the planned split, the `rosetta` archive will use x86_64 Wine. The `fex` archive will require Apple silicon and macOS 27 or later.
+Starting with 0.4.0, download one ZIP from [Releases](https://github.com/YJBeetle/MacSW/releases/latest). Choose `rosetta` for x86-64 Wine with Rosetta 2, or `fex` for experimental ARM64 Wine with FEX on Apple silicon running macOS 27 or later. To keep your current runtime, match the edition shown in Settings → Maintenance.
 When updating from an older build, install the dual-runtime bridge, reopen MacSW and check again. The bridge selects the archive for the current bottle. To change editions manually, back up the bottle, quit SOLIDWORKS and follow the migration prompt.
 
 New installations and repairs disable SOLIDWORKS Resource Monitor by default to avoid crash dialogs. You can enable it in Settings → Maintenance. Future repairs remember that choice.
