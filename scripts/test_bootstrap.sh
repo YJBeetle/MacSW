@@ -29,17 +29,25 @@ NSUnbufferedIO=YES swift test \
     --config-path "${SWIFT_CONFIG_DIR}" \
     --security-path "${SWIFT_SECURITY_DIR}"
 
-# Local and release checks default to full discovery. Daily builds exercise
-# the installed launcher, CLI transports, daemon lifecycle and runtime plan.
+# SWCLI owns portable regression. Keep Mac integration checks on every build.
 (
     cd "${WORKSPACE_ROOT}/Dependencies/SWCLI"
-    case "${MACSW_SWCLI_TESTS:-full}" in
+    case "${MACSW_SWCLI_TESTS:-host}" in
         full) bash "${WORKSPACE_ROOT}/scripts/ci/test-swcli-full.sh" ;;
         host)
             PYTHONPATH="$PWD/src:$PWD/tests" python3 -m unittest \
-                test_installed_command test_cli test_protocol test_secure_transport \
-                test_daemon test_daemon_manager test_background_runtime test_host_processes \
-                test_runtime_state test_export_validation test_runtime_sets test_mcp
+                test_installed_command test_secure_transport test_daemon_manager \
+                test_background_runtime test_host_processes test_runtime_state \
+                test_daemon.DaemonProtocolTests.test_background_start_is_idempotent \
+                test_daemon.DaemonProtocolTests.test_background_start_launches_serve_and_waits_for_health \
+                test_daemon.DaemonProtocolTests.test_background_start_forwards_explicit_attach \
+                test_daemon.DaemonProtocolTests.test_restart_waits_for_shutdown_then_starts_explicit_host \
+                test_daemon.DaemonProtocolTests.test_background_start_terminates_late_process_after_timeout \
+                test_daemon.DaemonProtocolTests.test_resident_app_preserves_explicitly_attached_user_instance \
+                test_daemon.DaemonProtocolTests.test_explicit_attach_requires_an_existing_instance \
+                test_daemon.DaemonProtocolTests.test_worker_shutdown_detaches_shared_host_but_protects_owned_documents \
+                test_daemon.DaemonProtocolTests.test_shutdown_treats_racing_host_disconnect_as_stopped \
+                test_daemon.DaemonProtocolTests.test_worker_termination_does_not_kill_attached_user_instance
             ;;
         *) echo "Unknown MACSW_SWCLI_TESTS mode" >&2; exit 2 ;;
     esac

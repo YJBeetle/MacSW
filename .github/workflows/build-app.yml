@@ -171,7 +171,7 @@ jobs:
       - name: Run unit tests
         id: unit-tests
         env:
-          MACSW_SWCLI_TESTS: ${{ (startsWith(github.ref, 'refs/tags/') || inputs.full_swcli_tests || inputs.runtime_profile == 'visible-release' || inputs.runtime_profile == 'release-candidate' || inputs.runtime_profile == 'hidden-release' || inputs.runtime_profile == 'hidden-full') && 'full' || 'host' }}
+          MACSW_SWCLI_TESTS: ${{ github.event_name == 'workflow_dispatch' && inputs.full_swcli_tests && 'full' || 'host' }}
         run: make test
 
       - name: Summarize unit check results

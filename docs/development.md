@@ -29,9 +29,15 @@ make archive              # 生成 zip，会占用额外磁盘空间
 make ci                   # 测试并生成归档
 ```
 
-本地 `make test` 默认运行全部 SWCLI 测试。使用 `MACSW_SWCLI_TESTS=host make test` 可复现日常 master 的宿主检查。
-这个模式保留启动器、MacSW Python 和 Swift 测试，并运行固定版本 SWCLI 的 CLI、MCP、通信、进程、导出和运行计划测试。
-标签构建、`visible-release`、`release-candidate`、`hidden-release`、`hidden-full` 和手动选择 `full_swcli_tests` 仍跑全量。
+本地 `make test`、日常构建、标签和发布候选默认使用 `host`。除了 MacSW 启动器、Python 和 Swift 测试，还运行 SWCLI 的安装入口、安全传输、进程管理、运行状态和 daemon 生命周期测试。daemon 个案按全名指定，升级后如有改名须核对覆盖范围。打包检查使用包内 Python 和实际启动器启动 MCP，验证握手和工具列表后断开，不启动 SOLIDWORKS。
+
+升级内置 SWCLI 时同步更新子模块、版本号和提交。核对上游正式发布、标签提交和原生验收记录。可在仓库根目录用已登录的 GitHub CLI 提前运行发布检查。
+
+```sh
+python3 -c 'import runpy; p=runpy.run_path("scripts/ci/publish-release.py"); p["verify_swcli_release"](p["versions"]())'
+```
+
+如需排查 SWCLI 自身回归，使用 `MACSW_SWCLI_TESTS=full make test` 或手动构建时勾选 `full_swcli_tests`。
 全量检查使用固定版本 SWCLI 的 `scripts/ci/run-portable-tests.py` 双进程分组，禁用按开发分支差异裁剪。任一组失败会输出完整日志并中止，成功时仅显示各组测试数、耗时与跳过情况。
 原生运行档和安装缓存身份校验保持独立。
 

@@ -9,8 +9,13 @@ if [[ "${MACSW_WINE_VARIANT:-standard}" == fex ]]; then
 fi
 APP_DIR="${1:-${MACSW_APP_OUTPUT:-${OUTPUT_ROOT}/MacSW.app}}"
 CONTENTS_DIR="${APP_DIR}/Contents"
+verify_mcp() {
+    "${CONTENTS_DIR}/Resources/SWCLI/runtime/PythonNative/bin/python3" -I -B \
+        "${WORKSPACE_ROOT}/scripts/ci/verify-packaged-mcp.py" "${CONTENTS_DIR}/MacOS/swcli"
+}
 if [[ "$(/usr/libexec/PlistBuddy -c 'Print :MacSWWineVariant' "${CONTENTS_DIR}/Info.plist" 2>/dev/null || true)" == fex ]]; then
     python3 -B "${WORKSPACE_ROOT}/scripts/sign_app.py" check-payload --app "${APP_DIR}"
+    verify_mcp
     echo "==> Verified standalone FEX payload: ${APP_DIR}"
     exit 0
 fi
@@ -309,6 +314,7 @@ test "${ACTUAL_WINE_VERSION}" = "wine-${WINE_VERSION}" || {
 }
 
 "${SWCLI_LAUNCHER}" --help >/dev/null
+verify_mcp
 test "$("${SWCLI_LAUNCHER}" version --json | /usr/bin/python3 -c 'import json,sys; print(json.load(sys.stdin)["client_version"])')" = "${SWCLI_VERSION}"
 
 echo "==> Verified ${APP_DIR}: MacSW ${APP_VERSION} (${APP_BUILD}), Wine ${WINE_VERSION}, Mono ${WINE_MONO_VERSION}, SWCLI ${SWCLI_VERSION}"

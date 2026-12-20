@@ -94,19 +94,21 @@ class RuntimeWorkflowTests(unittest.TestCase):
         self.checks = self.workflow.split("\n  checks:\n", 1)[1].split("\n  build:\n", 1)[0]
         self.build, self.runtime = self.workflow.split("\n  build:\n", 1)[1].split("\n  runtime-test:\n", 1)
 
-    def test_host_subset_keeps_all_release_and_local_checks(self):
+    def test_host_default_and_explicit_full_only(self):
         selection = self.checks.split("MACSW_SWCLI_TESTS: ", 1)[1].splitlines()[0]
-        for option in ("startsWith(github.ref, 'refs/tags/')", "inputs.full_swcli_tests",
-                       "release-candidate", "hidden-release", "hidden-full"):
-            self.assertIn(option, selection)
-        self.assertIn("&& 'full' || 'host'", selection)
+        self.assertEqual(selection, "${{ github.event_name == 'workflow_dispatch' && inputs.full_swcli_tests && 'full' || 'host' }}")
         bootstrap = (PROJECT / "scripts/test_bootstrap.sh").read_text()
-        common, modes = bootstrap.split('case "${MACSW_SWCLI_TESTS:-full}" in')
+        common, modes = bootstrap.split('case "${MACSW_SWCLI_TESTS:-host}" in')
         for command in ("scripts/test_swcli_launcher.sh", "scripts/tests", "swift test"):
             self.assertIn(command, common)
-        self.assertIn("scripts/ci/test-swcli-full.sh", modes.split("host)", 1)[0])
-        for name in ("test_cli", "test_mcp", "test_daemon", "test_runtime_sets"):
-            self.assertIn(name, modes.split("host)", 1)[1])
+        full, host = modes.split("host)", 1)
+        self.assertIn("scripts/ci/test-swcli-full.sh", full)
+        for name in ("test_installed_command", "test_secure_transport", "test_daemon_manager",
+                     "test_background_runtime", "test_host_processes", "test_runtime_state",
+                     "test_daemon.DaemonProtocolTests.test_worker_termination_does_not_kill_attached_user_instance"):
+            self.assertIn(name, host)
+        for module in ("test_cli", "test_mcp", "test_daemon", "test_protocol", "test_runtime_sets", "test_export_validation"):
+            self.assertNotIn(module, host.split())
 
     def test_full_swcli_ignores_parent_push_and_preserves_failures(self):
         with tempfile.TemporaryDirectory() as directory:
