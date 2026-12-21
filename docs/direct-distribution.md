@@ -119,7 +119,7 @@ Developer 角色即可，账户需开启双重认证后生成 App 专用密码�
 
 手动签发：同一个 master 提交先手动选择 `verify_solidworks=true`、
 `runtime_stage=full`、`runtime_profile=visible-smoke` 完成 Build & Package。
-普通 master push 仅运行单元检查和构建，不自动运行 SW。必须通过 runtime job 的
+普通 master push 不生成签名输入。必须通过 runtime job 的
 `Lightweight visible SOLIDWORKS smoke` 步骤；缺失、失败、跳过或重复的 job／步骤
 均拒绝。只构建或只安装成功不算通过。旧的单一可见 job 与新的命名 matrix job
 都可被显式选作签名输入。手动 `hidden-full` 子集诊断不能代替可见签名前置条件。
@@ -322,7 +322,7 @@ master 候选，在 **Build & Package MacSW.app** 手动选 `include_wine_fex=tr
 仅准备完整签名预览时可同时选择 `signed_preview_build=true`，保持
 `verify_solidworks=false` 和 `force_fresh_install=false`，只生成原包与 CI 工具。
 构建成功仅代表可以签名。签后必须验证双运行时及回切，才能将待验记录替换为签后通过。
-日常 push、标签构建和普通手动验收仍保留原有安装检查。两种预览构建都保留
+标签构建和已选择真实验收的手动构建保留安装检查。两种预览构建都保留
 `runtime_stage=full` 和 `runtime_profile=visible-smoke`。用通过的构建运行 ID 启动
 **Developer ID Direct Distribution**，选择 `preview_only=true` 并保持
 `skip_runtime_check=false`。验收通过后，原包和核验记录在

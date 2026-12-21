@@ -190,7 +190,7 @@ class RuntimeWorkflowTests(unittest.TestCase):
         self.assertLess(self.build.index('= "$EXPECTED"'), self.build.index('tar -xzf "$archive"'))
         self.assertLess(self.build.index("make archive"), self.build.index('shasum -a 256 -c "$RUNNER_TEMP/rosetta-ntdll.sha256"'))
 
-    def test_master_push_builds_app_and_prepares_runtime_helpers(self):
+    def test_master_push_runs_checks_without_packaging(self):
         self.assertIn("github.event_name == 'push'", self.checks)
         self.assertIn("run: make test", self.checks)
         self.assertIn("./Dependencies/SWCLI[mcp]", self.checks)
@@ -203,6 +203,48 @@ class RuntimeWorkflowTests(unittest.TestCase):
         self.assertIn("inputs.verify_solidworks", build_guard)
         self.assertNotIn("secrets.", build_guard)
 
+    def test_wine_push_scope(self):
+        self.assertIn("needs.checks.outputs.wine_changed == 'true'", self.workflow)
+        self.assertIn('python3 scripts/wine_patches.py fex apply', self.workflow)
+        self.assertIn("github.event.before", self.checks)
+        self.assertIn("      - '!**/*.md'", self.workflow)
+        with tempfile.TemporaryDirectory() as tmp:
+            def git(*args):
+                return subprocess.check_output(["git", *args], cwd=tmp, text=True).strip()
+
+            def commit():
+                git("add", "-A")
+                git("-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                    "commit", "--no-gpg-sign", "-qm", "fixture")
+                return git("rev-parse", "HEAD")
+
+            def changed(before):
+                return subprocess.check_output(
+                    ["bash", PROJECT / "scripts/ci/wine-push-check.sh", before, git("rev-parse", "HEAD")],
+                    cwd=tmp, text=True).strip()
+
+            git("init", "-q")
+            config = Path(tmp, "config/versions.env")
+            config.parent.mkdir()
+            config.write_text("APP_BUILD=1\nWINE_VERSION=1\n")
+            base = commit()
+            config.write_text("APP_BUILD=2\nWINE_VERSION=1\n")
+            version = commit()
+            self.assertEqual(changed(base), "wine_changed=false")
+            config.write_text("APP_BUILD=2\nWINE_VERSION=2\n")
+            commit()
+            self.assertEqual(changed(version), "wine_changed=true")
+            patch_file = Path(tmp, "patches/wine-crossover/example.patch")
+            patch_file.parent.mkdir(parents=True)
+            patch_file.touch()
+            patched = commit()
+            patch_file.unlink()
+            commit()
+            Path(tmp, "README.md").touch()
+            commit()
+            self.assertEqual(changed(patched), "wine_changed=true")
+            self.assertEqual(changed("0" * 40), "wine_changed=true")
+
     def test_private_secrets_are_only_in_master_runtime_job(self):
         self.assertNotIn("secrets.RCLONE_CONFIG_B64", self.build)
         self.assertNotIn("secrets.SW_SERIAL_SOLIDWORKS", self.build)
@@ -213,8 +255,11 @@ class RuntimeWorkflowTests(unittest.TestCase):
         self.assertIn("needs.tag-policy.result == 'success'", guard)
         self.assertIn("github.event_name == 'workflow_dispatch' && (inputs.verify_solidworks || inputs.include_wine_fex)", guard)
         master_push = "github.ref == 'refs/heads/master' && (github.event_name == 'push' ||"
-        self.assertIn(master_push, guard)
-        self.assertIn(master_push, self.build.split("    steps:", 1)[0])
+        for job in (self.build, self.runtime):
+            condition = job.split("    if: >-", 1)[1].split("    runs-on:", 1)[0].split("    strategy:", 1)[0]
+            self.assertNotIn(master_push, condition)
+            self.assertEqual(condition.count("github.event_name == 'push'"), 1)
+            self.assertIn("github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')", condition)
         self.assertNotIn("pull_request", self.workflow)
         self.assertIn("contents: read", guard)
         self.assertNotIn("contents: write", guard)

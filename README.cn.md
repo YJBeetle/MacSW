@@ -153,9 +153,10 @@ make app
 
 产物为 `build/app/MacSW.app`。首次构建联网获取并校验固定依赖，后续复用 `dist/` 缓存。
 测试、打包流程、安装实现和 Wine 修复见[开发说明](docs/development.md)。
-GitHub Actions 的 `build` job 分步执行 `make test` 和 `make archive`；独立的
-`runtime-test` job 下载本轮构建的 App，执行隔离的真实安装/运行验证，不重新编译。
-本仓库 master 的相关 push 自动运行，也支持手动触发；PR 不调用私有运行资源。
+主线相关推送自动运行 `make test`。Wine 补丁或编译输入变化时，另编译 Rosetta 模块，
+并在干净源码上检查 FEX 补丁能否应用。只改 Markdown 不触发检查。
+手动构建可生成 App、编译 FEX。在 master 勾选 `verify_solidworks` 可用同轮产物验证真实 SW。
+PR 不调用私有运行资源。
 
 ## 文档
 

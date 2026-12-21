@@ -1,13 +1,14 @@
 # MacSW 真实安装与运行 CI
 
-`Build & Package MacSW.app` 的日常 `master` push 先运行 Swift/Python/SWCLI 单元测试和包装检查，再构建 App，以该产物执行可见真实 SW 冒烟。手动选择其他运行档时设置 `verify_solidworks=true`。未来 `v<APP_VERSION>` tag push 是发布入口：
+`Build & Package MacSW.app` 的日常 `master` push 运行 `make test` 和按需 Wine 检查，不打包、不安装 SW。
+手动选择其他运行档时设置 `verify_solidworks=true`。未来 `v<APP_VERSION>` tag push 是发布入口：
 先由不接触秘密的 `tag-policy` 检查源码版本及 master 祖先，再自动运行两档 MacSW 集成门禁。
 
 常规检查、单运行时构建和可见冒烟使用 GitHub 托管的 Apple Silicon `macos-26` 及镜像默认 Xcode。双运行时构建先在 macOS 26 使用 SDK 26 编译同一提交的 Rosetta Wine 模块，再由配置的 macOS 27+ runner 构建 FEX 和打包。仅接收本轮 SHA 对应的模块归档，解包前校验摘要，打包后确认 x86-64 ntdll.so 未被重编译。原包交叉验证见 [macOS 26 初始化对照](https://github.com/YJBeetle/MacSW/actions/runs/49630692316)。两种构建缓存分别保存。验收使用仓库固定版本的
 Wine/Mono/SWCLI，以及同次运行打包后的原始 App。
 `runtime_stage=install` 只执行真实安装和私有夹具准备，不等待共享建模入口；
 `runtime_stage=full` 表示执行选定运行测试，并不表示 CAD full 档。
-工作流不响应 PR。私有资源仅允许本仓库 master 的相关 push、显式手动运行，或通过版本与
+工作流不响应 PR。私有资源仅允许本仓库 master 显式手动运行，或通过版本与
 master 祖先政策检查的本仓库版本 tag 访问；任意 tag、fork、PR 和其他 ref 无法放行。
 
 完整隐藏 CAD 验证的手动示例（不会自动签名或发布）：
@@ -474,7 +475,12 @@ OS errno，以及缺失/新增/变更数量和变更字段。样例路径仅保�
 
 ## 触发与验证边界
 
-本仓库 master 的相关源码/配置/工作流 push 自动执行轻量可见验证；不相关文档改动不触发。
+主线相关推送自动执行 Swift、Python、宿主相关 SWCLI 测试和脚本检查。仅修改 Markdown 不触发。
+比较推送前后的完整差异。Wine 补丁目录、补丁工具、模块构建脚本、Makefile、共享配置脚本、
+Wine 源码版本、校验值或部署目标变化时，额外在 SDK 26 编译 Rosetta 模块，
+并在另一份干净源码应用 FEX 补丁。取不到基线时也执行这两项。单独递增 App 构建号不触发编译。
+FEX 编译需要 SDK 27，留给包含 FEX 的构建。日常检查不产出可签名 App，不能替代真实验收。
+
 在 Actions 中选择该工作流，勾选 `verify_solidworks`，确认 Drive 介质与夹具路径。
 CLI 等效调用：
 

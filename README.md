@@ -220,9 +220,11 @@ make app
 The output is `build/app/MacSW.app`. The first build downloads and verifies pinned
 dependencies; later builds reuse the `dist/` cache. See the
 [development guide](docs/development.md) for tests, packaging, installer internals,
-and Wine fixes. Relevant master pushes first run the `checks` job:
-Swift/Python/SWCLI unit tests and launcher/script checks via `make test`, then
-`Build & package` creates and verifies the App. The runtime job then installs or restores SOLIDWORKS and runs visible smoke. Manual master runs can select another profile with `verify_solidworks=true`. For full CAD
+and Wine fixes. Relevant master pushes run `make test` (Swift, Python, host SWCLI and
+launcher checks). Wine patch or build input changes also compile the Rosetta
+modules and apply the FEX patch series to clean sources. Markdown-only changes
+skip these checks. Use a manual build for App artifacts and FEX compilation.
+Select `verify_solidworks=true` on master for real SOLIDWORKS checks. For full CAD
 coverage choose `runtime_stage=full`, `runtime_profile=hidden-full` and
 `diagnostic_test_set=all`; the default runtime profile is visible smoke.
 The independent `runtime-test` job consumes this same run's verified App and

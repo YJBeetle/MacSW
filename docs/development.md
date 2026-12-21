@@ -181,8 +181,8 @@ Wine 及其派生补丁使用 LGPL-2.1-or-later。App 包含许可证与精确�
 
 ## 验证
 
-GitHub Actions 的日常 master push 先由 `checks` 执行 `make test`，
-再由 `Build & package` 构建、校验和归档 App；日常不运行真实 SOLIDWORKS 安装/功能测试。
+主线相关推送由 `checks` 执行 `make test`。Wine 相关变更另做[补丁检查](runtime-ci.md#触发与验证边界)。
+需要 App 归档时手动运行 Build & Package MacSW.app。
 `runtime-test` 在手动选择 `verify_solidworks=true` 后执行；未来版本 tag 是另一
 显式入口，先通过无秘密的版本／master 祖先检查，再自动运行可见冒烟和隐藏完整两档。
 两档使用独立 runner、证据目录和 artifact，下载并校验同轮 App 和 CI helper，
