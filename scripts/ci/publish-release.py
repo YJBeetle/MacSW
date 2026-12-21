@@ -398,11 +398,23 @@ def publication_source(sha, release_tag):
     return versions(), None, None
 
 
-def check_preview_tag(tag, sha):
-    # Tags created by the publisher are newer than the checkout.
-    target = api(f'{ROOT}/git/ref/tags/{tag}')['object']
+def validate_tag_target(ref, sha):
+    target = ref['object']
+    for _ in range(8):
+        if target.get('type') == 'commit':
+            break
+        if target.get('type') != 'tag' or not re.fullmatch('[0-9a-f]{40}', target.get('sha', '')):
+            raise RuntimeError('Preview tag does not identify a commit')
+        target = api(f"{ROOT}/git/tags/{target['sha']}")['object']
     if target.get('type') != 'commit' or target.get('sha') != sha:
-        raise RuntimeError('Preview tag no longer points directly at the signed source')
+        raise RuntimeError('Preview tag does not resolve to the signed source')
+
+
+def check_preview_tag(tag, sha, expected=None):
+    ref = api(f'{ROOT}/git/ref/tags/{tag}')
+    validate_tag_target(ref, sha)
+    if expected is not None and ref['object']['sha'] != expected:
+        raise RuntimeError('Preview tag changed after verification')
 
 
 def preview_source(sha, values):
@@ -692,8 +704,13 @@ def publish(signing_run_id, output, *, prepare_preview=False, preview_check_run_
             binding.update(fex_id=second['id'], fex_digest=second['digest'], signed_fex_sha256=digest(fex),
                            fex_notary_id=fex_notary, evidence_id=evidence['id'], evidence_digest=evidence['digest'],
                            bridge_sha256=hashlib.sha256(pair[1]).hexdigest())
+        # Bind the original tag object as well as the peeled source commit.
+        ref = api(f'{ROOT}/git/ref/tags/{tag}', optional=True)
+        if ref is not None:
+            validate_tag_target(ref, sha)
+            binding['tag_object'] = ref['object']['sha']
         if prepare_preview:
-            if api(f'{ROOT}/git/ref/tags/{tag}', optional=True) or release_for_tag(tag):
+            if release_for_tag(tag):
                 raise RuntimeError('Version already exists; do not race an existing release')
             with open(os.environ['GITHUB_OUTPUT'], 'a') as out:
                 print('binding=' + json.dumps(binding, separators=(',', ':')), file=out)
@@ -717,10 +734,8 @@ def publish(signing_run_id, output, *, prepare_preview=False, preview_check_run_
         raise RuntimeError('Master advanced during publication; use its current reviewed workflow')
     ensure_newer_release(api(f'{ROOT}/releases/latest', optional=True), values)
     existing_tag = api(f'{ROOT}/git/ref/tags/{tag}', optional=True)
-    if preview and existing_tag is not None:
-        prior = release_for_tag(tag)
-        if not prior or prior.get('target_commitish') != sha:
-            raise RuntimeError('Tag already exists outside this publication; check the tag pipeline')
+    if preview and (existing_tag or {}).get('object', {}).get('sha') != binding.get('tag_object'):
+        raise RuntimeError('Preview tag changed during publication')
     if existing_tag is None:
         if preview and release_for_tag(tag):
             raise RuntimeError('Conflicting release without tag')
@@ -728,17 +743,9 @@ def publish(signing_run_id, output, *, prepare_preview=False, preview_check_run_
             raise RuntimeError('Verified version tag disappeared; refusing to recreate it')
         api(f'{ROOT}/git/refs', body={'ref': 'refs/tags/' + tag, 'sha': sha})
     else:
-        target = existing_tag['object']
-        for _ in range(8):
-            if target['type'] == 'commit':
-                break
-            if target['type'] != 'tag':
-                raise RuntimeError('Release tag does not identify a commit')
-            target = api(f"{ROOT}/git/tags/{target['sha']}")['object']
-        if target['type'] != 'commit' or target['sha'] != sha:
-            raise RuntimeError('Release tag already points to another commit; refusing to move it')
+        validate_tag_target(existing_tag, sha)
     if preview:
-        check_preview_tag(tag, sha)
+        check_preview_tag(tag, sha, binding.get('tag_object', sha))
     release = release_for_tag(tag)
     if preview and release and release.get('target_commitish') != sha:
         raise RuntimeError('Release target does not match preview source')
@@ -763,7 +770,7 @@ def publish(signing_run_id, output, *, prepare_preview=False, preview_check_run_
         release = api(f"{ROOT}/releases/{release['id']}")
         verify_uploaded(release, expected)
         if preview:
-            check_preview_tag(tag, sha)
+            check_preview_tag(tag, sha, binding.get('tag_object', sha))
         release = api(f"{ROOT}/releases/{release['id']}", body={'draft': False, 'make_latest': 'false'}, method='PATCH')
     verify_uploaded(release, expected)
     verify_public(release, expected)
@@ -771,7 +778,7 @@ def publish(signing_run_id, output, *, prepare_preview=False, preview_check_run_
     if latest and tuple(map(int, latest['tag_name'].removeprefix('v').split('.'))) > tuple(map(int, values['APP_VERSION'].split('.'))):
         raise RuntimeError('A newer Release is already latest; refusing to downgrade')
     if preview:
-        check_preview_tag(tag, sha)
+        check_preview_tag(tag, sha, binding.get('tag_object', sha))
     api(f"{ROOT}/releases/{release['id']}", body={'make_latest': 'true'}, method='PATCH')
     if api(f'{ROOT}/releases/latest')['tag_name'] != tag:
         raise RuntimeError('Latest release did not update')
