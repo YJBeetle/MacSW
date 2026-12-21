@@ -507,7 +507,27 @@ class PreviewPromotionTests(unittest.TestCase):
     def test_preview_preflight_only_reads_and_never_creates_a_tag(self):
         self.check_preflight(split=False)
 
-    def check_preflight(self, split):
+    def test_preview_accepts_matching_annotated_tag(self):
+        self.check_preflight(False, existing=dict(object=dict(type='tag', sha='b'*40)))
+
+    def test_preview_accepts_matching_lightweight_tag(self):
+        self.check_preflight(False, existing=dict(object=dict(type='commit', sha=self.sha)))
+
+    def test_preview_rejects_conflicting_release_or_commit(self):
+        with self.assertRaisesRegex(RuntimeError, 'Version already exists'):
+            self.check_preflight(False, releases=[dict(tag_name='v0.3.0', draft=True)])
+
+    def test_preview_rejects_wrong_tag_commit(self):
+        with self.assertRaisesRegex(RuntimeError, 'Preview tag'):
+            self.check_preflight(False, existing=dict(object=dict(type='commit', sha='b'*40)))
+
+    def test_replaced_annotation_even_on_same_commit_is_rejected(self):
+        with patch.object(publisher, 'api', side_effect=[
+                dict(object=dict(type='tag', sha='c'*40)), dict(object=dict(type='commit', sha=self.sha))]):
+            with self.assertRaisesRegex(RuntimeError, 'changed'):
+                publisher.check_preview_tag('v0.3.0', self.sha, 'b'*40)
+
+    def check_preflight(self, split, existing=None, releases=None):
         record = dict(self.record, path='.github/workflows/sign-app.yml', run_attempt=1,
                       display_title=publisher.PREVIEW_TITLE)
         build = dict(self.record, path='.github/workflows/build-app.yml', run_attempt=1)
@@ -541,7 +561,9 @@ class PreviewPromotionTests(unittest.TestCase):
         def read(route, *, optional=False):
             # No body or method parameter: every mutating call fails the test.
             return {'actions/runs/15': record, 'actions/runs/10': build,
-                    'git/ref/tags/v0.3.0': None, 'releases?per_page=100': []}[route.removeprefix(publisher.ROOT+'/')]
+                    'git/ref/tags/v0.3.0': existing,
+                    'git/tags/' + 'b'*40: dict(object=dict(type='commit', sha=self.sha)),
+                    'releases?per_page=100': releases or []}[route.removeprefix(publisher.ROOT+'/')]
         def collection(route, key):
             if key == 'jobs':
                 checks = dict(name='Lightweight checks', conclusion='success',
@@ -573,6 +595,7 @@ class PreviewPromotionTests(unittest.TestCase):
             self.assertEqual(binding['fex_id'], 17)
             self.assertEqual(binding['evidence_id'], 18)
             self.assertEqual(binding['bridge_sha256'], hashlib.sha256(b'bridge').hexdigest())
+        self.assertEqual(binding.get('tag_object'), existing['object']['sha'] if existing else None)
         self.assertEqual(binding['build_run_id'], '10')
         self.assertEqual(binding['signing_run_id'], '15')
         self.assertEqual(binding['signed_app_sha256'], hashlib.sha256(b'unchanged').hexdigest())
