@@ -5,14 +5,15 @@
 - [x] 准备[发行说明](releases/v0.3.3.md)和构建 27。继续提供一个双运行时 App，默认 Rosetta。
 - [x] 接入 FEX 原容器重装、Mono 释放保护、文档窗口按钮悬停和资源监视器启用偏好。
 - [x] 内置 SWCLI 0.5.0，默认仅跑宿主集成测试。发布时校验 SWCLI 上游凭据，保留 MacSW 真实 CAD 验收。
-- [ ] 用新独立签名包补验 FEX 重装后的建模、保存重开、导出和退出。[预览 #60 第 2 次尝试](https://github.com/YJBeetle/MacSW/actions/runs/50618439635/job/156289462975)重装后已启动，建模前与冷装输出目录冲突。
-- [ ] 对同一份 v0.3.3 候选完成双运行时构建、签名公证预览、真实 CAD、回切和 FEX 冷装。再用原构建补验隐藏软件 OpenGL 建模、保存重开与清场。保留运行编号和原始产物，验收与发布分开。
+- [x] [独立预览 #61](https://github.com/YJBeetle/MacSW/actions/runs/50675694714)通过 FEX 原容器重装及重装后真实 CAD、导出、Toolbox 和退出。
+- [x] [构建 #342](https://github.com/YJBeetle/MacSW/actions/runs/50672346237)、[双运行时签名 #62](https://github.com/YJBeetle/MacSW/actions/runs/50740715490)、[隐藏验收 #3](https://github.com/YJBeetle/MacSW/actions/runs/50764511115) 和[发布 #63](https://github.com/YJBeetle/MacSW/actions/runs/50773742067)通过。公开 ZIP 与签名包摘要相同，三个更新文件逐字节一致。
 - [ ] 用隔离副本验证 v0.3.2 → v0.3.3，分别检查 Rosetta、FEX 容器升级后的运行时、SWCLI 客户端和后端版本、启动及开档。过渡版三个更新地址应提供同一份签名更新。
 
 ## v0.4.0 首次拆包
 
 - [x] 接入两个 Sparkle 更新地址、独立包手动发布检查和双向容器迁移。见[发行顺序](direct-distribution.md#独立包发行顺序)。
-- [ ] 过渡版公开后固定其版本和 appcast.xml 摘要，验证旧版经由过渡版分别进入 Rosetta 和 FEX 渠道，迁移未完成时不得选错包。
+- [x] 固定 [v0.3.3](https://github.com/YJBeetle/MacSW/releases/tag/v0.3.3) 和公开更新文件摘要，核验过渡包地址、大小和两个渠道的构建号。
+- [ ] 使用签名包验证旧版经由过渡版分别升级至 Rosetta 和 FEX 独立包，迁移未完成时不得选错包。
 - [ ] 首次拆包完整验收两份独立签名包的真实 CAD、Toolbox、FEX 冷装和保留数据重装、双向迁移及隐藏模式。交叉切换限定在 macOS 27。
 
 ## 拆包后的验收优化
