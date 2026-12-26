@@ -8,13 +8,17 @@ public final class ToolboxService: @unchecked Sendable {
 
     public init(wine: WineService = .shared) { self.wine = wine }
 
-    public func install(media: URL, paths: AppPaths) async throws -> Int {
+    public func install(media: URL, paths: AppPaths, repair: Bool = false) async throws -> Int {
         let rootPath = try Self.configuredDataPath(prefix: paths.bottle)
         let mapping = wine.makeProcess(arguments: ["winepath", "-u", rootPath], prefix: paths.bottle)
         let root = try await resolveDataDirectory(using: mapping,
             log: paths.logs.appendingPathComponent("toolbox-path.log"))
         let selected = try Self.selectedStandards(in: root)
-        guard FileManager.default.fileExists(atPath: root.appendingPathComponent("lang/english/swbrowser.sldedb").path) else {
+        guard !selected.isEmpty else {
+            throw Self.failure("Toolbox 未选中任何标准，无法验证标准件部署。")
+        }
+        guard let dbSize = try? root.appendingPathComponent("lang/english/swbrowser.sldedb")
+            .resourceValues(forKeys: [.fileSizeKey]).fileSize, dbSize > 0 else {
             throw Self.failure("Toolbox 数据库缺失，不能仅凭 MSI 成功继续安装。")
         }
         let executable = paths.solidWorksExecutable.deletingLastPathComponent().appendingPathComponent("sldtoolboxupdater.exe")
@@ -27,13 +31,39 @@ public final class ToolboxService: @unchecked Sendable {
                 throw Self.failure("介质缺少 Toolbox 标准件包：\(standard.source)。")
             }
         }
+        let receipt = paths.bottle.appendingPathComponent(".macsw-toolbox-v1.json")
+        let log = paths.logs.appendingPathComponent("toolbox-install.log")
+        let previous = repair ? ToolboxReceipt.read(from: receipt) : nil
+        if let previous, let current = try? ToolboxReceipt.capture(root: root, archives: archives,
+                updater: executable, standards: selected), current == previous {
+            try Task.checkCancellation()
+            try Data("Toolbox verified and reused: \(current.models.count) parts\n".utf8).write(to: log, options: .atomic)
+            return current.models.count
+        }
+        try Task.checkCancellation()
         let archivePath = try await wine.windowsPath(for: archives, prefix: paths.bottle)
         let process = makeUpdater(executable: executable, dataPath: rootPath, archivesPath: archivePath, prefix: paths.bottle)
-        let code = try await wine.runCancellable(process, log: paths.logs.appendingPathComponent("toolbox-install.log"))
+        // Wine appends to its log. Replace the previous decision before launch.
+        try Data("Toolbox official updater started\n".utf8).write(to: log, options: .atomic)
+        let code = try await wine.runCancellable(process, log: log)
         guard code == 0 else {
             throw Self.failure("Toolbox 标准件部署失败（\(code)），请查看 toolbox-install.log；未标记安装成功。")
         }
-        return try await Task.detached { try Self.validate(root: root, standards: selected) }.value
+        let count = try Self.validate(root: root, standards: selected)
+        // Older media may not provide version metadata. Keep the official
+        // deployment usable, but never mark that installation reusable.
+        if FileManager.default.fileExists(atPath: root.appendingPathComponent("ToolboxVersion.dat").path) {
+            let current = try ToolboxReceipt.capture(root: root, archives: archives,
+                updater: executable, standards: selected)
+            if let previous, !current.preservesModels(from: previous) {
+                throw Self.failure("Toolbox 修复后仍有标准件缺失或内容变化。请先备份并检查自定义零件，未更新校验记录。")
+            }
+            try current.save(to: receipt)
+        } else {
+            try? FileManager.default.removeItem(at: receipt)
+        }
+        try Task.checkCancellation()
+        return count
     }
 
     /// winepath's stdout is a machine-readable path, not a combined transcript.
