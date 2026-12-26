@@ -1521,6 +1521,30 @@ class RuntimeAdapterTests(unittest.TestCase):
                 with patch.dict(proof, {key: value}), self.assertRaises(RuntimeError):
                     gate.check_signed_toolbox({"process_id": 1})
 
+    def test_signed_toolbox_rejects_cold_install_receipt_for_repair(self):
+        gate = ci.RuntimeGate(self.app, self.root / "evidence", profile="visible-release")
+        gate.record["coverage"] = {"visible": "release"}
+        gate.evidence = self.root / "evidence/signed-fex-repair"
+        path = gate.evidence.parent / "installation-engine.json"
+        output = gate.cwd / "visible/toolbox/toolbox.json"
+
+        def command(*args, **kwargs):
+            output.write_text(json.dumps(dict(completed=True, outcome="passed", native_test="passed",
+                cleanup_errors=[], evidence_errors=[], sample=dict(sha256_before="a", sha256_after="a"))))
+
+        with patch.object(gate, "command", side_effect=command), patch.object(gate, "same_host"):
+            path.write_text(json.dumps(dict(completed=True, engine="fex", operation="install")))
+            with self.assertRaisesRegex(RuntimeError, "receipt"):
+                gate.check_signed_toolbox({"process_id": 1})
+            self.assertNotIn("signed_stage", gate.record)
+            receipt = dict(completed=True, engine="fex", operation="repair-fex")
+            path.write_text(json.dumps(receipt))
+            gate.check_signed_toolbox({"process_id": 1})
+            stage = gate.record["signed_stage"]
+            self.assertEqual(stage["name"], "fex-repair")
+            self.assertEqual(stage["installation"], receipt)
+            self.assertEqual(json.loads(output.read_text())["signed_stage"], stage)
+
     def test_visible_release_models_before_smoke_stops_same_daemon(self):
         gate = ci.RuntimeGate(self.app, self.root / "evidence", profile="visible-release")
         self.install_modeling_samples(gate.prefix)

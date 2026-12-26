@@ -752,6 +752,10 @@ class RuntimeGate:
         if architecture is not None:
             signed_name = "signed-" + architecture + ("-rollback" if rollback else "")
             allowed_evidence = {self.root / "evidence" / signed_name}
+            if architecture == "rosetta" and os.environ.get("MACSW_STANDALONE_PREVIEW") == "true":
+                if profile != "visible-release":
+                    raise RuntimeError("Standalone Rosetta verification requires visible-release")
+                allowed_evidence.add(self.root / "evidence/signed-rosetta-rollback")
             if architecture == "fex":
                 allowed_evidence.add(self.root / "evidence/signed-fex-fresh-install")
                 if os.environ.get("MACSW_STANDALONE_PREVIEW") == "true":
@@ -1352,14 +1356,23 @@ class RuntimeGate:
             self.log.close()
             self.log = None
         deadline = time.monotonic() + 30
+        # Process liveness must not depend on parsing CPU metrics, process
+        # state, or Wine retaining the same display name during shutdown.
+        host_pid = self.record.get("runtime_identity", {}).get("unix_pid")
         while True:
-            result = subprocess.run(["/bin/ps", "-axo", "pid=,pcpu=,time=,rss=,stat=,comm="],
+            result = subprocess.run(["/bin/ps", "-axo", "pid=,comm="],
                                     capture_output=True, text=True, timeout=5,
                                     env={"LC_ALL": "C", "LANG": "C"})
-            if result.returncode:
+            if result.returncode or not result.stdout.strip():
                 raise RuntimeError("Cannot verify SOLIDWORKS process exit")
-            if not any(item["name"] == "sldworks.exe"
-                       for item in wine_process_metrics(result.stdout, self.app)):
+            for row in result.stdout.splitlines():
+                fields = row.split(None, 1)
+                if not fields or not fields[0].isdigit():
+                    raise RuntimeError("Cannot verify SOLIDWORKS process exit")
+                if int(fields[0]) == host_pid or (
+                        len(fields) == 2 and fields[1].replace("\\", "/").rsplit("/", 1)[-1].lower() == "sldworks.exe"):
+                    break
+            else:
                 self.record["host_process_exited"] = True
                 return
             if time.monotonic() >= deadline:
@@ -1384,6 +1397,16 @@ class RuntimeGate:
                 or sample["sha256_before"] != sample.get("sha256_after")):
             raise RuntimeError("Signed Toolbox sample verification failed")
         self.same_host(host)
+        stage = {"name": self.evidence.name.removeprefix("signed-"), "id": os.urandom(16).hex()}
+        if stage["name"] in ("fex-fresh-install", "fex-repair"):
+            operation = "install" if stage["name"] == "fex-fresh-install" else "repair-fex"
+            receipt = runtime_record(self.evidence.parent / "installation-engine.json", "FEX installation")
+            if receipt != {"completed": True, "engine": "fex", "operation": operation}:
+                raise RuntimeError("FEX installation receipt does not match the signed stage")
+            stage["installation"] = receipt
+        self.record["signed_stage"] = stage
+        proof["signed_stage"] = stage
+        (output / "toolbox.json").write_text(json.dumps(proof, indent=2) + "\n", encoding="utf-8")
         self.record["coverage"]["visible"] += "-and-toolbox"
         print("Signed Toolbox sample passed (read-only, unchanged, same host)", flush=True)
 
