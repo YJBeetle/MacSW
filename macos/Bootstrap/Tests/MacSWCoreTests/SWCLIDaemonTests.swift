@@ -13,6 +13,26 @@ final class SWCLIDaemonServiceTests: XCTestCase {
         """.utf8)
     }
 
+    func testListenerRequiresEveryNativeOwnerInCurrentBottleAndStablePID() {
+        let bottle = URL(fileURLWithPath: "/tmp/test/current")
+        func matches(_ owners: String) -> Bool {
+            SWCLIDaemonService.listenersBelongToBottle(owners, bottle: bottle, prefix: { pid in
+                switch pid {
+                case 10, 11: return "/tmp/test/current"
+                case 12: return "/tmp/test/other"
+                default: return nil
+                }
+            }, identity: { _ in 123 })
+        }
+        XCTAssertTrue(matches("10\n11\n"))
+        for owners in ["", "10\n12", "12", "13", "0", "10\ninvalid"] {
+            XCTAssertFalse(matches(owners))
+        }
+        var generation: UInt64 = 0
+        XCTAssertFalse(SWCLIDaemonService.listenersBelongToBottle("10", bottle: bottle,
+            prefix: { _ in bottle.path }, identity: { _ in generation += 1; return generation }))
+    }
+
     func testReadyRequiresConnectedWorkerAndHost() throws {
         XCTAssertEqual(try SWCLIDaemonService.decodeHealth(health()), .ready)
         for payload in [health(connected: false), health(worker: false), health(recovery: true), health(host: "null")] {

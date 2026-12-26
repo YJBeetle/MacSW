@@ -61,26 +61,66 @@ public struct SWCLIDaemonService: Sendable {
 
     public func probe() async -> SWCLIDaemonState {
         do {
-            try validateEndpoint()
-            let process = Process()
-            let contents = bundleURL.appendingPathComponent("Contents")
-            let resources = contents.appendingPathComponent("Resources/SWCLI")
-            process.executableURL = resources.appendingPathComponent("runtime/PythonNative/bin/python3")
-            process.arguments = ["-I", "-B", resources.appendingPathComponent("bin/swcli_update.py").path,
-                                 contents.path, paths.bottle.path, "probe", Self.probeScript, endpoint]
-            var environment = ProcessInfo.processInfo.environment
-            environment.removeValue(forKey: "WINEPREFIX")
-            process.environment = environment
-            let output = try await WineService.shared.capturePairCancellable(process)
-            guard output.status == 0 else { return .failed(output.standardError) }
-            return try Self.decodeHealth(Data(output.standardOutput.utf8))
+            let data = try await checkedHealth()
+            return try Self.decodeHealth(data)
         } catch {
             return .failed(error.localizedDescription)
         }
     }
 
+    /// Windows PIDs in daemon.health are local to a wineserver. Check the
+    /// native listener's prefix before trusting even a recovery response.
+    private func checkedHealth() async throws -> Data {
+        try validateEndpoint()
+        let process = Process()
+        let contents = bundleURL.appendingPathComponent("Contents")
+        let resources = contents.appendingPathComponent("Resources/SWCLI")
+        process.executableURL = resources.appendingPathComponent("runtime/PythonNative/bin/python3")
+        process.arguments = ["-I", "-B", resources.appendingPathComponent("bin/swcli_update.py").path,
+                             contents.path, paths.bottle.path, "probe", Self.probeScript, endpoint]
+        var environment = ProcessInfo.processInfo.environment
+        environment.removeValue(forKey: "WINEPREFIX")
+        process.environment = environment
+        let output = try await WineService.shared.capturePairCancellable(process)
+        guard output.status == 0 else { throw MacSWError.make(output.standardError, domain: "MacSW.SWCLI") }
+        let data = Data(output.standardOutput.utf8)
+        switch try Self.decodeHealth(data) {
+        case .ready, .needsRecovery: try await verifyListener()
+        default: break
+        }
+        return data
+    }
+
+    private func verifyListener() async throws {
+        try validateEndpoint()
+        let port = endpoint.split(separator: ":")[1]
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/sbin/lsof")
+        process.arguments = ["-nP", "-t", "-a", "-iTCP:\(port)", "-sTCP:LISTEN"]
+        let output = try await WineService.shared.capturePairCancellable(process)
+        guard output.status == 0, Self.listenersBelongToBottle(output.standardOutput, bottle: paths.bottle,
+            prefix: ProcessInventory.winePrefix(pid:), identity: ProcessInventory.startIdentity(pid:)) else {
+            throw MacSWError.make("无法确认 SWCLI 端点 \(endpoint) 属于当前容器。请检查其他容器或更换端口。",
+                                  domain: "MacSW.SWCLI")
+        }
+    }
+
+    static func listenersBelongToBottle(_ output: String, bottle: URL, prefix: (Int32) -> String?,
+                                        identity: (Int32) -> UInt64?) -> Bool {
+        let owners = output.split(whereSeparator: { $0.isNewline })
+        let expected = bottle.standardizedFileURL.resolvingSymlinksInPath().path
+        return !owners.isEmpty && owners.allSatisfy { line in
+            guard let pid = Int32(line), pid > 0, let generation = identity(pid),
+                  let path = prefix(pid), path.hasPrefix("/"),
+                  URL(fileURLWithPath: path).standardizedFileURL.resolvingSymlinksInPath().path == expected
+            else { return false }
+            return identity(pid) == generation
+        }
+    }
+
     public func start(arguments: [String]) async throws {
         try validateEndpoint()
+        if arguments.starts(with: ["daemon", "restart"]) { try await verifyListener() }
         let process = Process()
         process.executableURL = bundleURL.appendingPathComponent("Contents/MacOS/swcli")
         process.arguments = arguments
