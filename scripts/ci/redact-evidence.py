@@ -13,9 +13,16 @@ import sys
 
 def sensitive_values(environment):
     values = set()
-    # The owner confirmed this repository's SOLIDWORKS SN is a fake CI fixture
-    # and explicitly authorized retaining it in installation diagnostics.
-    # Rclone credentials are real and must still be hidden.
+    # MSI writes both the original key and the normalized InstallSerials value.
+    # Older actions split it into a 16-character core and an 8-character suffix.
+    serial = environment.get("SW_SERIAL_SOLIDWORKS", "").strip()
+    if serial:
+        values.add(serial)
+        compact = re.sub(r"[^A-Za-z0-9]", "", serial)
+        if len(compact) == 24:
+            for part in (compact, compact[:16], compact[16:]):
+                for separator in ("", " ", "-"):
+                    values.add(separator.join(part[i:i + 4] for i in range(0, len(part), 4)))
     encoded = environment.get("RCLONE_CONFIG_B64", "")
     if encoded:
         values.add(encoded)
@@ -34,13 +41,23 @@ def sensitive_values(environment):
     return sorted((value for value in values if value), key=len, reverse=True)
 
 
+# Standard MSI assignments, JSON string properties and InstallShield's
+# "Getting property ... it's value is ..." and "Setting property ... to ..." logs.
+# Keep groups on one line and do not swallow the next MSI assignment.
+SERIAL_PROPERTY = re.compile(
+    r"""(\b(?:[a-z0-9_]*serial(?:number|num|no)?(?:16|24)?(?:_appsearch(?:32|64)?)?
+          |sw_serial_solidworks)\b["']?[ \t]*
+          (?:[=:]|to\b|it'?s[ \t]+value[ \t]+is\b)[ \t]*["']?)
+        (?:\[REDACTED\]|[a-z0-9_-]+)(?:[ \t]+[a-z0-9]{4}\b(?![ \t]*=)){0,5}""",
+    re.IGNORECASE | re.VERBOSE,
+)
+
+
 def redact(text, values):
     for value in values:
         text = re.sub(re.escape(value), "[REDACTED]", text, flags=re.IGNORECASE)
-    # Other serial properties should not occur in runtime evidence, but fail
-    # closed by hiding them if a future diagnostic accidentally prints them.
-    text = re.sub(r"(?i)((?:SIMULATION|MOTION|MBD)SERIALNUMBER\s*=\s*)[^\s\";]+",
-                  r"\1[REDACTED]", text)
+    if "serial" in text.lower():
+        text = SERIAL_PROPERTY.sub(r"\1[REDACTED]", text)
     return text
 
 

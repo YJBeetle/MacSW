@@ -596,6 +596,7 @@ jobs:
         if: always() && steps.signed-runtime-root.outcome == 'success'
         env:
           RCLONE_CONFIG_B64: ${{ secrets.RCLONE_CONFIG_B64 }}
+          SW_SERIAL_SOLIDWORKS: ${{ secrets.SW_SERIAL_SOLIDWORKS }}
         run: python3 scripts/ci/redact-evidence.py
 
       - name: Preserve sanitized signed runtime evidence
