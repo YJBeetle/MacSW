@@ -303,6 +303,10 @@ public final class RuntimeStore: ObservableObject {
     }
 
     private func launchForRuntime() {
+        guard !wine.isInstalling(prefix: paths.bottle) else {
+            statusMessage = "正在安装 SOLIDWORKS，请完成后再启动。"
+            return
+        }
         guard !isPerformingContainerAction, launchTask == nil,
               !isMigratingWine, !swcliDaemon.isOperating else { return }
         guard isInstalled else {
@@ -522,20 +526,41 @@ public final class RuntimeStore: ObservableObject {
                 statusMessage = wineRuntimeState.message + " 请打开设置 → 维护。"
                 return false
             }
-            if wasRunning { state = .stopping }
-            _ = try? await wine.forceStopSolidWorks(prefix: paths.bottle)
-            let settled = await wine.waitWineserver(prefix: paths.bottle, seconds: 15)
-            if !settled {
-                _ = try? await wine.stopWineServerForCleanup(prefix: paths.bottle)
+            return await stopForRestart(wasRunning: wasRunning) {
+                // taskkill 在没有匹配进程时也会返回非零，以服务退出和严格进程快照为准。
+                _ = try await wine.forceStopSolidWorks(prefix: paths.bottle)
+                if await wine.waitWineserver(prefix: paths.bottle, seconds: 15) { return true }
+                return try await wine.stopWineServerForCleanup(prefix: paths.bottle)
             }
-            await refreshState()
-            if wasRunning {
-                statusMessage = "容器已重启，正在重新拉起 SOLIDWORKS。"
-            } else {
-                statusMessage = "容器已完全停止，下次启动等于冷启动。"
-            }
-            return wasRunning
         }
+    }
+
+    func stopForRestart(
+        wasRunning: Bool,
+        snapshot: (String, String) async throws -> [WineProcess] = ProcessInventory.snapshotForUpdate,
+        stop: () async throws -> Bool
+    ) async -> Bool {
+        if wasRunning { state = .stopping }
+        do {
+            guard try await stop() else {
+                throw runtimeError("未能停止 Wine 服务，请查看 clean-install-wineserver.log。")
+            }
+            let remaining = try await snapshot(paths.bottle.path, wine.runtimeURL(for: paths.bottle).path)
+            guard remaining.isEmpty else {
+                throw runtimeError("仍有容器进程在运行：" + remaining.map { "\($0.name)（\($0.pid)）" }.joined(separator: "、"))
+            }
+        } catch {
+            statusMessage = "容器重启失败：" + error.localizedDescription
+            state = .failed(statusMessage)
+            await refreshState()
+            return false
+        }
+        // 忽略停止期间尚未返回的旧快照，避免将已退出的会话重新标成 running。
+        appliedSnapshot = snapshotRequest
+        processes = []
+        state = paths.solidWorksInstalled ? .stopped : .unavailable
+        statusMessage = wasRunning ? "容器已重启，正在重新拉起 SOLIDWORKS。" : "容器已完全停止，下次启动等于冷启动。"
+        return wasRunning
     }
 
     @discardableResult
@@ -582,6 +607,10 @@ public final class RuntimeStore: ObservableObject {
     /// Wine 的窗口不是瞬间弹出的：点下去立刻变灰转菊花，撑过这段空窗就收回，
     /// 不去猜进程有没有起来（猜错会一直转）。真实证据是下面 1 秒刷新的容器进程表。
     public func openWineTool(_ name: String) {
+        guard !wine.isInstalling(prefix: paths.bottle) else {
+            statusMessage = "正在安装 SOLIDWORKS，请完成后再打开 Wine 工具。"
+            return
+        }
         guard !isPerformingContainerAction, !isOpeningDocument, !isMigratingWine, pendingWineTool == nil else { return }
         pendingWineTool = name
         if name == "cmd" {

@@ -100,6 +100,7 @@ struct MacSWApplication: App {
 
         Settings {
             SettingsView(
+                bootstrap: bootstrap,
                 runtime: runtime,
                 licenseServer: licenseServer,
                 resourceMonitor: resourceMonitor,

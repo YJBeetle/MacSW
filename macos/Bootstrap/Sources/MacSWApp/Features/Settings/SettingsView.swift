@@ -27,6 +27,7 @@ final class SettingsNavigation: ObservableObject {
 
 struct SettingsView: View {
     @EnvironmentObject private var updater: AppUpdater
+    @ObservedObject var bootstrap: BootstrapStore
     @ObservedObject var runtime: RuntimeStore
     @ObservedObject var licenseServer: LicenseServerStore
     @ObservedObject var resourceMonitor: SolidWorksResourceMonitorStore
@@ -37,7 +38,7 @@ struct SettingsView: View {
     @State private var runtimeAction: WineRuntimeService.Maintenance?
 
     private var mutationsBlocked: Bool {
-        updater.preparingTermination || runtime.isOpeningDocument
+        bootstrap.state.isActive || updater.preparingTermination || runtime.isOpeningDocument
             || runtime.isPerformingContainerAction || runtime.isMigratingWine
     }
 
@@ -177,6 +178,7 @@ struct SettingsView: View {
     private var maintenanceSettings: some View {
         Form {
             ContainerOperationsSection(runtime: runtime, runtimeAction: $runtimeAction,
+                                       installing: bootstrap.state.isActive,
                                        mutationsBlocked: mutationsBlocked)
             if WineEngine.standalone() != nil || runtime.engine == .fex || WineEngine.includesFEX() {
                 WineEngineSection(runtime: runtime, runtimeAction: $runtimeAction, blocked: mutationsBlocked)

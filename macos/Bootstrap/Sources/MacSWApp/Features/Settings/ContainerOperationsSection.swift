@@ -5,6 +5,7 @@ import SwiftUI
 struct ContainerOperationsSection: View {
     @ObservedObject var runtime: RuntimeStore
     @Binding var runtimeAction: WineRuntimeService.Maintenance?
+    let installing: Bool
     let mutationsBlocked: Bool
 
     var body: some View {
@@ -44,9 +45,13 @@ struct ContainerOperationsSection: View {
                 .disabled(mutationsBlocked)
             }
             HStack {
-                Button("安装或重新安装 SOLIDWORKS…") { AppShell.shared.showBootstrapWindow() }
-                    .disabled(mutationsBlocked || runtime.isRunning || runtime.isWaitingForSWCLI
-                              || ![.ready, .installingFEX, .fresh, .baseline, .upgrade, .interruptedClean].contains(runtime.wineRuntimeState))
+                if installing {
+                    Button("查看安装进度…") { AppShell.shared.showBootstrapWindow() }
+                } else {
+                    Button("安装或重新安装 SOLIDWORKS…") { AppShell.shared.showBootstrapWindow() }
+                        .disabled(mutationsBlocked || runtime.isRunning || runtime.isWaitingForSWCLI
+                                  || ![.ready, .installingFEX, .fresh, .baseline, .upgrade, .interruptedClean].contains(runtime.wineRuntimeState))
+                }
                 Spacer()
                 Button("查看记录与日志") {
                     NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath:

@@ -38,6 +38,13 @@ struct BootstrapView: View {
                 }
             }
         }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { note in
+            if (note.object as? NSWindow)?.identifier?.rawValue == BootstrapWindowIdentity.identifier {
+                revealSerials = false
+            }
+        }
+        .onChange(of: store.state) { _ in revealSerials = false }
+        .onChange(of: store.selectedMedia) { _ in revealSerials = false }
         .padding(24)
         .frame(minWidth: 620)
         .reportRootHeight()
