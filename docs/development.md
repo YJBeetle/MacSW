@@ -183,11 +183,10 @@ Wine 及其派生补丁使用 LGPL-2.1-or-later。App 包含许可证与精确�
 
 主线相关推送由 `checks` 执行 `make test`。Wine 相关变更另做[补丁检查](runtime-ci.md#触发与验证边界)。
 需要 App 归档时手动运行 Build & Package MacSW.app。
-`runtime-test` 在手动选择 `verify_solidworks=true` 后执行；未来版本 tag 是另一
-显式入口，先通过无秘密的版本／master 祖先检查，再自动运行可见冒烟和隐藏完整两档。
-两档使用独立 runner、证据目录和 artifact，下载并校验同轮 App 和 CI helper，
-不重新编译 App。任一失败仍使工作流失败；tag 两档成功后才自动签名、公证及发布。
-详见[版本 tag 发布](direct-distribution.md#版本-tag-自动发布)。
+在 master 手动选择 `verify_solidworks=true` 可用同轮 App 与 CI helper 执行真实运行验证。
+0.4.0 拆包发行时选择 `include_wine_fex=true` 和 `signed_preview_build=true`，
+将安装和真实 CAD 验收留到两份包分别签名后。继续执行预览补测，再手动发布已验证的原包。
+独立包拒绝通过推送版本标签发布。详见[独立包发行顺序](direct-distribution.md#独立包发行顺序)。
 `make ci` 保留为开发时合并测试和归档的便捷入口，PR/fork 不使用私有资源。
 真实安装、缓存恢复、启动、连续建模和尺寸验证分别取证；不使用日常主容器。
 共享 CAD 操作与断言由 SWCLI 维护，MacSW 负责宿主准备、真实路径转换和证据收集。

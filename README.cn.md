@@ -12,21 +12,26 @@ MacSW 是独立项目，与 Dassault Systèmes 或 SOLIDWORKS 没有关联，也
 
 ## 运行时与更新
 
-从 0.4.0 开始，在[发行页](https://github.com/YJBeetle/MacSW/releases/latest)选择一个 ZIP。文件名含 `rosetta` 的版本使用 x86-64 Wine 和 Rosetta 2。含 `fex` 的版本使用 ARM64 Wine 和 FEX，需要 Apple 芯片和 macOS 27 或更高版本。参阅[下载选择与双向迁移指引](docs/releases/v0.4.0.md)。
-从旧版自动更新时，先安装双运行时过渡版，重新打开 MacSW，再检查更新。过渡版会根据容器当前的运行时选择独立包。主动更换发行包前请备份并退出 SOLIDWORKS，再按提示迁移原容器。
+从 0.4.0 开始，在[发行页](https://github.com/YJBeetle/MacSW/releases/latest)选择**一个**签名 ZIP。两个版本都叫 `MacSW.app`，共用现有 SOLIDWORKS 容器。
+
+| 文件名标记 | 系统要求 | 更新渠道 |
+| --- | --- | --- |
+| `rosetta`（x86-64 Wine） | Apple 芯片、macOS 13 或更高版本和 Rosetta 2 | `appcast-rosetta.xml` |
+| `fex`（实验性 ARM64 Wine 和 FEX） | Apple 芯片、macOS 27 或更高版本 | `appcast-fex.xml` |
+
+从 0.3.2 或更早版本升级，请先安装 [0.3.3 过渡版](https://github.com/YJBeetle/MacSW/releases/tag/v0.3.3)，重新打开 MacSW，再检查更新。过渡版按已完成的容器记录选择独立包，空白容器默认 Rosetta。已有容器缺少有效记录时，可能停在 0.3.3。请在「设置 → 维护」查看状态，先处理未完成的安装、升级或迁移。之后各独立包沿自己的渠道更新。参阅[下载与迁移指引](docs/releases/v0.4.0.md)。
 
 新装或重装后默认禁用 SOLIDWORKS 资源监视器，避免其崩溃弹窗。可在「设置 → 维护」重新启用，之后重装会保留这一选择。
 
 ## 要求与验证范围
 
-- Apple Silicon Mac。运行 x86_64 Wine 时需要 Rosetta 2。
-- 应用最低部署目标为 macOS 13；具体实测系统和功能范围见[兼容性报告](docs/compatibility.md)。
+- 满足上表中对应发行包的系统要求。
 - 自行准备 SOLIDWORKS 官方安装介质及适用的许可配置。
 - 为 App、安装容器和安装过程预留磁盘空间；重装前备份容器里的文件。
 
-当前仍是开发中的测试包，采用临时签名，未做 Developer ID 签名与公证。
-SOLIDWORKS 2025 SP5.0 的安装、主窗口和部分交互已有实机验证，但不能据此认定
-所有组件、插件或建模流程都受支持。SWCLI 随包固定到开发快照，也不代表该版本已正式发布。
+正式发行 ZIP 经过 Developer ID 签名和 Apple 公证。GitHub Actions 的 `MacSW-macOS-App` 是开发测试用的中间产物。
+MacSW 0.4.0 内置 SWCLI 0.5.0。SOLIDWORKS 2025 SP5.0 的安装、主窗口和部分交互已有实机验证。
+切换前请先验证自己的插件与常用文档。
 安装成功、启动成功和完整自动化测试通过是不同的验证结果；详情分别见
 [兼容性报告](docs/compatibility.md)和[真实运行 CI](docs/runtime-ci.md)。
 
@@ -34,9 +39,7 @@ SOLIDWORKS 2025 SP5.0 的安装、主窗口和部分交互已有实机验证，�
 
 **重装前先备份：干净安装会清空 MacSW 的唯一容器，包括其中保存的模型。**
 
-1. 从 [GitHub Actions](https://github.com/YJBeetle/MacSW/actions/workflows/build-app.yml)
-   的构建产物 `MacSW-macOS-App` 获取 App 压缩包，解压后将 `MacSW.app` 放到自己的应用目录。
-   也可以[从源码构建](#源码构建)。
+1. 从[发行页](https://github.com/YJBeetle/MacSW/releases/latest)下载匹配的 `-macOS-signed.zip`，解压后将 `MacSW.app` 放到「应用程序」。开发者也可以[从源码构建](#源码构建)。
 2. 打开 App。尚未安装 SOLIDWORKS 时会显示引导安装窗口。
 3. 拖入或选择官方介质：ISO、`setup.exe`，或包含安装程序的目录。
 4. 确认组件序列号、界面语言和许可服务器配置，然后开始安装。
@@ -61,14 +64,18 @@ MacSW 会按当前许可配置确保所需的本地托管服务运行。
 
 ### 试用 FEX
 
-双运行时版本默认使用 Rosetta。使用 Apple 芯片、macOS 27 或更高版本和 APFS 容器的用户，
-可在 **设置 → 维护 → SOLIDWORKS 运行时** 选择 **FEX（实验性）**。全新安装可在向导中选择运行时，重装沿用当前容器的运行时。使用另一种单运行时发行包时，先在维护页完成迁移。没有有效基线的旧容器需要先用原版本记录基线。
+0.4.0 全新安装时使用下载包自带的运行时。只有 0.3.3 等双运行时版本允许在 App 内选择。
+旧容器若缺少基线，请先用原版本确认可用，再在「设置 → 维护」选择「记录当前可用版本」。
+
+1. 将重要文件备份到容器外，确保容器和迁移临时目录在同一 APFS 卷并有足够空间。
+2. 保存工作，退出 SOLIDWORKS，停止 SWCLI 和其他容器进程，再退出 MacSW。
+3. 用另一个签名包里的 `MacSW.app` 替换「应用程序」里的 App，保留原容器。
+4. 打开「设置 → 维护」，核对「当前安装包」和「容器运行时」，选择「切换到 FEX」或「切回 Rosetta」。
+   MacSW 在 APFS 副本上验证后才替换原容器。期间请勿退出。若迁移中断，选择「恢复运行时切换」并重新核对运行时。
+
+切回 Rosetta 会保留当前文档及在 FEX 下保存的修改。
 
 FEX 安装会在容器中保留约 24 MiB 的 VC++ 安装程序。切换到 Rosetta 时，如果需要替换 ARM64 组件，当前只支持 2025 SP5.0 原始介质中的指定版本。旧容器缺少缓存时，请先使用新版 FEX 包和该介质进行保留数据重装。
-
-先将重要文件备份到容器外，退出 SOLIDWORKS 并停止 SWCLI 和其他容器进程。
-切换时需留出临时空间。MacSW 在 APFS 写时复制副本上验证目标运行时，成功后才替换原容器。
-如果切换中断，请在维护页恢复。切回 Rosetta 会迁移当前数据，无法撤销已保存的文件修改。
 
 ### 从 Finder 打开文件
 

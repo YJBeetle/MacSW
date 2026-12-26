@@ -4,7 +4,18 @@ MacSW 的应用版本与 SOLIDWORKS 版本相互独立。构建所使用的 Wine
 [`config/versions.env`](../config/versions.env) 固定；SOLIDWORKS 版本只记录为验证结果，不参与
 Builder 的版本选择。
 
-## Maintainer-verified baseline
+## 0.4.0 系统要求
+
+两个版本均面向 Apple 芯片 Mac。Rosetta 版需要 macOS 13 或更高版本及 Rosetta 2，
+实验性 FEX 版需要 macOS 27 或更高版本。跨包迁移须使用同一 APFS 卷上的临时副本。
+详见[下载与迁移指引](releases/v0.4.0.md)。系统要求不代表已在每个系统版本上验证所有工作流。
+
+## Historical verification records
+
+The results below apply to the recorded versions only. See [the release checklist](TODO.md)
+for validation of the current packages.
+
+### Maintainer-verified baseline
 
 | SOLIDWORKS | MacSW | Wine / Mono | Host | Result | Remaining coverage |
 | --- | --- | --- | --- | --- | --- |
@@ -14,7 +25,7 @@ This table records observed behavior, not a promise that every component or work
 
 ## SWCLI development snapshot (2026-10-08)
 
-The configured baseline is now SWCLI `0.1.0a6.dev0` at `fb147c1`; this is a
+The configured baseline on 2026-10-08 was SWCLI `0.1.0a6.dev0` at `fb147c1`; this is a
 development snapshot, not a published a6 release. With the bitmap-only FBO
 Wine patch, the existing local main bottle passed the unchanged shared
 modeling → driving-dimensions sequence in both visible and hidden owned
@@ -23,10 +34,10 @@ zero cleanup errors, without restarting between gates. The eight-case native
 DIB/WGL pixel probe also passed; real BMP content is verified separately from
 file existence and API return values.
 
-The rebuilt App passed manifest/module/signature verification. The current
-offline baseline is 66 MacSW Python tests (1 expected skip), 141 Swift tests,
+The rebuilt App passed manifest/module/signature verification. That run’s
+offline baseline was 66 MacSW Python tests (1 expected skip), 141 Swift tests,
 and 621 SWCLI tests (8 expected macOS skips). These are local results, not
-hosted runtime approval: the latest completed hosted run `37746169893` still
+hosted runtime approval: the hosted run `37746169893` still
 failed at native `CloseDoc / 0x800703e6` before driving/hidden gates. See the
 [native investigation](native-modeling-investigation.md) for the bitmap proof,
 earlier failures, and the separate remaining hosted-CI issue.

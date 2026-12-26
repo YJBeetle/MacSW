@@ -1,8 +1,9 @@
 # MacSW 真实安装与运行 CI
 
 `Build & Package MacSW.app` 的日常 `master` push 运行 `make test` 和按需 Wine 检查，不打包、不安装 SW。
-手动选择其他运行档时设置 `verify_solidworks=true`。未来 `v<APP_VERSION>` tag push 是发布入口：
-先由不接触秘密的 `tag-policy` 检查源码版本及 master 祖先，再自动运行两档 MacSW 集成门禁。
+需要在原始构建上验证 SOLIDWORKS 时，手动选择 `verify_solidworks=true`。
+0.4.0 的[独立包发行](direct-distribution.md#独立包发行顺序)采用手动构建、签名预览、预览补测和手动发布。
+直接推送版本标签会被拆包策略拒绝。
 
 常规检查、单运行时构建和可见冒烟使用 GitHub 托管的 Apple Silicon `macos-26` 及镜像默认 Xcode。双运行时构建先在 macOS 26 使用 SDK 26 编译同一提交的 Rosetta Wine 模块，再由配置的 macOS 27+ runner 构建 FEX 和打包。仅接收本轮 SHA 对应的模块归档，解包前校验摘要，打包后确认 x86-64 ntdll.so 未被重编译。原包交叉验证见 [macOS 26 初始化对照](https://github.com/YJBeetle/MacSW/actions/runs/49630692316)。两种构建缓存分别保存。验收使用仓库固定版本的
 Wine/Mono/SWCLI，以及同次运行打包后的原始 App。
@@ -119,11 +120,12 @@ Wine 兼容回归和长时间软件渲染排查，诊断超时不能记为通过
 两类运行复用构建、安装基底缓存和证据清理，但采用不同并发队列；
 不重复两模式 CAD 全套，也不复制安装脚本。隐藏档是诊断测试，
 不作为签名／公证前置条件；失败不重试、不静默忽略。
-签名只接受同一提交成功的轻量可见构建输入，仍校验可信来源和产物完整性。
+普通手动签名需要同一提交的轻量可见验证。独立包签名预览允许延后至签名后执行真实验收，
+仍校验可信来源和产物完整性。
 
 ## 构建与运行分离
 
-- `build`：单元测试（`make test`）和编译／校验／归档（`make archive`）为独立步骤。
+- `checks` 运行 `make test`，`build` 在其通过后执行 `make archive` 编译、校验和归档。
   上传发布 App 和 Wine 源码；需要运行验证时另行编译、归档 CI helper。
   不读取 rclone 或 SOLIDWORKS 序列号 Secret，不安装 SOLIDWORKS，不注入私有夹具。
 - `runtime-test`：通过 `needs: build` 等待构建成功，在另一台 runner 下载本轮的
@@ -135,7 +137,7 @@ Wine 兼容回归和长时间软件渲染排查，诊断超时不能记为通过
 构建和每个模式的运行 job 分别显示状态；安装／运行失败时，构建可保持成功，但工作流整体仍失败。
 构建与运行采用独立并发组；运行组仍不取消进行中的安装，避免重复读取 Drive 介质。
 官方安装缓存的身份、权限校验、私有夹具注入顺序和证据脱敏边界均不因拆分而改变。
-tag 的 Release 上传在构建 job 完成，不等待也不触发私有运行 job。
+独立包的发布工作流只接受通过所需签名验收和补测的原包，构建 job 不发布 Release。
 官方 Actions 使用 Node.js 24 版本：checkout v7、cache（含 restore/save）v6、
 upload-artifact v7、download-artifact v8。上传明确保留 `archive: true`，不启用
 单文件直传模式；App/helper 产物名称、相对路径、内层 App zip/helper tar 和缓存 key 均保持不变。
@@ -409,6 +411,9 @@ CI 序列号为私有验证夹具使用的测试值；经授权可以上传官�
 此隐私检查失败时禁止上传。
 发布 App 在应用私有夹具前独立归档、上传，绝不能用测试容器内容重新打包。
 失败时保留阶段、命令退出状态及部分 JSON 证据，不以日志上传成功代替运行验证成功。
+独立包签名验收按安装阶段将 `installer-logs/`、`prerequisite-diagnostics.json` 和 `media.json`
+分别归档到 `evidence/installs/rosetta-install/`、`evidence/installs/fex-install/` 和
+`evidence/installs/fex-repair/`，便于对照 Rosetta 安装、FEX 冷装和原容器重装。
 `prerequisite-diagnostics.json` 仅记录 VC++ 日志是否生成、大小及固定格式的错误/结果码，
 不保存日志原文、文件名、命令行、注册表值或安装属性。
 `installer-logs/*.log` 保留安装步骤、错误、路径和堆栈。脱敏覆盖测试序列号的紧凑、
@@ -446,7 +451,10 @@ Windows Python/pywin32/SWCLI，随后逐文件比较 App 与 bottle 的路径和
   Mono/COM/VC++、语言资源与注册表。假 SOLIDWORKS SN 经授权保留，不改写文本、
   十六进制 hive 或二进制安装状态，也不因出现此假 SN 拒绝缓存。
 - 存在许可文件、rclone 配置或私有 FlexNet 时仍拒绝发布；必须在补丁夹具注入之前制作。
-- 缓存格式为 v3，key 包含 macOS/架构、介质路径、语言、Wine/Mono/stdole/7zz 版本、安装源码与假 SN 的指纹；恢复时逐文件核对
+- 缓存格式为 v3，key 包含 macOS/架构、介质路径、Drive ISO 内容摘要、
+  语言、Wine/Mono/stdole/7zz 版本、安装源码与假 SN 的指纹。
+  工作流通过 `rclone lsjson --stat --hash` 获取 Drive 上的 ISO 内容摘要。
+  若拿不到摘要，本次跳过安装缓存的读取和写入。恢复时逐文件核对
   SHA-256、文件权限、符号链接和 manifest，校验失败不启动容器，也不把坏缓存当作成功安装。
   Wine 构建脚本和公开 Wine 补丁也进入缓存 key，避免恢复由旧模块初始化的基底。
 - SWCLI 源码、版本和独立 Python/pywin32 配置、App 发布号不再参与安装 key。

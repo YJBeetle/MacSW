@@ -14,24 +14,33 @@ installation media or licenses, or a product feature for modifying its official 
 
 ## Runtime and updates
 
-Starting with 0.4.0, download one ZIP from [Releases](https://github.com/YJBeetle/MacSW/releases/latest). Choose `rosetta` for x86-64 Wine with Rosetta 2, or `fex` for experimental ARM64 Wine with FEX on Apple silicon running macOS 27 or later. To keep your current runtime, match the edition shown in Settings → Maintenance.
-When updating from an older build, install the dual-runtime bridge, reopen MacSW and check again. The bridge selects the archive for the current bottle. To change editions manually, back up the bottle, quit SOLIDWORKS and follow the migration prompt.
+Starting with 0.4.0, choose **one** signed ZIP from [Releases](https://github.com/YJBeetle/MacSW/releases/latest).
+Both editions install as `MacSW.app` and share the existing SOLIDWORKS bottle.
+
+| Edition | Requirements | Update feed |
+| --- | --- | --- |
+| `rosetta` (x86-64 Wine) | Apple silicon, macOS 13 or later and Rosetta 2 | `appcast-rosetta.xml` |
+| `fex` (experimental ARM64 Wine with FEX) | Apple silicon, macOS 27 or later | `appcast-fex.xml` |
+
+**Upgrading from 0.3.2 or earlier?** Install the [0.3.3 bridge](https://github.com/YJBeetle/MacSW/releases/tag/v0.3.3),
+reopen MacSW and check for updates again. The bridge follows the last completed bottle selection.
+A blank bottle defaults to Rosetta. If the switch was interrupted, recover it in Settings → Maintenance
+before checking again. If an existing bottle lacks a valid record, the bridge may stay
+on 0.3.3. Check the maintenance status and follow the [recovery guide](docs/releases/v0.4.0.md#从旧版升级)
+before updating. Each standalone edition then follows its own update feed.
 
 New installations and repairs disable SOLIDWORKS Resource Monitor by default to avoid crash dialogs. You can enable it in Settings → Maintenance. Future repairs remember that choice.
 
 ## Requirements and verification scope
 
-- An Apple Silicon Mac and Rosetta 2 for the bundled x86_64 Wine runtime.
-- The App deployment target is macOS 13; see the [compatibility reports](docs/compatibility.md)
-  for the systems and features actually tested.
+- A Mac that meets the requirements for the edition above.
 - Your own official SOLIDWORKS installation media and applicable license configuration.
 - Disk space for the App, installation bottle, and installation process. Back up bottle contents before reinstalling.
 
-This is a development test package with ad-hoc signing, not Developer ID signing
-or notarization. SOLIDWORKS 2025 SP5.0 installation, the main window, and some
-interactions have been verified on real hardware; this does not establish support
-for every component, add-in, or modeling workflow. Bundled SWCLI is pinned to a
-development snapshot, not a claim that this version has been formally released.
+Public release ZIPs carry Developer ID signatures and Apple notarization. The
+`MacSW-macOS-App` Actions artifact is an intermediate build for testing.
+MacSW 0.4.0 pins SWCLI 0.5.0. SOLIDWORKS 2025 SP5.0 installation and selected
+workflows have been tested. Check your own add-ins and documents before switching editions.
 Successful installation, startup, and complete automation tests are separate
 results. See the [compatibility reports](docs/compatibility.md) and
 [real-runtime CI documentation](docs/runtime-ci.md) for their respective evidence.
@@ -40,10 +49,8 @@ results. See the [compatibility reports](docs/compatibility.md) and
 
 **Back up before reinstalling: a clean installation clears MacSW's sole bottle, including models stored inside it.**
 
-1. Download the App archive from the `MacSW-macOS-App` artifact of a
-   [GitHub Actions build](https://github.com/YJBeetle/MacSW/actions/workflows/build-app.yml).
-   Extract it and place `MacSW.app` in your applications directory.
-   Alternatively, [build from source](#building-from-source).
+1. Extract the matching `-macOS-signed.zip` from [Releases](https://github.com/YJBeetle/MacSW/releases/latest)
+   and place `MacSW.app` in Applications. Developers can also [build from source](#building-from-source).
 2. Open the App. If SOLIDWORKS is not installed, the installation window appears.
 3. Drag in or select official media: an ISO, `setup.exe`, or a directory containing the installer.
 4. Confirm component serial numbers, UI language, and license server configuration,
@@ -76,29 +83,25 @@ configuration on its next visit. Choose **重新读取** to retry a failed read.
 
 ### Try FEX
 
-Dual-runtime builds default to Rosetta. On Apple silicon with macOS 27 or later
-and an APFS bottle, choose **设置 → 维护 → SOLIDWORKS 运行时 → FEX（实验性）**.
-On a blank bottle, the setup wizard can also select FEX before choosing the
-installation media. Reinstallation uses the current bottle runtime. After replacing
-one single-runtime build with the other, confirm migration in Maintenance.
-Older bottles without a valid baseline must record one in the original build first.
+In 0.4.0 the downloaded edition determines the runtime for new installations.
+Only dual-runtime builds such as 0.3.3 offer an in-app choice. Before changing editions,
+check the bottle runtime in Settings → Maintenance. If an older bottle needs a baseline,
+confirm it works in its original build and choose **记录当前可用版本** there first.
 
-For separate build artifacts, `make archive` builds the standard Rosetta-only
-package by default. `make fex-archive` stages a FEX-only package for Apple silicon
-and macOS 27 or later. The FEX-only archive requires Developer ID signing with
-the separate FEX loader profile and notarization before use. It has no Sparkle
-feed until a dedicated release channel is available.
+1. Back up documents outside the bottle. The bottle and the migration workspace must
+   share an APFS volume with enough space for temporary changes.
+2. Save your work, quit SOLIDWORKS, stop SWCLI and other bottle processes, then quit MacSW.
+3. Replace `MacSW.app` in Applications with the other signed edition. Keep the bottle.
+4. Open Settings → Maintenance, compare **当前安装包** and **容器运行时**, and choose
+   **切换到 FEX** or **切回 Rosetta**. Leave MacSW open while it checks the APFS copy.
+   If interrupted, choose **恢复运行时切换** and check which runtime is active before proceeding.
+
+Switching back preserves your current documents, including edits made under FEX.
 
 FEX setup caches the VC++ redistributable (about 24 MiB) for offline migration.
 If ARM64 libraries need replacement, only the pinned 2025 SP5.0 installer is
 supported. For older bottles without this cache, repair with the original media
 in the updated FEX build first, leaving clean installation off.
-
-Back up important files outside the bottle, quit SOLIDWORKS, and stop SWCLI
-and other bottle processes. Allow space for temporary changes. MacSW tests
-the selected runtime on an APFS clone before swapping it into place.
-Use Maintenance to recover an interrupted switch. Switching back to Rosetta
-migrates current data and preserves edits made while using FEX.
 
 ### Open files from Finder
 
@@ -230,12 +233,9 @@ coverage choose `runtime_stage=full`, `runtime_profile=hidden-full` and
 The independent `runtime-test` job consumes this same run's verified App and
 helpers without recompiling them. PRs do not execute these workflows.
 
-A future `v<APP_VERSION>` tag pushed from a master-reachable commit automatically
-runs both visible smoke and hidden release modeling checks on separate runners, then
-signs/notarizes the same original App and publishes only after signed bootstrap
-and original-asset checks pass. A secret-free tag policy runs first; tag runs
-cannot select a diagnostic subset or skip runtime checks. See
-[Direct Distribution](docs/direct-distribution.md#版本-tag-自动发布).
+For 0.4.0 and later split releases, follow the [standalone release procedure](docs/direct-distribution.md#独立包发行顺序).
+Start a manual build and a signed standalone preview, verify the preview, then promote
+the verified archives. Direct tag pushes are rejected for split releases.
 
 ## Documentation
 

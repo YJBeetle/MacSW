@@ -1,11 +1,14 @@
 # Developer ID Direct Distribution
 
+0.4.0 起按[独立包发行顺序](#独立包发行顺序)操作。安装和回迁请看[下载与迁移指引](releases/v0.4.0.md)。
+
 ## GitHub 自动更新
 
 MacSW 使用固定校验和的 Sparkle 2.10.0 官方 SPM 二进制框架。菜单栏和设置页
 提供“检查更新”，默认定期检查、允许用户关闭；不启用无人值守安装或系统画像
 上传。稳定入口为 `https://github.com/YJBeetle/MacSW/releases/latest/download/appcast.xml`。
-草稿、预发布版不应设为 latest；每个今后的正式 Release 都必须携带此附件。
+从 0.4.0 起，该入口保留 0.3.3 过渡版，两个独立包分别使用同一目录下的
+`appcast-rosetta.xml` 和 `appcast-fex.xml`。草稿、预发布版不应设为 latest。
 
 第一次接入需手动安装含更新器的版本；已发布的 0.1.2 不会自动获得更新器。
 `CFBundleVersion` 必须逐次递增，不用公开版本字符串代替构建序号比较。
@@ -46,13 +49,15 @@ stdin 传递，不在命令参数或临时文件中保存。更新 feed 记录�
 更新窗口无需另行加载 GitHub 页面。此处只生成 feed，不改动最终签名 ZIP。
 参见 [Sparkle 内嵌发布说明](https://sparkle-project.org/documentation/publishing/#embedded-release-notes)。
 
-候选 artifact 增加 `appcast.xml`。签发和 macOS 15 初始化两个 job 都成功后，
+旧版标准包的候选 artifact 增加 `appcast.xml`。签发和 macOS 15 初始化两个 job 都成功后，
 才能将 App ZIP、`appcast.xml`、`release-info.zip`、Wine/Mono 源码及包含这些
 附件的 `SHA256SUMS` 上传到 Release 草稿；核验齐备后才公开并设为 latest。
 不单独覆盖当前 latest 的 feed 指向尚未公开或尚未通过签发的新版。
 CI 四份原始 JSON 和 ZIP `.sha256` 仍保留，仅公开 Release 的 JSON 合并显示。
 
 ### CI 发布与原包校验
+
+以下自动发布仅适用于旧版布局。独立包须手动补测并提交发布。
 
 `publish-release.yml` 在签名工作流成功结束后自动运行，也支持手动传入
 `signing_run_id` 补发已有候选。发布在 Ubuntu runner 中完成，本机无需下载、
@@ -117,7 +122,7 @@ Developer 角色即可，账户需开启双重认证后生成 App 专用密码�
 配置 Environment 保护后再存入 Secrets，导出私钥须由账号持有人确认。
 参考 [GitHub 临时钥匙串流程](https://docs.github.com/en/actions/how-tos/deploy/deploy-to-third-party-platforms/sign-xcode-applications)。
 
-手动签发：同一个 master 提交先手动选择 `verify_solidworks=true`、
+旧版单运行时手动签发：同一个 master 提交先手动选择 `verify_solidworks=true`、
 `runtime_stage=full`、`runtime_profile=visible-smoke` 完成 Build & Package。
 普通 master push 不生成签名输入。必须通过 runtime job 的
 `Lightweight visible SOLIDWORKS smoke` 步骤；缺失、失败、跳过或重复的 job／步骤
@@ -141,7 +146,7 @@ ad-hoc 签名，不跳过公证。
 
 ## 版本 tag 自动发布
 
-未来版本先将 `APP_VERSION`、递增的 `APP_BUILD` 和对应源码合入 master，再推送
+独立包布局禁止直接推标签发布。以下为旧版流程。先将 `APP_VERSION`、递增的 `APP_BUILD` 和对应源码合入 master，再推送
 `v<APP_VERSION>`（例如 `v0.1.11`）。该 tag 表示发布意图，自动顺序为：
 
 1. 无秘密政策 job 从可信 master 运行，检查仓库、tag／源码版本、精确 SHA 和
@@ -260,10 +265,9 @@ SHA-256、Developer ID / Team / 权限及公证票据，执行上述 `--bootstra
 ## 验证边界与后续
 
 离线单测和只读 inventory 不证明正式签名可运行；原语测试也不等于完整
-SOLIDWORKS GUI/CAD 门禁。当前完整 CAD CI 在原始 ad-hoc 构建上运行，往 App
-内部添加 CI helpers，不能原封不动用于正式签名包。第一次 candidate 通过
-后，仍需在不改密封包的条件下验证签名 App 启动、实际 SW、终端权限和
-Toolbox/装配体保存重开，然后再接自动 Release 发布。
+SOLIDWORKS GUI/CAD 门禁。独立包验收在带公证票据的签名 App 上运行真实
+SOLIDWORKS 和 Toolbox，CI 辅助程序放在 App 外。隐藏建模补测使用对应的原始构建和
+同轮辅助程序。两项都要通过才可发布，不能用未签名构建的测试结果代替签后验收。
 
 `build-app.yml` 的版本 tag 入口只生产待验证原包和测试证据，不直接发布
 未公证 ZIP。普通 build artifact 不能称作正式签名包；发布仅消费签发工作流全部
@@ -308,7 +312,7 @@ SWCLI 版本号。工作流检查 tag、原始 wheel 的 SHA-256、发布 proven
 使用同一套事务换回 App 随包版本。选择的版本记录在该 Wine 容器的托管运行时内，
 同一个安装包同时供 macOS 客户端和容器 daemon 使用。
 
-## 恢复未启动的标签签发
+## 恢复未启动的标签签发（仅旧版布局）
 
 若已成功的版本构建错过签发触发事件，可在 master 手动运行 sign-app.yml，
 填写原标签构建的 build_run_id 并选择 recover_tag。只接受成功的标签 push，
@@ -317,7 +321,7 @@ SWCLI 版本号。工作流检查 tag、原始 wheel 的 SHA-256、发布 proven
 
 ## 双架构运行时验收
 
-`MACSW_RELEASE_WINE_FEX="true"` 由标签提交的 `config/versions.env` 决定。要先验证
+`MACSW_RELEASE_WINE_FEX="true"` 由待验提交的 `config/versions.env` 决定。要先验证
 master 候选，在 **Build & Package MacSW.app** 手动选 `include_wine_fex=true`。
 仅准备完整签名预览时可同时选择 `signed_preview_build=true`，保持
 `verify_solidworks=false` 和 `force_fresh_install=false`，只生成原包与 CI 工具。
@@ -325,8 +329,10 @@ master 候选，在 **Build & Package MacSW.app** 手动选 `include_wine_fex=tr
 标签构建和已选择真实验收的手动构建保留安装检查。两种预览构建都保留
 `runtime_stage=full` 和 `runtime_profile=visible-smoke`。用通过的构建运行 ID 启动
 **Developer ID Direct Distribution**，选择 `preview_only=true` 并保持
-`skip_runtime_check=false`。验收通过后，原包和核验记录在
-`MacSW-verified-distribution-preview`，预览不会自动发布。符合以下要求时可以手动复用。
+`skip_runtime_check=false`。独立包另选 `standalone_preview=true`，两包分别保存在
+`MacSW-Developer-ID-candidate-preview` 和 `MacSW-standalone-fex-preview`，验收记录在
+`MacSW-signed-dual-runtime-evidence`。旧版双运行时包通过后生成
+`MacSW-verified-distribution-preview`。两种预览都不会自动发布。
 
 仓库变量 `MACSW_FEX_RUNNER` 应指向受信的 Apple 芯片 macOS 27 或更高版本 runner。
 该 runner 需要可供可见 SOLIDWORKS 使用的登录桌面、Xcode 27 或更新的 macOS SDK、
@@ -334,7 +340,7 @@ Homebrew、可用的 Rosetta，以及至少 32 GiB 可用磁盘空间。它会�
 测试数据并在 runner 临时目录安装 SOLIDWORKS。签发仍经 `macsw-release`，由其提供
 `MACSW_FEX_PROFILE_BASE64`，内容为与 FEX loader 标识匹配的 Developer ID 描述文件。
 
-签后验收对同一份带公证票据的 ZIP 用 Rosetta 和 ARM64 Wine + FEX 各运行一轮真实
+旧版双运行时包的签后验收对同一份带公证票据的 ZIP 用 Rosetta 和 ARM64 Wine + FEX 各运行一轮真实
 SOLIDWORKS。两轮都检查进程加载的模块、样件打开、建模、保存重开、STEP/STL
 输出、关档和退出。随后切回 Rosetta，再验证启动、样件打开与退出。CI helper 放在
 签名 App 外，最后再验签并核对原 ZIP 摘要。发布门禁要求这些报告与原签名 ZIP
@@ -342,9 +348,9 @@ SOLIDWORKS。两轮都检查进程加载的模块、样件打开、建模、保�
 
 ## 复用已验收的双运行时预览
 
-适用于本次版本策略要求 `visible-release` 和 `hidden-release` 的双运行时版本。
+适用于本次版本策略要求 `visible-release` 和 `hidden-release` 的双运行时版本及独立包。
 使用上文的双运行时和可见冒烟选项。默认的宿主测试即可用于发布，`full_swcli_tests` 仅供手动排查。发布器核对构建单测步骤和 SWCLI 正式版的标签、提交、发布凭据摘要及原生验收结果。
-使用同一 master 提交的首次成功构建和首次成功签名预览。保留原包、原构建、CI 辅助程序、
+构建和签名预览都必须在同一 master 提交手动触发且各自为 `run_attempt=1`。签名前会拒绝重跑记录。若构建失败，重新发起构建。若仅签名失败，可复用符合条件的首次构建，重新发起签名预览。保留原包、原构建、CI 辅助程序、
 单测结果与签名验收记录，等全部验收通过后再操作。此路径不要手动推标签。
 
 1. 在 master 运行 **Verify MacSW preview**，填写签名预览的 `signing_run_id`。
@@ -360,15 +366,15 @@ SOLIDWORKS。两轮都检查进程加载的模块、样件打开、建模、保�
    发布时复核，拒绝移动或替换标签。发布器保留原始签名 ZIP 和 appcast，
    将补测来源写入 release-info.zip 和发布回执。标准版有六个附件，过渡版增加两个更新地址。每个附件均须通过匿名下载校验，再更新 latest。
 
-若证据已过期、来源不符、发布策略要求其他测试或没有可用的预览，仍使用原有标签流程。
+独立包预览若缺少有效证据，请在 master 重新手动构建和签名，按上述步骤补测。只有仍支持标签发布的旧版布局可改用标签流程。
 若标签或 Release 已存在，先核对其归属和状态，不要移动标签或覆盖附件。
 
 
 ## 独立包发行顺序
 
-1. 先以 `MACSW_RELEASE_LAYOUT="bridge"` 和 `MACSW_RELEASE_WINE_FEX="true"` 发布一个新版本和递增构建号的双运行时 App。沿用双运行时验收。发布目录中的 `appcast.xml`、`appcast-rosetta.xml`、`appcast-fex.xml` 此时内容相同。旧客户端升级到过渡版后，Sparkle 根据已完成的容器记录选择后续地址。空白容器默认 Rosetta，记录损坏、迁移未完成或系统不支持所选 FEX 时沿用旧地址。
+1. 先以 `MACSW_RELEASE_LAYOUT="bridge"` 和 `MACSW_RELEASE_WINE_FEX="true"` 发布一个新版本和递增构建号的双运行时 App。沿用双运行时验收。发布目录中的 `appcast.xml`、`appcast-rosetta.xml`、`appcast-fex.xml` 此时内容相同。旧客户端升级到过渡版后，Sparkle 根据已完成的容器记录选择后续地址。空白容器默认 Rosetta，记录缺失或损坏、FEX 安装或迁移未完成或系统不支持所选 FEX 时沿用旧地址。
 2. 实测升级后，在下一个版本的 `config/versions.env` 设置 `MACSW_RELEASE_LAYOUT="split"`、`MACSW_BRIDGE_VERSION`（不带 v）和 `MACSW_BRIDGE_FEED_SHA256`（已公开过渡版 appcast.xml 的 SHA-256）。保留双运行时构建和 desktop-auto。发布检查要求过渡版是已发布的祖先版本，公钥一致，过渡版三个更新文件的 GitHub 资产摘要均与固定值一致，且旧入口的下载地址和字节数与过渡包匹配。后续独立版仍保留这个旧地址和过渡包。
-3. 在 master 手动构建，启用 `include_wine_fex`、`signed_preview_build`。签名时启用 `preview_only` 和 `standalone_preview`。两个 ZIP 必须来自同一次构建并分别通过公证。macOS 27 上验证 Rosetta → FEX → Rosetta，再执行 FEX 冷装及原容器重装。首次拆包的五个阶段都要有可校验的 SOLIDWORKS 和 Toolbox 记录。
+3. 在 master 手动构建，启用 `include_wine_fex`、`signed_preview_build`。签名时启用 `preview_only` 和 `standalone_preview`。两个 ZIP 必须来自同一次构建并分别通过公证。macOS 27 上验证 Rosetta → FEX → Rosetta，回切后也要完成建模、保存重开及导出。再执行 FEX 冷装及原容器重装，每次安装后都要复测真实 CAD。首次拆包的五个阶段都要有可校验的 SOLIDWORKS 和 Toolbox 记录。
 4. 使用上文的 Verify MacSW preview 和 Publish verified MacSW Release 两次手动操作。预检会核对原始签名 ZIP、两份签名清单、运行时证据及过渡版。隐藏验收绑定两份原包及证据摘要。仍要求首次运行通过。独立包模式禁止直接推标签发布。
 5. 发布目录含两个原始 ZIP、两个独立更新文件、旧版入口、源码、双份签名及公证记录和 SHA256SUMS。检查两个独立更新文件的版本和构建号均递增，分别使用对应的 App 验证更新。切换独立包仍需用户主动迁移。
 
