@@ -11,6 +11,7 @@ import os
 from pathlib import Path, PurePosixPath
 import plistlib
 import re
+import runpy
 import signal
 import shutil
 import subprocess
@@ -185,6 +186,13 @@ def install():
             subprocess.run(["/bin/test", "-s", str(mountpoint / filename)], check=True, timeout=30)
             print("ISO mounted read-only; installing through MacSWCore with on-demand reads.", flush=True)
             operation = "repair-fex" if os.environ.get("MACSW_CI_REPAIR_FEX") == "1" else "install"
+            observer = None
+            try:
+                module = runpy.run_path(str(Path(__file__).with_name("toolbox_diagnostics.py")))
+                engine = "fex" if os.environ.get("MACSW_CI_INSTALL_ENGINE") == "fex" else "rosetta"
+                observer = module["ToolboxDiagnostics"](root, engine, operation)
+            except Exception:
+                print("Toolbox diagnostics unavailable.", file=sys.stderr)
             installation = subprocess.Popen([str(helper), operation], env=child_env, stdin=subprocess.DEVNULL)
             deadline = time.monotonic() + 6900
             while installation.poll() is None:
@@ -194,6 +202,12 @@ def install():
                     raise RuntimeError("rclone exited while installation was using the media")
                 if time.monotonic() >= deadline:
                     raise RuntimeError("MacSW installation exceeded its outer deadline")
+                if observer is not None:
+                    try:
+                        observer.tick(installation, deadline)
+                    except Exception:
+                        print("Toolbox diagnostics disabled.", file=sys.stderr)
+                        observer = None
                 time.sleep(2)
             if installation.returncode != 0:
                 raise RuntimeError("MacSWCore installation failed; see sanitized setup evidence")
