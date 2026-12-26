@@ -416,7 +416,14 @@ public final class WineService: @unchecked Sendable {
         return arguments
     }
 
+    private func requireToolAccess(prefix: URL) throws {
+        guard !isInstalling(prefix: prefix) else {
+            throw MacSWError.make("正在安装 SOLIDWORKS，请完成后再打开 Wine 工具。", domain: "MacSW.WineService")
+        }
+    }
+
     public func launchTool(_ name: String, prefix: URL) throws {
+        try requireToolAccess(prefix: prefix)
         let process = makeProcess(arguments: [name], prefix: prefix)
         try start(process)
     }
@@ -424,6 +431,7 @@ public final class WineService: @unchecked Sendable {
     /// CMD 是控制台程序；从图形应用直接启动时没有交互式终端，读到 EOF 就会退出。
     /// 通过 Terminal 的伪终端运行同一份 Wine 和容器，避免依赖当前不可用的 wineconsole 图形后端。
     public func launchCommandPromptInTerminal(prefix: URL) async throws {
+        try requireToolAccess(prefix: prefix)
         let runtimeState = WineRuntimeService.status(prefix: prefix)
         guard runtimeState.allowsLaunch else {
             throw MacSWError.make(runtimeState.message, domain: "MacSW.WineService")
