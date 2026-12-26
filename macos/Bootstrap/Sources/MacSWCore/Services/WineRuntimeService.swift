@@ -190,6 +190,9 @@ public enum WineRuntimeService {
             let value = try JSONSerialization.jsonObject(with: Data(contentsOf: receipt)) as? [String: Any] ?? [:]
             guard let engine = WineEngine.recorded(in: value) else { return .invalid }
             let installingFEX = engine == .fex && value["installation_pending"] as? Bool == true
+            if engine == .fex, !fm.fileExists(atPath: prefix.path), !linked(prefix) {
+                return .interruptedClean
+            }
             if !hasDrive, !installingFEX,
                fm.fileExists(atPath: prefix.appendingPathComponent(".DS_Store").path),
                fm.fileExists(atPath: prefix.deletingLastPathComponent().appendingPathComponent("installation-complete.json").path),
@@ -211,7 +214,9 @@ public enum WineRuntimeService {
                 canonicalAppPath(URL(fileURLWithPath: $0)) == canonicalAppPath(bundle)
             } ?? true
             let matches = recorded == (try identity(contents: bundle.appendingPathComponent("Contents"), engine: engine)) && sameLocation
-            if installingFEX { return matches ? .installingFEX : .invalid }
+            // Only the installer may bind the pending receipt to a moved or
+            // updated App, after checking its signature under launch.lock.
+            if installingFEX { return .installingFEX }
             return matches ? .ready : .upgrade
         } catch { return .invalid }
     }

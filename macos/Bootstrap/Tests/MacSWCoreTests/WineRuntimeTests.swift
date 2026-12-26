@@ -91,9 +91,33 @@ final class WineRuntimeTests: XCTestCase {
         }
         XCTAssertTrue(WineEngine.includesFEX(bundle: bundle))
         XCTAssertEqual(WineRuntimeService.status(prefix: prefix, bundle: bundle), WineEngine.supportsFEX ? .ready : .missingFEX)
+        try JSONSerialization.data(withJSONObject: [
+            "format": 3, "runtime": "fex", "prefix_id": "prefix-id", "identity": current,
+            "active_app": "/Previous.app", "installation_pending": true
+        ]).write(to: file)
+        let retry = WineRuntimeService.status(prefix: prefix, bundle: bundle)
+        XCTAssertEqual(retry, WineEngine.supportsFEX ? .installingFEX : .missingFEX)
+        XCTAssertFalse(retry.allowsLaunch)
         try Data("{}".utf8).write(to: directory.appendingPathComponent("pending.json"))
         XCTAssertEqual(WineRuntimeService.status(prefix: prefix, bundle: bundle), .recovery)
         XCTAssertThrowsError(try WineRuntimeService.withLaunchLock(prefix: prefix) { XCTFail("pending switch") })
+    }
+
+    func testRemovedFEXBottleRequiresExplicitCleanupAndRejectsSymlink() throws {
+        let (prefix, bundle, values) = try fixture()
+        let receipt = WineRuntimeService.root(prefix: prefix).appendingPathComponent("receipt.json")
+        try FileManager.default.removeItem(at: prefix)
+        for pending in [false, true] {
+            try JSONSerialization.data(withJSONObject: [
+                "format": 3, "runtime": "fex", "prefix_id": "old", "identity": values,
+                "installation_pending": pending
+            ]).write(to: receipt)
+            let state = WineRuntimeService.status(prefix: prefix, bundle: bundle)
+            XCTAssertEqual(state, .interruptedClean)
+            XCTAssertFalse(state.allowsLaunch)
+        }
+        try FileManager.default.createSymbolicLink(at: prefix, withDestinationURL: bundle.appendingPathComponent("missing"))
+        XCTAssertEqual(WineRuntimeService.status(prefix: prefix, bundle: bundle), .invalid)
     }
 
     func testSwitchedPrefixDoesNotFallBackToFreshOrBaseline() throws {

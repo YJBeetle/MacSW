@@ -90,6 +90,62 @@ class WineRuntimeSwitchTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "未启动"):
             RUNTIME.require_ready(self.contents, fresh)
 
+    def test_repair_retry_rebinds_moved_or_updated_app_only_after_checks(self):
+        with self.switch_fixtures():
+            RUNTIME.switch_runtime(self.contents, self.prefix, "fex")
+            RUNTIME.begin_fex_install(self.contents, self.prefix)
+            original = RUNTIME.read_json(self.receipt)
+            moved = self.directory / "Moved.app" / "Contents"
+            self.contents.parent.rename(moved.parent)
+            for changed in (False, True):
+                if changed:
+                    (moved / "Resources/BuildManifest.plist").write_bytes(
+                        plistlib.dumps(dict(self.values, FEXVersion="11.24")))
+                self.assertEqual(RUNTIME.status(moved, self.prefix), "resume-fex")
+                with self.assertRaises(RuntimeError):
+                    RUNTIME.prepare_fex_install(moved, self.prefix)
+                with self.assertRaises(RuntimeError):
+                    RUNTIME.finish_fex_install(moved, self.prefix)
+                for guard in ("require_idle", "verify_switch_app"):
+                    prior = self.receipt.read_bytes()
+                    with patch.object(RUNTIME, guard, side_effect=RuntimeError("blocked")):
+                        with self.assertRaisesRegex(RuntimeError, "blocked"):
+                            RUNTIME.begin_fex_install(moved, self.prefix)
+                    self.assertEqual(self.receipt.read_bytes(), prior)
+                RUNTIME.begin_fex_install(moved, self.prefix)
+                self.assertEqual(RUNTIME.status(moved, self.prefix), "installing-fex")
+                with self.assertRaises(RuntimeError):
+                    RUNTIME.require_ready(moved, self.prefix)
+                self.assertEqual(RUNTIME.read_json(self.receipt), dict(
+                    original, active_app=str(moved.parent), identity=RUNTIME.identity(moved, "fex")))
+                self.assertEqual(self.document.read_text(), "existing document")
+            (self.prefix / RUNTIME.PREFIX_MARKER).write_text("foreign")
+            self.assertEqual(RUNTIME.status(moved, self.prefix), "invalid")
+            with self.assertRaises(RuntimeError):
+                RUNTIME.begin_fex_install(moved, self.prefix)
+
+    def test_missing_fex_bottle_requires_explicit_reset(self):
+        with self.switch_fixtures():
+            RUNTIME.switch_runtime(self.contents, self.prefix, "fex")
+            shutil.rmtree(self.prefix)
+            self.assertEqual(RUNTIME.status(self.contents, self.prefix), "interrupted-clean")
+            with self.assertRaises(RuntimeError):
+                RUNTIME.require_ready(self.contents, self.prefix)
+            with self.assertRaises(RuntimeError):
+                RUNTIME.begin_fex_install(self.contents, self.prefix)
+            self.assertFalse(self.prefix.exists())
+            RUNTIME.reset_after_removal(self.prefix)
+            RUNTIME.reset_after_removal(self.prefix)
+            RUNTIME.begin_fex_install(self.contents, self.prefix)
+            self.assertEqual(RUNTIME.status(self.contents, self.prefix), "installing-fex")
+            shutil.rmtree(self.prefix)
+            self.assertEqual(RUNTIME.status(self.contents, self.prefix), "interrupted-clean")
+            RUNTIME.write_json(self.pending, {"runtime_switch": {}})
+            self.assertEqual(RUNTIME.status(self.contents, self.prefix), "recovery")
+            with self.assertRaises(RuntimeError):
+                RUNTIME.reset_after_removal(self.prefix)
+            self.assertTrue(self.receipt.exists())
+
     def test_fex_only_payload_reads_shared_managed_files_without_rosetta(self):
         shared = self.contents / "Resources/ManagedCOM"
         shared.mkdir()

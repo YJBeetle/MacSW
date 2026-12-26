@@ -374,6 +374,10 @@ def status(contents, prefix):
         runtime = receipt_runtime(old)
     except (OSError, ValueError, RuntimeError):
         return "invalid"
+    if runtime == "fex" and not prefix.exists():
+        # Deletion completed before the separate receipt reset. Never launch
+        # or recreate the prefix here. The installer must confirm the reset.
+        return "interrupted-clean"
     if runtime == "fex" and old.get("installation_pending") is True:
         if not prefix_matches(prefix, old):
             return "invalid"
@@ -382,7 +386,7 @@ def status(contents, prefix):
                        and old.get("active_app") == str(contents.parent.resolve()))
         except (OSError, ValueError, RuntimeError):
             return "invalid"
-        return "installing-fex" if matches else "invalid"
+        return "installing-fex" if matches else "resume-fex"
     if not has_drive:
         return "invalid" if runtime == "fex" else "fresh"
     if is_fex_only(contents) and runtime == "rosetta":
@@ -497,9 +501,17 @@ def begin_fex_install(contents, prefix):
             verify_switch_app(contents, identity(contents, "fex"), "fex")
             write_json(receipt, dict(record, installation_pending=True))
             return
-        if current == "installing-fex":
+        if current in ("installing-fex", "resume-fex"):
+            receipt = root / "receipt.json"
+            record = read_metadata(receipt)
+            saved_wow64(record)
             require_idle(prefix)
-            verify_switch_app(contents, identity(contents, "fex"), "fex")
+            values = identity(contents, "fex")
+            verify_switch_app(contents, values, "fex")
+            if current == "resume-fex":
+                # Rebind only on an explicit retry. prepare/finish still require
+                # an exact match, and launch stays blocked until finish succeeds.
+                write_json(receipt, dict(record, identity=values, active_app=str(contents.parent.resolve())))
             return
         receipt = root / "receipt.json"
         if (prefix.exists() or prefix.is_symlink() or receipt.exists() or receipt.is_symlink()
