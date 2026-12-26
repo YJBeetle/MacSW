@@ -217,6 +217,27 @@ public enum ProcessInventory {
         }.value
     }
 
+    static func prefixCandidates(_ output: String, bottlePath: String, wineRuntimePath: String) -> Set<Int32> {
+        let candidates = parse(output, bottlePath: bottlePath, wineRuntimePath: wineRuntimePath)
+        var candidateIDs = Set(candidates.map(\.pid))
+        // Windows rewrites argv[0]. Generic helpers (Python, Notepad, etc.) do
+        // not necessarily contain a host path; discover them before reading
+        // only their WINEPREFIX, then use that prefix as ownership evidence.
+        for line in output.split(separator: "\n") {
+            let fields = line.split(separator: " ", maxSplits: 3, omittingEmptySubsequences: true)
+            guard fields.count == 4, let pid = Int32(fields[0]) else { continue }
+            let command = String(fields[3]).trimmingCharacters(in: .whitespaces)
+            // Rosetta starts the server through Frameworks/wine, but ps can
+            // show Resources/Wine/lib/wine/../../bin/wineserver. Discover
+            // the PID here only. Never assign ownership from its name.
+            if (command.hasPrefix("/") && command.contains("/bin/wineserver") &&
+                displayName(of: command) == "wineserver") ||
+                command.range(of: #"(?i)^(?:[a-z]:[\\/]|[^\s/\\]+\.exe(?:\s|$))"#,
+                             options: .regularExpression) != nil { candidateIDs.insert(pid) }
+        }
+        return candidateIDs
+    }
+
     private static func collect(bottlePath: String, wineRuntimePath: String) throws -> [WineProcess] {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/bin/ps")
@@ -232,18 +253,7 @@ public enum ProcessInventory {
         }
         let output = String(decoding: data, as: UTF8.self)
         // 只对 Wine 路径或 Windows 形式命令行的候选读取归属，不扫描其他应用环境。
-        let candidates = parse(output, bottlePath: bottlePath, wineRuntimePath: wineRuntimePath)
-        var candidateIDs = Set(candidates.map(\.pid))
-        // Windows rewrites argv[0]. Generic helpers (Python, Notepad, etc.) do
-        // not necessarily contain a host path; discover them before reading
-        // only their WINEPREFIX, then use that prefix as ownership evidence.
-        for line in output.split(separator: "\n") {
-            let fields = line.split(separator: " ", maxSplits: 3, omittingEmptySubsequences: true)
-            guard fields.count == 4, let pid = Int32(fields[0]) else { continue }
-            let command = String(fields[3]).trimmingCharacters(in: .whitespaces)
-            if command.range(of: #"(?i)^(?:[a-z]:[\\/]|[^\s/\\]+\.exe(?:\s|$))"#,
-                             options: .regularExpression) != nil { candidateIDs.insert(pid) }
-        }
+        let candidateIDs = prefixCandidates(output, bottlePath: bottlePath, wineRuntimePath: wineRuntimePath)
         var prefixes: [Int32: String] = [:]
         var identities: [Int32: UInt64] = [:]
         for pid in candidateIDs {

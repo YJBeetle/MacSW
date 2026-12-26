@@ -114,6 +114,24 @@ final class ProcessInventoryTests: XCTestCase {
         XCTAssertTrue(ProcessInventory.parse("garbage header", bottlePath: Self.bottle, wineRuntimePath: Self.wineRuntime).isEmpty)
     }
 
+    func testRosettaListenerIsDiscoveredBeforeCheckingItsActualPrefix() {
+        let output = """
+          20940 1024 00:00:10 /Applications/MacSW.app/Contents/Resources/Wine/lib/wine/../../bin/wineserver
+          20941 1024 00:00:10 /Volumes/External Disk/Old MacSW.app/Contents/Resources/Wine/bin/wineserver -p
+          20942 1024 00:00:10 /usr/local/bin/wineserver-other
+          21150 1024 00:00:05 C:\\opt\\FlexNet\\lmgrd.exe -z2
+        """
+        let ids = ProcessInventory.prefixCandidates(output, bottlePath: Self.bottle, wineRuntimePath: Self.wineRuntime)
+        XCTAssertEqual(ids, [20940, 20941, 21150])
+        let verified = ProcessInventory.parse(output, bottlePath: Self.bottle, wineRuntimePath: Self.wineRuntime,
+            processPrefixes: [20940: Self.bottle, 20941: "/other/bottle", 21150: Self.bottle])
+        XCTAssertTrue(LicenseServerStore.ownsListener("p20940\nf29\nn*:25734", processes: verified))
+        XCTAssertFalse(LicenseServerStore.ownsListener("p20941\nf29\nn*:25734", processes: verified))
+        let unknown = ProcessInventory.parse(output, bottlePath: Self.bottle, wineRuntimePath: Self.wineRuntime,
+            processPrefixes: [21150: Self.bottle])
+        XCTAssertFalse(LicenseServerStore.ownsListener("p20940\nf29\nn*:25734", processes: unknown))
+    }
+
     func testActualPrefixSeparatesIdenticalSolidWorksCommands() {
         let output = """
           10 1000 00:00:01 C:\\Program Files\\SOLIDWORKS\\SLDWORKS.exe
