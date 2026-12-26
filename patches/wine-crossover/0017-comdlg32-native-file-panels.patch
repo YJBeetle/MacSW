@@ -192,7 +192,7 @@ diff --git a/dlls/comdlg32/native_file_panel.c b/dlls/comdlg32/native_file_panel
 new file mode 100644
 --- /dev/null
 +++ b/dlls/comdlg32/native_file_panel.c
-@@ -0,0 +1,320 @@
+@@ -0,0 +1,351 @@
 +/* Opt-in AppKit bridge. The native process owns UI only; Wine owns DOS paths. */
 +#include <stdlib.h>
 +#include <string.h>
@@ -251,9 +251,29 @@ new file mode 100644
 +    free(result->paths);
 +    memset(result, 0, sizeof(*result));
 +}
++/* A cancelling caller must not wait for AppKit or leave a worker using
++ * its stack. Keep the argument storage and module alive until spawn returns. */
++struct panel_worker
++{
++    char *argv[4];
++    HMODULE module;
++};
++
++static void free_worker(struct panel_worker *worker)
++{
++    free(worker->argv[0]);
++    HeapFree(GetProcessHeap(), 0, worker->argv[1]);
++    HeapFree(GetProcessHeap(), 0, worker->argv[2]);
++    free(worker);
++}
++
 +static DWORD WINAPI spawn_panel(void *args)
 +{
-+    return __wine_unix_spawnvp(args, TRUE);
++    struct panel_worker *worker = args;
++    HMODULE module = worker->module;
++    DWORD status = __wine_unix_spawnvp(worker->argv, TRUE);
++    free_worker(worker);
++    FreeLibraryAndExitThread(module, status);
 +}
 +
 +static BOOL write_request(HANDLE file, struct macsw_panel_request *request, const WCHAR *folder, UINT sequence)
@@ -279,11 +299,11 @@ new file mode 100644
 +    WCHAR helper[32768], temp[MAX_PATH], input[MAX_PATH] = L"", output[MAX_PATH] = L"";
 +    WCHAR current[32768], full[32768], *folder = NULL;
 +    const WCHAR *name = request->name ? request->name : L"";
-+    char *argv[4] = {NULL};
++    struct panel_worker *worker = NULL;
 +    char *unix_folder = NULL;
 +    HANDLE file = INVALID_HANDLE_VALUE, thread = NULL;
 +    DWORD header[8], sequence = 0;
-+    DWORD size, read, status;
++    DWORD size, read, status, last_poll, elapsed;
 +    BYTE *data = NULL;
 +    WCHAR *cursor, *end;
 +    UINT i;
@@ -297,8 +317,9 @@ new file mode 100644
 +    if (request->filter_count > 128) return -1;
 +    if (!GetTempPathW(ARRAY_SIZE(temp), temp) ||
 +        !GetTempFileNameW(temp, L"msp", 0, input) || !GetTempFileNameW(temp, L"msp", 0, output)) goto done;
-+    if (!(argv[0] = to_utf8(helper)) || !(argv[1] = wine_get_unix_file_name(input)) ||
-+        !(argv[2] = wine_get_unix_file_name(output))) goto done;
++    if (!(worker = calloc(1, sizeof(*worker))) || !(worker->argv[0] = to_utf8(helper)) ||
++        !(worker->argv[1] = wine_get_unix_file_name(input)) ||
++        !(worker->argv[2] = wine_get_unix_file_name(output))) goto done;
 +
 +    if (*name && (wcschr(name, '\\') || wcschr(name, '/')) &&
 +        GetFullPathNameW(name, ARRAY_SIZE(full), full, NULL) < ARRAY_SIZE(full))
@@ -316,19 +337,27 @@ new file mode 100644
 +    if (file == INVALID_HANDLE_VALUE || !write_request(file, request, folder, sequence)) goto done;
 +    CloseHandle(file); file = INVALID_HANDLE_VALUE;
 +    TRACE("MacSW native %s panel, filters %u\n", request->save ? "save" : "open", request->filter_count);
-+    thread = CreateThread(NULL, 0, spawn_panel, argv, 0, NULL);
-+    if (!thread) goto done;
++    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, (LPCWSTR)spawn_panel, &worker->module)) goto done;
++    thread = CreateThread(NULL, 0, spawn_panel, worker, 0, NULL);
++    if (!thread) { FreeLibrary(worker->module); goto done; }
++    worker = NULL;
 +    if (request->owner && IsWindowEnabled(request->owner)) { EnableWindow(request->owner, FALSE); disabled = TRUE; }
 +    // Keep the Wine window/message loop alive while AppKit runs in its own process.
++    last_poll = GetTickCount();
 +    for (;;)
 +    {
-+        status = MsgWaitForMultipleObjectsEx(1, &thread, 40, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
++        elapsed = GetTickCount() - last_poll;
++        status = MsgWaitForMultipleObjectsEx(1, &thread, elapsed < 40 ? 40 - elapsed : 0, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
 +        if (status == WAIT_OBJECT_0) break;
-+        if (status == WAIT_TIMEOUT)
++        if (status != WAIT_TIMEOUT && status != WAIT_OBJECT_0 + 1) { ret = 0; goto done; }
++        /* Check the clock even when a busy message queue never times out. */
++        if (GetTickCount() - last_poll >= 40)
 +        {
 +            HANDLE event = CreateFileW(output, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
 +            DWORD length = event == INVALID_HANDLE_VALUE ? 0 : GetFileSize(event, NULL), got;
 +            BYTE *packet = length >= 32 && length <= PANEL_LIMIT && !(length % 2) ? calloc(1, length + 2) : NULL;
++            BOOL failed = FALSE;
++            last_poll = GetTickCount();
 +            if (packet && ReadFile(event, packet, length, &got, NULL) && got == length)
 +            {
 +                DWORD *words = (DWORD *)packet;
@@ -336,20 +365,20 @@ new file mode 100644
 +                {
 +                    const WCHAR *text = (const WCHAR *)(packet + 32);
 +                    if (request->action) request->action(request->context, words[2], words[5], words[6], text);
-+                    sequence++;
 +                    file = CreateFileW(input, GENERIC_WRITE, FILE_SHARE_READ, NULL, TRUNCATE_EXISTING, FILE_ATTRIBUTE_TEMPORARY, NULL);
-+                    if (file != INVALID_HANDLE_VALUE) { write_request(file, request, folder, sequence); CloseHandle(file); }
++                    failed = file == INVALID_HANDLE_VALUE || !write_request(file, request, folder, sequence + 1);
++                    if (file != INVALID_HANDLE_VALUE && !CloseHandle(file)) failed = TRUE;
 +                    file = INVALID_HANDLE_VALUE;
++                    if (!failed) ++sequence;
 +                }
 +            }
 +            free(packet);
 +            if (event != INVALID_HANDLE_VALUE) CloseHandle(event);
-+            continue;
++            if (failed) { WARN("Native panel acknowledgement failed\n"); ret = 0; goto done; }
 +        }
-+        if (status != WAIT_OBJECT_0 + 1) { WaitForSingleObject(thread, INFINITE); break; }
-+        while (PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE))
++        if (status == WAIT_OBJECT_0 + 1 && PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE))
 +        {
-+            if (msg.message == WM_QUIT) { PostQuitMessage(msg.wParam); WaitForSingleObject(thread, INFINITE); goto done; }
++            if (msg.message == WM_QUIT) { PostQuitMessage(msg.wParam); ret = 0; goto done; }
 +            TranslateMessage(&msg); DispatchMessageW(&msg);
 +        }
 +    }
@@ -385,7 +414,7 @@ new file mode 100644
 +    if (file != INVALID_HANDLE_VALUE) CloseHandle(file);
 +    if (*input) DeleteFileW(input);
 +    if (*output) DeleteFileW(output);
-+    free(argv[0]); HeapFree(GetProcessHeap(), 0, argv[1]); HeapFree(GetProcessHeap(), 0, argv[2]);
++    if (worker) free_worker(worker);
 +    HeapFree(GetProcessHeap(), 0, unix_folder); free(folder); free(data);
 +    if (ret != 1) macsw_free_file_panel(result);
 +    return ret;
@@ -414,7 +443,7 @@ new file mode 100644
 +    DWORD supported = OFN_EXPLORER | OFN_HIDEREADONLY | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST |
 +                      OFN_OVERWRITEPROMPT | OFN_ALLOWMULTISELECT | OFN_NOCHANGEDIR | OFN_DONTADDTORECENT |
 +                      OFN_ENABLESIZING | OFN_FORCESHOWHIDDEN | OFN_LONGNAMES;
-+    UINT count = 0, i, length, offset, ext;
++    UINT count = 0, i, length, required, offset, ext;
 +    int ret;
 +    // Custom hooks/templates and special actions retain the complete Wine dialog.
 +    if ((ofn->Flags & ~supported) || ofn->lpstrCustomFilter || !ofn->lpstrFile || !ofn->nMaxFile ||
@@ -488,14 +517,16 @@ new file mode 100644
 +        ext = buffer[ext] ? ext + 1 : 0;
 +        if (ofn->Flags & OFN_ALLOWMULTISELECT) length++;
 +    }
-+    if (unicode ? length > ofn->nMaxFile : WideCharToMultiByte(CP_ACP, 0, buffer, length, NULL, 0, NULL, NULL) > ofn->nMaxFile)
++    required = unicode ? length : WideCharToMultiByte(CP_ACP, 0, buffer, length, NULL, 0, NULL, NULL);
++    if (!required) { ret = 0; goto invalid; }
++    if (required > ofn->nMaxFile)
 +    {
-+        if (ofn->nMaxFile * (unicode ? sizeof(WCHAR) : 1) >= sizeof(WORD))
-+            *(WORD *)((OPENFILENAMEW *)original)->lpstrFile = min(length, 65535);
++        if (unicode || ofn->nMaxFile >= sizeof(WORD))
++            *(WORD *)((OPENFILENAMEW *)original)->lpstrFile = min(required, 65535);
 +        COMDLG32_SetCommDlgExtendedError(FNERR_BUFFERTOOSMALL); ret = 0; goto done;
 +    }
 +    if (unicode) memcpy(((OPENFILENAMEW *)original)->lpstrFile, buffer, length * sizeof(WCHAR));
-+    else WideCharToMultiByte(CP_ACP, 0, buffer, length, ansi->lpstrFile, ansi->nMaxFile, NULL, NULL);
++    else if (!WideCharToMultiByte(CP_ACP, 0, buffer, length, ansi->lpstrFile, required, NULL, NULL)) { ret = 0; goto invalid; }
 +    ((OPENFILENAMEW *)original)->nFilterIndex = result.filter_index;
 +    ((OPENFILENAMEW *)original)->nFileOffset = unicode ? offset : WideCharToMultiByte(CP_ACP, 0, buffer, offset, NULL, 0, NULL, NULL);
 +    ((OPENFILENAMEW *)original)->nFileExtension = !ext ? 0 : unicode ? ext : WideCharToMultiByte(CP_ACP, 0, buffer, ext, NULL, 0, NULL, NULL);

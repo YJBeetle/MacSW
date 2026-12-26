@@ -23,11 +23,14 @@ static BOOL writeResponse(NSString *, NSData *);
 @property NSArray *controls;
 @property uint32_t sequence;
 @property BOOL waiting;
+@property BOOL aborted;
+@property NSTimeInterval replyDeadline;
 @property BOOL hiddenForCallback;
 @property NSString *lastFileName;
 - (void)selectFormat:(id)sender;
 - (void)reloadControls;
 - (void)receiveUpdate;
+- (void)abortPanel;
 @end
 
 @implementation PanelController
@@ -90,7 +93,10 @@ static BOOL writeResponse(NSString *, NSData *);
     [packet appendData:[text dataUsingEncoding:NSUTF16LittleEndianStringEncoding]];
     const uint16_t zero = 0;
     [packet appendBytes:&zero length:2];
-    if (!writeResponse(self.responsePath, packet)) { [self.panel cancel:nil]; return; }
+    if (!writeResponse(self.responsePath, packet)) { [self abortPanel]; return; }
+    // Some callbacks open a second modal options dialog. Allow user interaction
+    // there, but never wait indefinitely for an incomplete acknowledgement.
+    self.replyDeadline = NSProcessInfo.processInfo.systemUptime + 300;
     self.waiting = YES;
 }
 
@@ -274,9 +280,25 @@ static NSTextField *accessoryLabel(NSString *title)
     if (!self.saving) ((NSOpenPanel *)self.panel).accessoryViewDisclosed = YES;
 }
 
+- (void)abortPanel
+{
+    self.aborted = YES;
+    self.waiting = NO;
+    [self.panel cancel:nil];
+}
+
 - (void)receiveUpdate
 {
+    // Wine removes the request on WM_QUIT or a failed callback write.
+    if (access(self.requestPath.fileSystemRepresentation, F_OK) < 0 && errno == ENOENT) {
+        [self abortPanel];
+        return;
+    }
     if (!self.waiting) return;
+    if (NSProcessInfo.processInfo.systemUptime >= self.replyDeadline) {
+        [self abortPanel];
+        return;
+    }
     NSData *data = [NSData dataWithContentsOfFile:self.requestPath];
     if (data.length < 24 || data.length > MaximumBytes) return;
     NSUInteger offset = 0;
@@ -536,16 +558,17 @@ int main(int argc, const char **argv)
         pid_t parent = getppid();
         NSTimer *timer = [NSTimer scheduledTimerWithTimeInterval:0.5 repeats:YES block:^(NSTimer *t) {
             (void)t;
-            if (getppid() != parent || parent == 1) { controller.waiting = NO; [panel cancel:nil]; }
+            if (getppid() != parent || parent == 1) { [controller abortPanel]; return; }
             [controller receiveUpdate];
         }];
         [NSRunLoop.mainRunLoop addTimer:timer forMode:NSModalPanelRunLoopMode];
         [NSApp activateIgnoringOtherApps:YES];
         NSModalResponse answer = [panel runModal];
-        while (controller.waiting) {
+        while (answer == NSModalResponseOK && controller.waiting) {
             [NSRunLoop.mainRunLoop runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
         }
         [timer invalidate];
+        if (controller.aborted) answer = NSModalResponseCancel;
         NSArray *urls = answer != NSModalResponseOK ? @[] :
             (controller.saving ? @[panel.URL] : ((NSOpenPanel *)panel).URLs);
         return respond(response, answer == NSModalResponseOK ? 0 : 1,

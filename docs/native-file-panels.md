@@ -14,6 +14,8 @@ SOLIDWORKS；助手可在下一次面板启动时使用更新后的二进制。
 桥接读取实际的 `IFileDialogCustomize` 控件和状态，原生面板显示格式、按钮、
 单选框、复选框、文本及下拉选项。用户操作送回原始回调后，再刷新控件。
 “选项…”等按钮临时隐藏面板，待 SOLIDWORKS 子窗口结束后恢复。
+普通文件选择没有时限。仅发出控件回调后，助手最多等 5 分钟，包含操作“选项…”的时间。
+若应答文件写入失败、调用方退出或等待超时，本次选择按取消处理。
 
 打开按钮的“以只读打开”等选项保留原始项目 ID，由 SOLIDWORKS 执行实际操作。
 文件格式来自应用提供的过滤器，不另设 CAD 扩展名白名单。打开面板按大小写不敏感
@@ -24,9 +26,10 @@ SOLIDWORKS；助手可在下一次面板启动时使用更新后的二进制。
 
 ## 自动检查与真实验收
 
-- `scripts/test_native_file_panel_filters.sh` 直接测试助手使用的过滤与扩展名解析。
+- `scripts/test_native_file_panel_filters.sh` 直接测试过滤、扩展名解析、回调序号、超时和取消。
 - `scripts/diagnostics/verify_native_file_panels.py` 使用 x64 / x86 Wine 探针和捕获的
-  面板响应验证 ABI、返回路径及回调；这类响应不证明 AppKit 的可见交互。
+  面板响应验证 ABI、返回路径及回调，包括应答写入失败和 ANSI 缓冲区按返回字节数重试。
+  这类响应不证明 AppKit 的可见交互。
 - 构建 CI 归档 `MacSW-native-file-panels` 证据，正式签名仍由独立签发工作流执行。
 
 2026-10-30 在本机临时运行时、实际 SOLIDWORKS 2025 中完成以下验收：

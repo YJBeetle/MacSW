@@ -47,9 +47,20 @@ for i in range(4 + count * 2):
     offset = end + 2
 sequence, controls = struct.unpack_from('<2I', data, offset)
 assert sequence == 0
-assert strings[0] == 'MacSW 原生面板验证'
-assert strings[5] == '*.SLDPRT' and strings[7] == '*.step;*.stp'
 case = os.environ['MACSW_PANEL_CASE']
+assert strings[0] == ('ANSI panel' if case == 'ansi-small' else 'MacSW 原生面板验证')
+assert strings[5] == '*.SLDPRT' and strings[7] == '*.step;*.stp'
+if case == 'ack-failure':
+    # Lost request forces TRUNCATE_EXISTING to fail. Wine must cancel without
+    # waiting for this helper, which cannot exit until Wine releases the files.
+    request.unlink()
+    pathlib.Path(os.environ['MACSW_PANEL_CAPTURE']).write_text(json.dumps(strings, ensure_ascii=False))
+    response.write_bytes(struct.pack('<8IH', magic, version, 4, 0, 0, 0, 0, 1, 0))
+    deadline = time.monotonic() + 15
+    while response.exists():
+        if time.monotonic() >= deadline: raise AssertionError('Wine did not cancel a failed acknowledgement')
+        time.sleep(.02)
+    sys.exit(0)
 if case == 'com-save-wildcard': assert strings[2] == '原生面板验证.SLDPRT', strings[2]
 if case == 'com-save-controls' or case.startswith('com-open-dropdown'):
     def snapshot(packet):
@@ -159,6 +170,7 @@ pathlib.Path(os.environ['MACSW_PANEL_CAPTURE']).write_text(json.dumps(strings, e
             env['MACSW_PANEL_FIXTURES'] = str(fixtures)
             for arch in ['x86_64', 'i686']:
                 for case, mode in [('open', 'open'), ('save', 'save'), ('multi', 'multi'),
+                                   ('ansi-small', 'ansi-small'), ('ack-failure', 'open'),
                                    ('small', 'small'), ('cancel', 'open'), ('com-open', 'com'),
                                    ('com-save', 'com-save'), ('com-save-wildcard', 'com-save-wildcard'),
                                    ('com-save-controls', 'com-save-controls'),
@@ -183,7 +195,8 @@ pathlib.Path(os.environ['MACSW_PANEL_CAPTURE']).write_text(json.dumps(strings, e
                     (args.evidence / (arch + '-' + case + '.log')).write_bytes(run.stdout + run.stderr)
                     assert run.returncode == 0 and capture.exists(), (arch, case, output)
                     if case == 'small': assert 'ok=0 error=12291' in output, output
-                    elif case == 'cancel': assert 'ok=0 error=0' in output, output
+                    elif case == 'ansi-small': assert 'ANSI_RETRY_PASS' in output, output
+                    elif case in ('cancel', 'ack-failure'): assert 'ok=0 error=0' in output, output
                     elif case == 'com-save-fallback':
                         assert 'hr=800704c7' in output and 'dialog_show_events=1' in output, output
                     else:

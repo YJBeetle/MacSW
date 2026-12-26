@@ -21,9 +21,41 @@ static void matches(NSString *pattern, NSString *name, BOOL expected)
     BOOL actual = filter && [filter firstMatchInString:name options:0 range:NSMakeRange(0, name.length)] != nil;
     if (actual != expected) { NSLog(@"pattern %@ filename %@: unexpected match %d", pattern, name, actual); exit(1); }
 }
-int main(void)
+static void checkCallbacks(NSString *path)
+{
+    PanelController *controller = [PanelController new];
+    controller.requestPath = path;
+    controller.waiting = YES;
+    controller.replyDeadline = NSProcessInfo.processInfo.systemUptime + 60;
+    NSMutableData *ack = [NSMutableData data];
+    for (NSNumber *word in @[@(PanelMagic), @(PanelVersion), @1, @0, @0, @0])
+        appendWord(ack, word.unsignedIntValue);
+    appendWord(ack, 0); appendWord(ack, 0); // Four empty UTF-16 strings.
+    appendWord(ack, 1);
+    if (![ack writeToFile:path atomically:NO]) exit(1);
+    [controller receiveUpdate];
+    if (!controller.waiting || controller.sequence || controller.aborted) exit(1);
+    appendWord(ack, 0);
+    if (![ack writeToFile:path atomically:NO]) exit(1);
+    [controller receiveUpdate];
+    if (controller.waiting || controller.sequence != 1 || controller.aborted) exit(1);
+    controller.waiting = YES;
+    [controller receiveUpdate]; // Old sequence must not unblock a new event.
+    if (!controller.waiting) exit(1);
+    controller.replyDeadline = 0;
+    [controller receiveUpdate];
+    if (controller.waiting || !controller.aborted) exit(1);
+    if (unlink(path.fileSystemRepresentation)) exit(1);
+    controller = [PanelController new];
+    controller.requestPath = path;
+    [controller receiveUpdate]; // Caller exited while the panel was idle.
+    if (!controller.aborted) exit(1);
+}
+int main(int argc, char **argv)
 {
     @autoreleasepool {
+        if (argc != 2) return 1;
+        checkCallbacks([NSString stringWithUTF8String:argv[1]]);
         check(@"*.CATPART;*.CATPART;.CATProduct;*.CATProduct", (@[@"CATPART", @"CATPART", @"CATProduct", @"CATProduct"]));
         check(@" *.step ; *.stp ", (@[@"step", @"stp"]));
         check(@"*.SLDPRT;*.SLDASM;*.SLDDRW", (@[@"SLDPRT", @"SLDASM", @"SLDDRW"]));
@@ -59,11 +91,11 @@ int main(void)
                 NSLog(@"incorrect save extension for %@", pair[0]); exit(1);
             }
         }
-        puts("Native panel filter tests passed");
+        puts("Native panel filter and callback tests passed");
     }
     return 0;
 }
 OBJC
 xcrun clang -fobjc-arc -Wall -Wextra -Werror -Wno-deprecated-declarations \
   -I "$ROOT" -framework AppKit "$TEST_DIR/test.m" -o "$TEST_DIR/test"
-"$TEST_DIR/test"
+"$TEST_DIR/test" "$TEST_DIR/request"

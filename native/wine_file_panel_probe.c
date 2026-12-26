@@ -2,6 +2,8 @@
 #define COBJMACROS
 #include <windows.h>
 #include <commdlg.h>
+#include <cderr.h>
+#include <string.h>
 #include <shobjidl.h>
 #include <stdio.h>
 #include <wchar.h>
@@ -78,7 +80,27 @@ int wmain(int argc, WCHAR **argv)
     setvbuf(stdout, NULL, _IONBF, 0);
     cancel_fallback = argc > 1 && wcsstr(argv[1], L"fallback");
     if (CoInitializeEx(NULL, COINIT_APARTMENTTHREADED) != S_OK) return 2;
-    if (com)
+    if (argc > 1 && !wcscmp(argv[1], L"ansi-small"))
+    {
+        OPENFILENAMEA ofn = {0};
+        char path[32768] = {0};
+        WORD required;
+        ofn.lStructSize = sizeof(ofn);
+        ofn.lpstrTitle = "ANSI panel";
+        ofn.lpstrFile = path;
+        ofn.nMaxFile = sizeof(WORD);
+        ofn.lpstrFilter = "Part\0*.SLDPRT\0STEP\0*.step;*.stp\0All files\0*.*\0";
+        ofn.nFilterIndex = 1;
+        ofn.Flags = OFN_EXPLORER | OFN_NOCHANGEDIR;
+        if (GetOpenFileNameA(&ofn) || CommDlgExtendedError() != FNERR_BUFFERTOOSMALL) return 3;
+        memcpy(&required, path, sizeof(required));
+        if (required <= sizeof(WORD) || required > sizeof(path)) return 4;
+        path[0] = 0;
+        ofn.nMaxFile = required;
+        if (!GetOpenFileNameA(&ofn) || strlen(path) + 1 != required) return 5;
+        printf("ANSI_RETRY_PASS acp=%u bytes=%u\n", GetACP(), required);
+    }
+    else if (com)
     {
         static const COMDLG_FILTERSPEC types[] = {{L"SOLIDWORKS", L"*.SLDPRT"}, {L"STEP", L"*.step;*.stp"}, {L"All files", L"*.*"}};
         IFileDialog *dialog;
