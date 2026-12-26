@@ -54,6 +54,12 @@ jobs:
       wine_fex: ${{ steps.verify-build.outputs.wine_fex }}
       core_only: ${{ steps.plan.outputs.core_only }}
     steps:
+      # Re-running only failed jobs can skip verify-source.
+      - name: Reject non-promotable preview reruns
+        if: inputs.preview_only && !inputs.dock_preview_only && !inputs.skip_runtime_check && github.run_attempt != '1'
+        run: |
+          echo "::error::Dispatch a new preview instead of re-running this signing attempt."
+          exit 1
       # workflow_run's GITHUB_SHA identifies default-branch code, not the build source.
       - name: Checkout trusted policy from master
         uses: actions/checkout@v7
@@ -159,6 +165,12 @@ jobs:
       source_sha: ${{ needs.verify-source.outputs.source_sha }}
 
     steps:
+      # Re-running only failed jobs can skip verify-source.
+      - name: Reject non-promotable preview reruns
+        if: inputs.preview_only && !inputs.dock_preview_only && !inputs.skip_runtime_check && github.run_attempt != '1'
+        run: |
+          echo "::error::Dispatch a new preview instead of re-running this signing attempt."
+          exit 1
       - name: Checkout the exact verified signing commit
         uses: actions/checkout@v7
         with:
@@ -312,6 +324,12 @@ jobs:
     env:
       SIGNING_TEAM_ID: ${{ needs.sign-and-notarize.outputs.signing_team_id }}
     steps:
+      # Re-running only failed jobs can skip verify-source.
+      - name: Reject non-promotable preview reruns
+        if: inputs.preview_only && !inputs.dock_preview_only && !inputs.skip_runtime_check && github.run_attempt != '1'
+        run: |
+          echo "::error::Dispatch a new preview instead of re-running this signing attempt."
+          exit 1
       - name: Checkout the exact signing commit
         uses: actions/checkout@v7
         with:
@@ -360,6 +378,12 @@ jobs:
       SIGNING_TEAM_ID: ${{ needs.sign-and-notarize.outputs.signing_team_id }}
       MACSW_SOURCE_SHA: ${{ needs.verify-source.outputs.source_sha }}
     steps:
+      # Re-running only failed jobs can skip verify-source.
+      - name: Reject non-promotable preview reruns
+        if: inputs.preview_only && !inputs.dock_preview_only && !inputs.skip_runtime_check && github.run_attempt != '1'
+        run: |
+          echo "::error::Dispatch a new preview instead of re-running this signing attempt."
+          exit 1
       - name: Checkout the exact signed source
         uses: actions/checkout@v7
         with:
@@ -505,7 +529,9 @@ jobs:
         run: |
           root="$RUNNER_TEMP/MacSW-runtime"
           python3 -I -B scripts/ci/runtime-timeline.py "$RUNNER_TEMP/MacSW-runtime/evidence/runtime-timeline.log" before-rollback-cleanup "$root/ci-helpers/MacSWCI" cleanup
+          rollback_profile=visible-smoke
           if [[ "$MACSW_STANDALONE_PREVIEW" == true ]]; then
+            rollback_profile=visible-release
             python3 -B scripts/ci/standalone-preview.py rosetta
           fi
           contents="$MACSW_CI_APP/Contents"
@@ -514,8 +540,8 @@ jobs:
           runtime="$contents/Resources/SWCLI/bin/wine_runtime.py"
           python3 -I -B scripts/ci/runtime-timeline.py "$RUNNER_TEMP/MacSW-runtime/evidence/runtime-timeline.log" rollback "$python" -I -B "$runtime" switch-rosetta --contents "$contents" --prefix "$prefix"
           test "$("$python" -I -B "$runtime" selected-runtime --contents "$contents" --prefix "$prefix")" = rosetta
-          python3 -I -B scripts/ci/runtime-timeline.py "$RUNNER_TEMP/MacSW-runtime/evidence/runtime-timeline.log" rollback-smoke .venv/bin/python scripts/ci/verify-runtime.py --app "$MACSW_CI_APP" \
-            --profile visible-smoke --architecture rosetta --evidence "$root/evidence/signed-rosetta-rollback"
+          python3 -I -B scripts/ci/runtime-timeline.py "$RUNNER_TEMP/MacSW-runtime/evidence/runtime-timeline.log" rollback-cad .venv/bin/python scripts/ci/verify-runtime.py --app "$MACSW_CI_APP" \
+            --profile "$rollback_profile" --architecture rosetta --evidence "$root/evidence/signed-rosetta-rollback"
           python3 -B scripts/sign_app.py verify --app "$MACSW_CI_APP" --team "$SIGNING_TEAM_ID"
           cd "$RUNNER_TEMP/macsw-signed-runtime-input"
           shasum -a 256 -c MacSW-*-macOS-signed.zip.sha256
@@ -622,6 +648,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 360
     steps:
+      # Re-running only failed jobs can skip verify-source.
+      - name: Reject non-promotable preview reruns
+        if: inputs.preview_only && !inputs.dock_preview_only && !inputs.skip_runtime_check && github.run_attempt != '1'
+        run: |
+          echo "::error::Dispatch a new preview instead of re-running this signing attempt."
+          exit 1
       - uses: actions/checkout@v7
         if: needs.verify-source.outputs.release_tag != '' || needs.verify-source.outputs.wine_fex == 'true'
         with:

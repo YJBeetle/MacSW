@@ -111,7 +111,8 @@ struct MacSWCI {
             guard runtime.trimmingCharacters(in: .whitespacesAndNewlines) == engine.rawValue else {
                 throw failure("Installed engine differs from the requested CI engine.")
             }
-            try writeEvidence(["completed": true, "engine": engine.rawValue],
+            try writeEvidence(["completed": true, "engine": engine.rawValue,
+                               "operation": repair ? "repair-fex" : "install"],
                               directory: evidence, name: "installation-engine.json")
             print("CI official installation completed with \(engine.rawValue).")
         case "fixtures":

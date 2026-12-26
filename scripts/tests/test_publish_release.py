@@ -320,9 +320,15 @@ class PreviewPromotionTests(unittest.TestCase):
         data = {'standalone-archives.json': dict(rosetta='ros', fex='fex'),
                 'signed-runtime-input.json': dict(source_commit=self.sha, signed_app_sha256='ros',
                                                   rollback='rosetta')}
-        for name in publisher.PAIR_PROFILES:
-            data[f'signed-{name}/runtime.json'] = dict(coverage=dict(visible='cad-and-toolbox'))
-            data[f'signed-{name}/visible/toolbox/toolbox.json'] = dict(
+        for index, name in enumerate(publisher.PAIR_PROFILES):
+            stage = dict(name=name, id=f'{index:032x}')
+            if name in ('fex-fresh-install', 'fex-repair'):
+                stage['installation'] = dict(completed=True, engine='fex',
+                                             operation='repair-fex' if name == 'fex-repair' else 'install')
+                phase = 'fex-repair' if name == 'fex-repair' else 'fex-install'
+                data[f'installs/{phase}/installation-engine.json'] = stage['installation'].copy()
+            data[f'signed-{name}/runtime.json'] = dict(coverage=dict(visible='cad-and-toolbox'), signed_stage=stage)
+            data[f'signed-{name}/visible/toolbox/toolbox.json'] = dict(signed_stage=stage,
                 completed=True, outcome='passed', native_test='passed', cleanup_errors=[], evidence_errors=[],
                 sample=dict(sha256_before='a'*64, sha256_after='a'*64))
         def check(ros='ros', profiles=publisher.PAIR_PROFILES):
@@ -335,7 +341,24 @@ class PreviewPromotionTests(unittest.TestCase):
             check()
             self.assertEqual([c.args[1] for c in verify.call_args_list],
                              ['rosetta', 'fex', 'rosetta', 'fex', 'fex'])
-            self.assertTrue(verify.call_args_list[2].kwargs['rollback'])
+            self.assertFalse(verify.call_args_list[2].kwargs.get('rollback'))
+            repair = 'signed-fex-repair/'
+            fresh = 'signed-fex-fresh-install/'
+            for names in [('runtime.json',), ('visible/toolbox/toolbox.json',),
+                          ('runtime.json', 'visible/toolbox/toolbox.json')]:
+                with patch.dict(data, {repair+n: data[fresh+n] for n in names}), self.assertRaisesRegex(
+                        RuntimeError, 'repeated signed evidence'):
+                    check()
+            stage = data[repair+'runtime.json']['signed_stage']
+            with patch.dict(stage, id=data[fresh+'runtime.json']['signed_stage']['id']), self.assertRaisesRegex(
+                    RuntimeError, 'repeated signed evidence'):
+                check()
+            with patch.dict(stage['installation'], operation='install'), self.assertRaisesRegex(
+                    RuntimeError, 'installation operation'):
+                check()
+            with patch.dict(data['installs/fex-repair/installation-engine.json'], operation='install'), self.assertRaisesRegex(
+                    RuntimeError, 'installation operation'):
+                check()
             with self.assertRaises(RuntimeError):
                 check('different')
             data['signed-fex-repair/visible/toolbox/toolbox.json']['sample']['sha256_after'] = 'b'*64
@@ -476,8 +499,20 @@ class PreviewPromotionTests(unittest.TestCase):
         with patch.object(publisher, 'api', return_value=self.record), \
                 patch.object(publisher, 'collection', return_value=jobs), \
                 patch.object(publisher.signing, 'runtime_proofs', return_value={'hidden-release': 'proof'}) as proofs:
-            self.assertEqual(publisher.verify_hidden('67', binding, self.root), 'proof')
+            self.assertEqual(publisher.verify_hidden('67', binding, self.root), ('proof', binding))
             proofs.assert_called_once_with(jobs, self.root, '67', self.sha, profiles=('hidden-release',))
+            resumed = dict(binding, tag_object=binding['source_commit'])
+            self.assertEqual(publisher.verify_hidden('67', resumed, self.root), ('proof', binding))
+            for changes in (dict(tag_object='c'*40), dict(signing_run_id='16'), dict(signed_app_sha256='c'*64)):
+                with self.assertRaisesRegex(RuntimeError, 'another preview'):
+                    publisher.verify_hidden('67', dict(resumed, **changes), self.root)
+            with zipfile.ZipFile(self.root / 'hidden-release-artifact.zip', 'w') as z:
+                z.writestr('preview-input.json', json.dumps(dict(binding, tag_object='a'*40)))
+            for current in (binding, resumed):
+                with self.assertRaisesRegex(RuntimeError, 'another preview'):
+                    publisher.verify_hidden('67', current, self.root)
+            with zipfile.ZipFile(self.root / 'hidden-release-artifact.zip', 'w') as z:
+                z.writestr('preview-input.json', json.dumps(binding))
             for key in binding:
                 with self.assertRaisesRegex(RuntimeError, 'another preview'):
                     publisher.verify_hidden('67', dict(binding, **{key: 'changed'}), self.root)

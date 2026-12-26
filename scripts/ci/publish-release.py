@@ -521,9 +521,17 @@ def verify_hidden(check_id, binding, output):
     reports = signing.runtime_proofs(artifacts, output, check_id, current, profiles=('hidden-release',))
     with zipfile.ZipFile(output / 'hidden-release-artifact.zip') as bundle:
         name = 'preview-input.json'
-        if bundle.namelist().count(name) != 1 or json.loads(bundle.read(name)) != binding:
+        if bundle.namelist().count(name) != 1:
+            raise RuntimeError('Missing or duplicate preview input')
+        verified = json.loads(bundle.read(name))
+        # A previous publication attempt can have created the lightweight tag
+        # after preflight. Preserve the exact original binding in release-info.zip.
+        if verified != binding and not (
+                isinstance(verified, dict) and 'tag_object' not in verified
+                and binding.get('tag_object') == binding['source_commit']
+                and dict(verified, tag_object=binding['source_commit']) == binding):
             raise RuntimeError('Hidden check belongs to another preview or original build')
-    return reports['hidden-release']
+    return reports['hidden-release'], verified
 
 
 CORE_STEPS = (
@@ -554,10 +562,25 @@ def verify_pair(path, sha, rosetta, fex, profiles=PAIR_PROFILES):
                 read('signed-runtime-input.json') != dict(source_commit=sha, signed_app_sha256=rosetta,
                                                          rollback='rosetta')):
             raise RuntimeError('Standalone evidence refers to another build or archive')
+        stage_ids = set()
         for profile in profiles:
             root = 'signed-' + profile
             report = read(root + '/runtime.json')
             proof = read(root + '/visible/toolbox/toolbox.json')
+            stage = report.get('signed_stage') or {}
+            nonce = stage.get('id')
+            if (stage.get('name') != profile or not isinstance(nonce, str)
+                    or not re.fullmatch('[0-9a-f]{32}', nonce) or nonce in stage_ids
+                    or proof.get('signed_stage') != stage):
+                raise RuntimeError('Mismatched or repeated signed evidence for ' + profile)
+            stage_ids.add(nonce)
+            operation = {'fex-fresh-install': 'install', 'fex-repair': 'repair-fex'}.get(profile)
+            if operation:
+                phase = 'fex-install' if operation == 'install' else 'fex-repair'
+                receipt = read(f'installs/{phase}/installation-engine.json')
+                if (receipt.get('completed') is not True or receipt.get('engine') != 'fex'
+                        or receipt.get('operation') != operation or stage.get('installation') != receipt):
+                    raise RuntimeError('Wrong FEX installation operation for ' + profile)
             sample = proof.get('sample') or {}
             coverage = report.get('coverage', {}).get('visible', '')
             if (not coverage.endswith('-and-toolbox') or proof.get('completed') is not True
@@ -567,7 +590,8 @@ def verify_pair(path, sha, rosetta, fex, profiles=PAIR_PROFILES):
                     or sample['sha256_before'] != sample.get('sha256_after')):
                 raise RuntimeError('Incomplete Toolbox evidence for ' + profile)
             report['coverage']['visible'] = coverage.removesuffix('-and-toolbox')
-            signing.validate_signed_runtime(report, profile.split('-')[0], rollback=profile == 'rosetta-rollback')
+            # Standalone rollback must pass the same modeling and export checks.
+            signing.validate_signed_runtime(report, profile.split('-')[0])
 
 
 def bridge_feed(values, sha):
@@ -708,9 +732,8 @@ def publish(signing_run_id, output, *, prepare_preview=False, preview_check_run_
     if original['id'] != provenance['artifact_id'] or original['digest'] != provenance['artifact_digest']:
         raise RuntimeError('Signing provenance refers to another build artifact')
     if preview:
-        if (build['event'] != 'workflow_dispatch' or build.get('run_attempt') != 1
-                or record.get('run_attempt') != 1
-                or provenance['app_archive'] != f"build/archive/MacSW-{values['APP_VERSION']}-macOS.zip"
+        signing.require_promotable_preview(build, record.get('run_attempt'))
+        if (provenance['app_archive'] != f"build/archive/MacSW-{values['APP_VERSION']}-macOS.zip"
                 or not re.fullmatch('[0-9a-f]{64}', provenance['app_sha256'])):
             raise RuntimeError('Unexpected preview build input')
         helpers = select_artifact(collection(f'{ROOT}/actions/runs/{build_id}/artifacts', 'artifacts'),
@@ -737,8 +760,8 @@ def publish(signing_run_id, output, *, prepare_preview=False, preview_check_run_
             with open(os.environ['GITHUB_OUTPUT'], 'a') as out:
                 print('binding=' + json.dumps(binding, separators=(',', ':')), file=out)
             return
-        hidden = verify_hidden(preview_check_run_id, binding, output)
-        promotion = dict(binding, check_run_id=preview_check_run_id, hidden_release=hidden)
+        hidden, verified = verify_hidden(preview_check_run_id, binding, output)
+        promotion = dict(verified, check_run_id=preview_check_run_id, hidden_release=hidden)
         # Add a separate attestation. Do not relabel the dispatch as a tag build.
         if split:
             provenance['runtime_verification']['result'] = 'signed-standalone-pair-passed'

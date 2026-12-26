@@ -517,6 +517,16 @@ class SigningProvenanceTests(unittest.TestCase):
              "steps": [{"name": "Lightweight visible SOLIDWORKS smoke",
                         "conclusion": "success"}]}]
 
+    def test_preview_refuses_retries_before_fetch_or_signing(self):
+        run = dict(self.run_record(), event="workflow_dispatch", run_attempt=1)
+        source.require_promotable_preview(run, 1)
+        for build, attempt in [(dict(run, run_attempt=2), "1"), (run, "2"), (self.run_record(), "1")]:
+            with patch.dict(os.environ, GITHUB_REPOSITORY=source.REPOSITORY, GITHUB_RUN_ATTEMPT=attempt,
+                            MACSW_SIGNED_CAD_PREVIEW="true", GITHUB_REF="refs/heads/master",
+                            GITHUB_EVENT_NAME="workflow_dispatch"), patch.object(source, "api", side_effect=[build]):
+                with self.assertRaisesRegex(RuntimeError, "fresh build"):
+                    source.fetch("123", "a" * 40, Path("unused"))
+
     def test_signed_preview_defers_only_explicit_dual_builds(self):
         jobs = self.smoke_jobs()
         jobs[0]["steps"] = [{"name": "Defer CAD to signed dual-runtime preview", "conclusion": "success"}]

@@ -65,6 +65,12 @@ def validate_run(run, sha, *, skip_runtime_check=False, release_tag=None, pendin
         raise RuntimeError("Signing requires a successful trusted build of this exact master commit")
 
 
+def require_promotable_preview(build, signing_attempt):
+    if (build.get("event") != "workflow_dispatch" or build.get("run_attempt") != 1
+            or signing_attempt != 1):
+        raise RuntimeError("Unexpected preview build input. Dispatch a fresh build and signing preview, not a rerun.")
+
+
 def deferred_preview(jobs):
     return any(step.get("name") == "Defer CAD to signed dual-runtime preview"
                and step.get("conclusion") == "success"
@@ -465,6 +471,8 @@ def fetch(run_id, sha, destination, *, skip_runtime_check=False, release_tag=Non
     else:
         run = api(f"repos/{REPOSITORY}/actions/runs/{run_id}")
         validate_run(run, sha, skip_runtime_check=skip_runtime_check)
+        if os.environ.get("MACSW_SIGNED_CAD_PREVIEW") == "true" and not skip_runtime_check:
+            require_promotable_preview(run, int(os.environ["GITHUB_RUN_ATTEMPT"]))
         job_data = api(f"repos/{REPOSITORY}/actions/runs/{run_id}/jobs?per_page=100")
         if job_data.get("total_count") != len(job_data["jobs"]):
             raise RuntimeError("Unexpected paginated build jobs")
