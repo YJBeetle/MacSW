@@ -51,8 +51,14 @@ public struct DocumentOpeningService: Sendable {
         if let file { path = try await wine.windowsPath(for: file, prefix: prefix) }
         else { path = "--wait-for-host" }
         let output = try await wine.windowsPath(for: result, prefix: prefix)
+        var expectedPID = ""
+        if file != nil {
+            let paths = AppPaths(appSupportDirectory: prefix.deletingLastPathComponent(), bottle: prefix)
+            let daemon = SWCLIDaemonService(bundleURL: bundleURL, paths: paths)
+            if let pid = try await daemon.finderHostPID() { expectedPID = String(pid) }
+        }
         let process = wine.makeProcess(arguments: [#"C:\MacSW\Python311\pythonw.exe"#,
-            "-B", "-c", script, path, output], prefix: prefix, solidWorks: true)
+            "-B", "-c", script, path, output, expectedPID], prefix: prefix, solidWorks: true)
         let captured = try await wine.capturePairCancellable(process)
         guard let response = try? JSONDecoder().decode(Response.self, from: Data(contentsOf: result)) else {
             throw SolidWorksDocument.failure("文件打开助手未返回有效结果（退出码 \(captured.status)），请检查 SW 启动和许可状态。")

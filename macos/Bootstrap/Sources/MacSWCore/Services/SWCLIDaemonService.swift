@@ -163,7 +163,34 @@ public struct SWCLIDaemonService: Sendable {
         let recovery_error: Failure?
         let host: Host?
     }
-    private struct Host: Decodable { let platform: String }
+    private struct Host: Decodable {
+        let platform: String
+        let owned_by_daemon: Bool?
+        let shared_interactive: Bool?
+        let process_id: UInt32?
+    }
+
+    /// An automation-owned host remains subject to forced shutdown on worker
+    /// timeout, even after another COM client changes Visible or UserControl.
+    func finderHostPID() async throws -> UInt32? {
+        let data = try await checkedHealth()
+        return try Self.finderHostPID(from: data)
+    }
+
+    static func finderHostPID(from data: Data) throws -> UInt32? {
+        let state = try decodeHealth(data)
+        if state == .stopped { return nil }
+        guard state == .ready else {
+            throw MacSWError.make(state.reason ?? "无法确认 SWCLI 服务状态，请稍后重新打开文件。", domain: "MacSW.SWCLI")
+        }
+        guard let host = try JSONDecoder().decode(HealthResponse.self, from: data).result?.host,
+              host.owned_by_daemon == false, host.shared_interactive == true,
+              let pid = host.process_id, pid > 0 else {
+            throw MacSWError.make("当前 SOLIDWORKS 由自动化服务管理或归属不明。请先确认工作已保存，安全停止 SWCLI 服务后再打开文件。",
+                                  domain: "MacSW.SWCLI")
+        }
+        return pid
+    }
 
     static func validateStartResponse(status: Int32, standardOutput: String, standardError: String) throws {
         let response = try? JSONDecoder().decode(CommandResponse.self, from: Data(standardOutput.utf8))

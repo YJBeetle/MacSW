@@ -48,14 +48,20 @@ def open_document(app, path, byref):
     return {"success": True, "reused": reused, "api_warnings": int(warnings.value)}
 
 
-def run_request(path, get_active, byref):
+def run_request(path, get_active, byref, expected_pid=""):
     app = attach(get_active)
     if path == "--wait-for-host":
         return {"success": True}
+    if expected_pid and int(com_value(app, "GetProcessID")) != int(expected_pid):
+        raise RuntimeError("SOLIDWORKS 实例已变化，请确认当前窗口后重新打开文件。")
+    # A hidden automation host may have appeared since the native health check.
+    # Never turn it into an interactive session behind the daemon's back.
+    if not com_value(app, "Visible"):
+        raise RuntimeError("当前 SOLIDWORKS 尚无可见窗口。请等待启动完成，或先安全停止后台自动化服务。")
     return open_document(app, path, byref)
 
 
-def main(path, output):
+def main(path, output, expected_pid=""):
     # pythonw has no console streams. Some pywin32 diagnostics still write to
     # them; do not let that turn an otherwise valid import into an exception.
     if sys.stdout is None:
@@ -70,7 +76,7 @@ def main(path, output):
         pythoncom.CoInitialize()
         initialized = True
         result = run_request(path, win32com.client.GetActiveObject, lambda: win32com.client.VARIANT(
-            pythoncom.VT_BYREF | pythoncom.VT_I4, 0))
+            pythoncom.VT_BYREF | pythoncom.VT_I4, 0), expected_pid)
     except Exception as error:
         result = {"success": False, "message": str(error)}
     finally:

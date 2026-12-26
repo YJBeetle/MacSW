@@ -78,13 +78,29 @@ class DocumentOpenTests(unittest.TestCase):
         self.assertEqual(app.ActivateDoc3.call_args.args[:3], ("零件.SLDPRT", False, 1))
 
     def test_wait_for_host_only_probes_com_without_changing_the_session(self):
-        get_active = Mock(return_value=object())
+        get_active = Mock(return_value=SimpleNamespace(Visible=True))
         with patch.object(bridge, "open_document") as opener:
             self.assertEqual(bridge.run_request("--wait-for-host", get_active, None), {"success": True})
             get_active.assert_called_once_with("SldWorks.Application")
             opener.assert_not_called()
             bridge.run_request(r"C:\test.sldprt", get_active, None)
             opener.assert_called_once_with(get_active.return_value, r"C:\test.sldprt", None)
+
+    def test_finder_rechecks_interactive_pid_and_visibility_before_mutating_com(self):
+        app = SimpleNamespace(Visible=False, GetProcessID=42, UserControl=False)
+        get_active = Mock(return_value=app)
+        with patch.object(bridge, "open_document") as opener:
+            for pid in ("", "42"):
+                with self.assertRaisesRegex(RuntimeError, "可见窗口"):
+                    bridge.run_request("test.sldprt", get_active, None, pid)
+            self.assertFalse(app.Visible)
+            self.assertFalse(app.UserControl)
+            app.Visible = True
+            with self.assertRaisesRegex(RuntimeError, "实例已变化"):
+                bridge.run_request("test.sldprt", get_active, None, "43")
+            opener.assert_not_called()
+            bridge.run_request("test.sldprt", get_active, None, "42")
+            opener.assert_called_once_with(app, "test.sldprt", None)
 
     def test_attach_waits_for_rot_and_never_creates_a_host(self):
         host = object()

@@ -33,6 +33,19 @@ final class SWCLIDaemonServiceTests: XCTestCase {
             prefix: { _ in bottle.path }, identity: { _ in generation += 1; return generation }))
     }
 
+    func testFinderAllowsOnlyStoppedOrExplicitlySharedInteractiveHost() throws {
+        let stopped = Data(#"{"success":false,"error":{"code":"ConnectionRefusedError","message":"refused"}}"#.utf8)
+        XCTAssertNil(try SWCLIDaemonService.finderHostPID(from: stopped))
+        let shared = #"{"platform":"macos-wine","owned_by_daemon":false,"shared_interactive":true,"process_id":42}"#
+        XCTAssertEqual(try SWCLIDaemonService.finderHostPID(from: health(host: shared)), 42)
+        let owned = #"{"platform":"macos-wine","owned_by_daemon":true,"shared_interactive":false,"process_id":42,"visible":true}"#
+        for payload in [health(host: owned), health(), health(recovery: true, host: shared),
+                        health(host: shared.replacingOccurrences(of: "42", with: "0")),
+                        health(host: shared.replacingOccurrences(of: "false", with: "true"))] {
+            XCTAssertThrowsError(try SWCLIDaemonService.finderHostPID(from: payload))
+        }
+    }
+
     func testReadyRequiresConnectedWorkerAndHost() throws {
         XCTAssertEqual(try SWCLIDaemonService.decodeHealth(health()), .ready)
         for payload in [health(connected: false), health(worker: false), health(recovery: true), health(host: "null")] {
