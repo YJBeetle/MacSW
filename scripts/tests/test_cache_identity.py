@@ -3,6 +3,7 @@
 from contextlib import redirect_stderr, redirect_stdout
 import importlib.util
 import io
+import json
 import os
 from pathlib import Path
 import sys
@@ -44,7 +45,8 @@ VERSIONS = {
 INSTALL_CONTEXT = {
     "macos": "15.7.1",
     "architecture": "arm64",
-    "media_path": "remote:/SOLIDWORKS/2025/installation.iso",
+    "media_path": "SOLIDWORKS/2025/installation.iso",
+    "media_hash": "md5-" + "b" * 32,
     "language": "ChineseSimplified",
     "serial": "private-test-license-value-not-for-publication",
 }
@@ -270,6 +272,33 @@ class CacheIdentityTests(unittest.TestCase):
             self.digest("installed-base", macos="")
         self.assertNotIn(INSTALL_CONTEXT["serial"], str(raised.exception))
 
+    def test_same_path_replaced_iso_changes_identity_without_downloading_media(self):
+        fingerprints = []
+        with patch.dict(os.environ, RCLONE_CONFIG_B64="Zg==", SW_SERIAL_SOLIDWORKS="secret"), \
+                patch.object(identity.subprocess, "run") as run:
+            for value in ("a" * 32, "b" * 32, "", "bad"):
+                run.return_value.stdout = json.dumps({"IsDir": False, "Hashes": {"md5": value}})
+                fingerprints.append(identity.media_fingerprint(INSTALL_CONTEXT["media_path"]))
+                args, kwargs = run.call_args
+                self.assertEqual(args[0][-4:], ["lsjson", "--stat", "--hash", "gdrive:" + INSTALL_CONTEXT["media_path"]])
+                self.assertNotIn("SW_SERIAL_SOLIDWORKS", kwargs["env"])
+                self.assertNotIn("RCLONE_CONFIG_B64", kwargs["env"])
+                self.assertFalse(Path(args[0][2]).exists())
+        self.assertNotEqual(self.digest("installed-base", media_hash=fingerprints[0]),
+                            self.digest("installed-base", media_hash=fingerprints[1]))
+        self.assertEqual(fingerprints[2:], [None, None])
+
+    def test_unavailable_remote_metadata_disables_cache_without_printing_values(self):
+        output, errors = io.StringIO(), io.StringIO()
+        with patch.dict(os.environ, MACSW_MEDIA_PATH="private-file.iso", RCLONE_CONFIG_B64="Zg=="), \
+                patch.object(sys, "argv", ["cache-identity.py", "installed-base"]), \
+                patch.object(identity.subprocess, "run", side_effect=OSError("private-error")), \
+                redirect_stdout(output), redirect_stderr(errors):
+            identity.main()
+        self.assertEqual(output.getvalue(), "")
+        self.assertNotIn("private", errors.getvalue())
+        self.assertIn("Skipping", errors.getvalue())
+
     def test_cli_emits_only_a_digest_not_private_installation_context(self):
         environment = {
             "MACSW_INSTALLER_HASH": SOURCE_HASH,
@@ -280,6 +309,7 @@ class CacheIdentityTests(unittest.TestCase):
         output, errors = io.StringIO(), io.StringIO()
         with patch.dict(os.environ, environment, clear=True), \
                 patch.object(sys, "argv", ["cache-identity.py", "installed-base"]), \
+                patch.object(identity, "media_fingerprint", return_value=INSTALL_CONTEXT["media_hash"]), \
                 patch.object(identity, "read_versions", return_value=dict(VERSIONS)), \
                 patch.object(identity.platform, "mac_ver", return_value=(INSTALL_CONTEXT["macos"], (), "")), \
                 patch.object(identity.platform, "machine", return_value=INSTALL_CONTEXT["architecture"]), \

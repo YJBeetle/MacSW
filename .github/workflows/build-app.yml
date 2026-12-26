@@ -622,8 +622,9 @@ jobs:
 
       - name: Resolve installed base cache identity
         id: cache-identity
-        if: env.MACSW_VERIFY_SOLIDWORKS == 'true'
+        if: env.MACSW_VERIFY_SOLIDWORKS == 'true' && !inputs.force_fresh_install
         env:
+          RCLONE_CONFIG_B64: ${{ secrets.RCLONE_CONFIG_B64 }}
           MACSW_MEDIA_PATH: ${{ inputs.media_path || 'Share/Software/DS.SolidWorks.2025.SP5.0.Premium-SSQ/SolidWorks.2025.SP5.0.Premium.DVD.iso' }}
           MACSW_CI_LANGUAGE: ${{ inputs.language || 'chinese-simplified' }}
           SW_SERIAL_SOLIDWORKS: ${{ secrets.SW_SERIAL_SOLIDWORKS }}
@@ -635,7 +636,7 @@ jobs:
           echo "MACSW_BASE_CONTEXT=$base_context" >> "$GITHUB_ENV"
 
       - name: Restore official installed bottle cache
-        if: env.MACSW_VERIFY_SOLIDWORKS == 'true' && !inputs.force_fresh_install
+        if: env.MACSW_VERIFY_SOLIDWORKS == 'true' && !inputs.force_fresh_install && env.MACSW_BASE_CONTEXT != ''
         id: installed-base
         uses: actions/cache/restore@v6
         env:
@@ -674,12 +675,12 @@ jobs:
 
       - name: Snapshot official installed bottle before private fixtures
         id: snapshot-base
-        if: env.MACSW_VERIFY_SOLIDWORKS == 'true' && !inputs.force_fresh_install && steps.installed-base.outputs.cache-hit != 'true'
+        if: env.MACSW_VERIFY_SOLIDWORKS == 'true' && !inputs.force_fresh_install && env.MACSW_BASE_CONTEXT != '' && steps.installed-base.outputs.cache-hit != 'true'
         run: python3 scripts/ci/bottle-cache.py export --context "$MACSW_BASE_CONTEXT"
 
       - name: Save only verified official base (before private fixtures)
         id: save-base
-        if: env.MACSW_VERIFY_SOLIDWORKS == 'true' && !inputs.force_fresh_install && steps.installed-base.outputs.cache-hit != 'true'
+        if: env.MACSW_VERIFY_SOLIDWORKS == 'true' && !inputs.force_fresh_install && env.MACSW_BASE_CONTEXT != '' && steps.installed-base.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with:
           path: ${{ runner.temp }}/MacSW-runtime/base-cache

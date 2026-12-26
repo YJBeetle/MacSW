@@ -52,7 +52,54 @@ def mount_command(config, remote, mountpoint, file_list, cache):
         "--poll-interval", "0", "--dir-cache-time", "24h"]
 
 
-def prerequisite_diagnostics(root):
+INSTALL_RECORDS = ("installation.json", "installation-engine.json", "setup.json", "setup-failure.json")
+INSTALL_LOGS = {"wineboot.log", "vcredist-wine.log", "login-manager-install.log",
+               "login-manager-wine.log", "install_msi.log", "installer-wine.log",
+               "language-install.log", "language-wine.log", "toolbox-path.log", "toolbox-install.log"}
+
+
+def begin_install_evidence(root, engine, operation):
+    phase = "fex-repair" if operation == "repair-fex" else engine + "-install"
+    evidence = root / "evidence/installs" / phase
+    evidence.mkdir(parents=True)  # Never silently replace a completed phase.
+    logs = root / "app-support/logs"
+    if logs.resolve() != logs:
+        raise RuntimeError("Expected isolated installer logs")
+    # Repair can reuse the previous logs directory. Move old installer logs
+    # out of the way so failed or skipped steps cannot inherit them.
+    archive = root / "private" / ("before-" + phase)
+    archive.mkdir()
+    if logs.is_dir():
+        for path in logs.iterdir():
+            if path.name in INSTALL_LOGS or path.match("vcredist*.log"):
+                if path.is_file() and not path.is_symlink():
+                    path.rename(archive / path.name)
+    for name in INSTALL_RECORDS:
+        path = root / "evidence" / name
+        if path.is_file() and not path.is_symlink():
+            path.rename(archive / name)
+    (root / "private/install-phase").write_text(phase)
+    return evidence
+
+
+def collect_pending_installation(root):
+    marker = root / "private/install-phase"
+    if not marker.is_file():
+        return
+    phase = marker.read_text()
+    if phase not in {"rosetta-install", "fex-install", "fex-repair"}:
+        raise RuntimeError("Unknown installation phase")
+    evidence = root / "evidence/installs" / phase
+    for name in INSTALL_RECORDS:
+        path = root / "evidence" / name
+        if path.is_file() and not path.is_symlink():
+            shutil.copyfile(path, evidence / name)
+    prerequisite_diagnostics(root, evidence)
+    collect_installation_logs(root, evidence)
+    marker.unlink()
+
+
+def prerequisite_diagnostics(root, evidence):
     """Publish codes only, not free-form installer text, paths or properties."""
     logs = root / "app-support/logs"
     records = {}
@@ -70,27 +117,22 @@ def prerequisite_diagnostics(root):
             records[str(len(records))] = {"bytes": path.stat().st_size,
                 "is_wine_log": path.name == "vcredist-wine.log",
                 "codes": sorted(set(code.lower() for code in codes))}
-    evidence = root / "evidence"
-    evidence.mkdir(exist_ok=True)
     (evidence / "prerequisite-diagnostics.json").write_text(
         json.dumps({"vc_log_created": (logs / "vcredist-x64.log").is_file(), "logs": records}, indent=2) + "\n")
 
 
-def collect_installation_logs(root):
+def collect_installation_logs(root, evidence):
     """Collect whitelisted installation logs; publication redacts secrets."""
     logs = root / "app-support/logs"
     if logs.is_symlink() or not logs.is_dir():
         return
-    allowed = {"wineboot.log", "vcredist-wine.log", "login-manager-install.log",
-               "login-manager-wine.log", "install_msi.log", "installer-wine.log",
-               "language-install.log", "language-wine.log", "toolbox-path.log", "toolbox-install.log"}
-    evidence = root / "evidence/installer-logs"
+    evidence = evidence / "installer-logs"
     evidence.mkdir(parents=True, exist_ok=True)
     vc_index = 0
     for path in sorted(logs.iterdir()):
         if path.is_symlink() or not path.is_file():
             continue
-        if path.name in allowed:
+        if path.name in INSTALL_LOGS:
             name = path.name
         elif re.fullmatch(r"vcredist-x64(?:_[A-Za-z0-9_-]+)?\.log", path.name):
             name = f"vc-installer-{vc_index}.log"
@@ -153,6 +195,9 @@ def install():
     private = root / "private"
     private.mkdir(parents=True, exist_ok=True, mode=0o700)
     mountpoint = root / "media-mount"
+    engine = "fex" if os.environ.get("MACSW_CI_INSTALL_ENGINE") == "fex" else "rosetta"
+    operation = "repair-fex" if os.environ.get("MACSW_CI_REPAIR_FEX") == "1" else "install"
+    evidence = begin_install_evidence(root, engine, operation)
     mountpoint.mkdir()  # Refuse any pre-existing mountpoint/state.
     remote, filename = media_location(os.environ["MACSW_MEDIA_PATH"])
     file_list = private / "mount-files.txt"
@@ -185,11 +230,9 @@ def install():
                 time.sleep(1)
             subprocess.run(["/bin/test", "-s", str(mountpoint / filename)], check=True, timeout=30)
             print("ISO mounted read-only; installing through MacSWCore with on-demand reads.", flush=True)
-            operation = "repair-fex" if os.environ.get("MACSW_CI_REPAIR_FEX") == "1" else "install"
             observer = None
             try:
                 module = runpy.run_path(str(Path(__file__).with_name("toolbox_diagnostics.py")))
-                engine = "fex" if os.environ.get("MACSW_CI_INSTALL_ENGINE") == "fex" else "rosetta"
                 observer = module["ToolboxDiagnostics"](root, engine, operation)
             except Exception:
                 print("Toolbox diagnostics unavailable.", file=sys.stderr)
@@ -214,11 +257,10 @@ def install():
             record["installation_completed"] = True
     finally:
         try:
-            prerequisite_diagnostics(root)
-            collect_installation_logs(root)
+            collect_pending_installation(root)
         except Exception:
             # An evidence failure must not prevent process/mount cleanup.
-            print("VC++ code-only diagnostics unavailable; private cleanup continues.", file=sys.stderr)
+            print("Installation diagnostics unavailable; private cleanup continues.", file=sys.stderr)
         if installation is not None and installation.poll() is None:
             installation.terminate()
             try:
@@ -231,6 +273,7 @@ def install():
             if helper.is_file():
                 subprocess.run([str(helper), "cleanup"], env=mount_env, stdin=subprocess.DEVNULL,
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=90, check=True)
+                record["wine_cleanup_completed"] = True
         finally:
             try:
                 stop_mount(root, process)
@@ -245,9 +288,8 @@ def install():
                     record["vfs_allocated_bytes"] = int(size.stdout.split()[0]) * 1024
                     if record.get("mount_cleanup_completed"):
                         shutil.rmtree(cache)  # Exact local cache only, after NFS and ISO unmount.
-                record["completed"] = bool(record.get("installation_completed") and record.get("mount_cleanup_completed"))
-                evidence = root / "evidence"
-                evidence.mkdir(exist_ok=True)
+                record["completed"] = bool(record.get("installation_completed") and record.get("wine_cleanup_completed")
+                                           and record.get("mount_cleanup_completed"))
                 (evidence / "media.json").write_text(json.dumps(record, indent=2) + "\n")
 
 
@@ -257,7 +299,7 @@ def main():
     args = parser.parse_args()
     if args.cleanup:
         try:
-            collect_installation_logs(ci_root())
+            collect_pending_installation(ci_root())
         finally:
             stop_mount(ci_root())
     else:

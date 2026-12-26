@@ -128,4 +128,4 @@ class ToolboxDiagnosticsTests(unittest.TestCase):
                 mount.install()
         observer.tick.assert_called_once()
         stop.assert_called_once()
-        self.assertFalse(json.loads((self.root / "evidence/media.json").read_text())["completed"])
+        self.assertFalse(json.loads((self.root / "evidence/installs/rosetta-install/media.json").read_text())["completed"])

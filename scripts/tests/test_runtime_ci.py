@@ -324,6 +324,8 @@ class RuntimeWorkflowTests(unittest.TestCase):
         self.assertNotIn("restore-keys:", self.runtime)
         identity = self.runtime.split("- name: Resolve installed base cache identity", 1)[1].split("- name:", 1)[0]
         self.assertIn("scripts/ci/cache-identity.py installed-base", identity)
+        self.assertIn("secrets.RCLONE_CONFIG_B64", identity)
+        self.assertEqual(self.runtime.count("env.MACSW_BASE_CONTEXT != ''"), 3)
         self.assertNotIn("'config/versions.env'", identity)
         for step in ("Stop isolated runtime test bottle", "Redact runtime evidence before publication",
                      "Upload sanitized runtime and installer evidence (no license files)"):
@@ -1626,7 +1628,7 @@ class RuntimeAdapterTests(unittest.TestCase):
         daemon = unittest.mock.Mock(returncode=0)
         daemon.wait.return_value = 0
         gate.foreground = daemon
-        with patch.object(ci.subprocess, "run", return_value=SimpleNamespace(returncode=0, stdout="")):
+        with patch.object(ci.subprocess, "run", return_value=SimpleNamespace(returncode=0, stdout="10 unrelated")):
             gate.finish_visible_daemon()
         daemon.wait.assert_called_once_with(timeout=90)
         self.assertNotIn("daemon_exit_samples", gate.record)
@@ -1690,12 +1692,25 @@ class RuntimeAdapterTests(unittest.TestCase):
             gate.finish_visible_daemon()
         daemon.wait.return_value = 0
         daemon.returncode = 0
-        output = "123 10.0 0:01.0 1234 R C:\\Program Files\\SOLIDWORKS\\SLDWORKS.exe\n"
+        output = "123 C:\\Program Files\\SOLIDWORKS\\SLDWORKS.exe\n"
         with patch.object(ci.subprocess, "run", return_value=SimpleNamespace(returncode=0, stdout=output)), \
                 patch.object(ci.time, "monotonic", side_effect=[0, 31]):
             with self.assertRaisesRegex(RuntimeError, "survived daemon shutdown"):
                 gate.finish_visible_daemon()
         self.assertNotIn("host_process_exited", gate.record)
+
+    def test_exit_checks_signed_pid_even_after_rename_and_unsigned_unix_paths(self):
+        gate = self.gate(profile="visible-smoke")
+        for pid, output in ((123, "123 wine"), (None, "456 /app/Program Files/SLDWORKS.exe")):
+            with self.subTest(pid=pid):
+                gate.record["runtime_identity"] = {"unix_pid": pid}
+                gate.foreground = unittest.mock.Mock(returncode=0)
+                gate.foreground.wait.return_value = 0
+                with patch.object(ci.subprocess, "run", return_value=SimpleNamespace(returncode=0, stdout=output)), \
+                        patch.object(ci.time, "monotonic", side_effect=[0, 31]):
+                    with self.assertRaisesRegex(RuntimeError, "survived daemon shutdown"):
+                        gate.wait_for_visible_exit()
+                self.assertNotIn("host_process_exited", gate.record)
 
     def test_profile_sensitive_preflight_checks_only_visible_by_default(self):
         with patch.object(sys, "argv", ["verify-runtime.py", "--check-shared-gates"]), \
@@ -2041,7 +2056,8 @@ class RuntimeAdapterTests(unittest.TestCase):
         (logs / "vcredist-x64.log").write_bytes(
             "Error 0x80070656: private serial and credentials\nApply complete, result: 0x80070656".encode("utf-16"))
         (logs / "vcredist-private.log").symlink_to(logs / "vcredist-x64.log")
-        media.prerequisite_diagnostics(self.root)
+        (self.root / "evidence").mkdir(exist_ok=True)
+        media.prerequisite_diagnostics(self.root, self.root / "evidence")
         output = (self.root / "evidence/prerequisite-diagnostics.json").read_text()
         record = json.loads(output)
         self.assertTrue(record["vc_log_created"])
@@ -2062,7 +2078,7 @@ class RuntimeAdapterTests(unittest.TestCase):
         (logs / "rclone.log").write_text("credential")
         (logs / "license.dat").write_text("private license")
         (logs / "language-wine.log").symlink_to(logs / "rclone.log")
-        media.collect_installation_logs(self.root)
+        media.collect_installation_logs(self.root, self.root / "evidence")
         evidence = self.root / "evidence/installer-logs"
         self.assertEqual({path.name for path in evidence.iterdir()},
                          {"install_msi.log", "vc-installer-0.log", "toolbox-path.log", "toolbox-install.log"})
@@ -2072,6 +2088,29 @@ class RuntimeAdapterTests(unittest.TestCase):
         self.assertEqual(privacy.redact((evidence / "install_msi.log").read_text(),
                                        privacy.sensitive_values({"SW_SERIAL_SOLIDWORKS": "fake serial"})),
                          "MSI failure: [REDACTED]")
+
+    def test_installation_evidence_is_separate_and_cleanup_ignores_completed_phase(self):
+        logs = self.root / "app-support/logs"
+        logs.mkdir()
+        (self.root / "private").mkdir(exist_ok=True)
+        for engine, operation, phase in (("rosetta", "install", "rosetta-install"),
+                                         ("fex", "install", "fex-install"),
+                                         ("fex", "repair-fex", "fex-repair")):
+            evidence = media.begin_install_evidence(self.root, engine, operation)
+            self.assertEqual(evidence, self.root / "evidence/installs" / phase)
+            self.assertFalse((logs / "install_msi.log").exists())
+            self.assertFalse((self.root / "evidence/installation.json").exists())
+            if operation == "install":
+                (logs / "install_msi.log").write_text(engine)
+                (self.root / "evidence/installation.json").write_text(engine)
+            media.collect_pending_installation(self.root)
+        (logs / "install_msi.log").write_text("unrelated")
+        media.collect_pending_installation(self.root)
+        self.assertFalse((evidence / "installer-logs/install_msi.log").exists())
+        for engine in ("rosetta", "fex"):
+            folder = self.root / "evidence/installs" / (engine + "-install")
+            self.assertEqual((folder / "installer-logs/install_msi.log").read_text(), engine)
+            self.assertEqual((folder / "installation.json").read_text(), engine)
 
     def test_media_cleanup_detaches_only_this_ci_image(self):
         mountpoint = self.root / "media-mount"
