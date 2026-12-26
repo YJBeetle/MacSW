@@ -48,6 +48,15 @@ final class RegistryServiceTests: XCTestCase {
         XCTAssertFalse(deletion.contains("RetinaMode"))
     }
 
+    func testQueryKeepsWineDiagnosticsOutOfLicenseValue() async throws {
+        let query = Process()
+        query.executableURL = URL(fileURLWithPath: "/bin/sh")
+        query.arguments = ["-c", "echo 'SW_D_LICENSE_FILE REG_SZ 25734@localhost'; echo 'wine: warning' >&2"]
+        let (status, output) = try await RegistryService().captureQuery(query)
+        let servers = try RegistryService.licenseServers(fromQueryStatus: status, output: output)
+        XCTAssertEqual(servers.canonical, "25734@localhost")
+    }
+
     func testLicenseServerQueryDistinguishesMissingValueFromFailures() throws {
         XCTAssertTrue(try RegistryService.licenseServers(fromQueryStatus: 1, output: "").endpoints.isEmpty)
         XCTAssertThrowsError(try RegistryService.licenseServers(fromQueryStatus: 2, output: "failed"))

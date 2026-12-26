@@ -23,6 +23,12 @@ public final class RegistryService: @unchecked Sendable {
         self.wine = wine
     }
 
+    // Wine may emit diagnostics even when reg.exe succeeds. Only stdout contains values.
+    func captureQuery(_ process: Process) async throws -> (Int32, String) {
+        let capture = try await wine.capturePairCancellable(process)
+        return (capture.status, capture.standardOutput)
+    }
+
     /// 一次 reg import 顶掉逐条 reg add：每次 wine 进程启动就要 6 秒左右，
     /// 逐条写六个值能把一次点击拖成四十秒。
     public func write(_ assignments: [RegistryAssignment], prefix: URL) async throws {
@@ -45,7 +51,7 @@ public final class RegistryService: @unchecked Sendable {
 
     public func macShortcutsEnabled(prefix: URL) async throws -> Bool {
         let process = wine.makeProcess(arguments: ["reg", "query", Self.macShortcutKey], prefix: prefix)
-        let (status, output) = try await wine.captureCancellable(process)
+        let (status, output) = try await captureQuery(process)
         guard status == 0 || status == 1 else {
             throw Self.registryError("读取 Wine 快捷键配置失败（\(status)）。")
         }
@@ -89,13 +95,13 @@ public final class RegistryService: @unchecked Sendable {
         // Wine 按当前 locale 注册字体族：中文系统中的值名是「苹方-简 …」，
         // 不能按英文族名 /v 查询；路径末尾的 PingFang.ttc 不依赖语言。
         let fontQuery = wine.makeProcess(arguments: ["reg", "query", fontsKey], prefix: prefix)
-        let (fontStatus, fontOutput) = try await wine.captureCancellable(fontQuery)
+        let (fontStatus, fontOutput) = try await captureQuery(fontQuery)
         guard Self.hasRegisteredPingFang(fromQueryStatus: fontStatus, output: fontOutput) else {
             try await configureSolidWorksCompatibility(prefix: prefix)
             return .notDetected
         }
         let linksQuery = wine.makeProcess(arguments: ["reg", "query", linksKey, "/v", "Tahoma"], prefix: prefix)
-        let (linksStatus, linksOutput) = try await wine.captureCancellable(linksQuery)
+        let (linksStatus, linksOutput) = try await captureQuery(linksQuery)
         guard let existingLinks = Self.tahomaLinks(fromQueryStatus: linksStatus, output: linksOutput) else {
             try await configureSolidWorksCompatibility(prefix: prefix)
             return .existingLinksUnreadable
@@ -113,13 +119,13 @@ public final class RegistryService: @unchecked Sendable {
         let fontsKey = #"HKLM\Software\Microsoft\Windows NT\CurrentVersion\Fonts"#
         let linksKey = #"HKLM\Software\Microsoft\Windows NT\CurrentVersion\FontLink\SystemLink"#
         let fontQuery = wine.makeProcess(arguments: ["reg", "query", fontsKey], prefix: prefix)
-        let (fontStatus, fontOutput) = try await wine.captureCancellable(fontQuery)
+        let (fontStatus, fontOutput) = try await captureQuery(fontQuery)
         guard try Self.hasRegisteredPingFangForStartup(fromQueryStatus: fontStatus, output: fontOutput) else {
             return false
         }
 
         let linksQuery = wine.makeProcess(arguments: ["reg", "query", linksKey, "/v", "Tahoma"], prefix: prefix)
-        let (linksStatus, linksOutput) = try await wine.captureCancellable(linksQuery)
+        let (linksStatus, linksOutput) = try await captureQuery(linksQuery)
         guard let existingLinks = Self.tahomaLinks(fromQueryStatus: linksStatus, output: linksOutput) else {
             throw Self.registryError("无法安全读取现有 Tahoma 字体链接，未改写字体设置。")
         }
@@ -135,7 +141,7 @@ public final class RegistryService: @unchecked Sendable {
         var missing: [RegistryAssignment] = []
         for fallback in [Self.uniscribeHanFallback] + Self.directWriteHanFallbacks {
             let query = wine.makeProcess(arguments: ["reg", "query", fallback.key, "/v", fallback.name], prefix: prefix)
-            let (status, _) = try await wine.captureCancellable(query)
+            let (status, _) = try await captureQuery(query)
             if let assignment = try Self.missingHanFallback(fallback, queryStatus: status) {
                 missing.append(assignment)
             }
@@ -290,7 +296,7 @@ public final class RegistryService: @unchecked Sendable {
         prefix: URL
     ) async -> [String] {
         let process = wine.makeProcess(arguments: ["reg", "query", path, "/s"], prefix: prefix)
-        guard let (status, output) = try? await wine.captureCancellable(process), status == 0 else {
+        guard let (status, output) = try? await captureQuery(process), status == 0 else {
             return requires
         }
         return InstallerDiagnostics.missingRequirements(output: output, required: requires)
@@ -301,7 +307,7 @@ public final class RegistryService: @unchecked Sendable {
             arguments: ["reg", "query", #"HKCR\SldWorks.Application\CLSID"#, "/ve"],
             prefix: prefix
         )
-        guard let (_, output) = try? await wine.captureCancellable(process) else { return nil }
+        guard let (_, output) = try? await captureQuery(process) else { return nil }
         return InstallerDiagnostics.registeredCLSID(fromQuery: output)
     }
 
@@ -325,7 +331,7 @@ public final class RegistryService: @unchecked Sendable {
         let process = wine.makeProcess(arguments: [
             "reg", "query", "HKLM\\SOFTWARE\\FLEXlm License Manager", "/v", "SW_D_LICENSE_FILE"
         ], prefix: prefix)
-        let (code, output) = try await wine.captureCancellable(process)
+        let (code, output) = try await captureQuery(process)
         return try Self.licenseServers(fromQueryStatus: code, output: output)
     }
 
