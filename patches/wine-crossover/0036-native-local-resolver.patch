@@ -1,5 +1,5 @@
 diff --git a/dlls/dnsapi/libresolv.c b/dlls/dnsapi/libresolv.c
-index dd9b32d..6384214 100644
+index dd9b32d..8cb43bc 100644
 --- a/dlls/dnsapi/libresolv.c
 +++ b/dlls/dnsapi/libresolv.c
 @@ -45,6 +45,10 @@
@@ -18,24 +18,25 @@ index dd9b32d..6384214 100644
      struct sockaddr_in *ip4;
      struct sockaddr_in6 *ip6;
 +    void *local = NULL;
-+    int error = 0;
++    int error;
 
      *params->name  = 0;
      *params->cname = 0;
-@@ -339,7 +345,11 @@ static NTSTATUS get_hostinfo( void *args )
+@@ -339,7 +345,12 @@ static NTSTATUS get_hostinfo( void *args )
 
      if (gethostname( params->name, DNS_MAX_NAME_LENGTH )) return map_h_errno( h_errno );
 
 -    if (!getaddrinfo( params->name, NULL, &hints, &result ))
 +#if defined(__APPLE__) && defined(__aarch64__)
-+    if (!(result = local_lookup( params->name, NULL, &hints, &local )))
++    error = local_lookup( params->name, NULL, &hints, &result, &local );
++#else
++    error = getaddrinfo( params->name, NULL, &hints, &result );
 +#endif
-+        error = getaddrinfo( params->name, NULL, &hints, &result );
 +    if (!error)
      {
          if (result->ai_canonname) strcpy( params->cname, result->ai_canonname );
 
-@@ -357,7 +367,7 @@ static NTSTATUS get_hostinfo( void *args )
+@@ -357,7 +368,7 @@ static NTSTATUS get_hostinfo( void *args )
              ip6 = (struct sockaddr_in6 *)next->ai_addr;
              memcpy( params->ip6, ip6->sin6_addr.s6_addr, sizeof(*params->ip6) );
          }
@@ -45,7 +46,7 @@ index dd9b32d..6384214 100644
 
      return ERROR_SUCCESS;
 diff --git a/dlls/ws2_32/unixlib.c b/dlls/ws2_32/unixlib.c
-index d16107b..818f01a 100644
+index d16107b..4e9f181 100644
 --- a/dlls/ws2_32/unixlib.c
 +++ b/dlls/ws2_32/unixlib.c
 @@ -88,6 +88,10 @@
@@ -59,29 +60,27 @@ index d16107b..818f01a 100644
  #include "ntstatus.h"
  #include "windef.h"
  #include "winerror.h"
-@@ -703,7 +707,8 @@ static NTSTATUS unix_getaddrinfo( void *args )
-     struct addrinfo *unix_info, *src;
+@@ -704,6 +708,7 @@ static NTSTATUS unix_getaddrinfo( void *args )
      struct WS_addrinfo *dst, *prev = NULL;
      unsigned int needed_size = 0;
--    int ret;
-+    int ret = 0;
+     int ret;
 +    void *local = NULL;
 
      /* servname tweak required by OSX and BSD kernels */
      if (service && !service[0]) service = "0";
-@@ -750,7 +755,10 @@ static NTSTATUS unix_getaddrinfo( void *args )
+@@ -750,7 +755,11 @@ static NTSTATUS unix_getaddrinfo( void *args )
          }
      }
 
--    ret = getaddrinfo( params->node, service, hints ? &unix_hints : NULL, &unix_info );
 +#if defined(__APPLE__) && defined(__aarch64__)
-+    if (!(unix_info = local_lookup( params->node, service, hints ? &unix_hints : NULL, &local )))
++    ret = local_lookup( params->node, service, hints ? &unix_hints : NULL, &unix_info, &local );
++#else
+     ret = getaddrinfo( params->node, service, hints ? &unix_hints : NULL, &unix_info );
 +#endif
-+        ret = getaddrinfo( params->node, service, hints ? &unix_hints : NULL, &unix_info );
      if (ret)
          return addrinfo_err_from_unix( ret );
 
-@@ -765,7 +773,7 @@ static NTSTATUS unix_getaddrinfo( void *args )
+@@ -765,7 +774,7 @@ static NTSTATUS unix_getaddrinfo( void *args )
      if (*params->size < needed_size)
      {
          *params->size = needed_size;
@@ -90,7 +89,7 @@ index d16107b..818f01a 100644
          return ERROR_INSUFFICIENT_BUFFER;
      }
 
-@@ -813,7 +821,7 @@ static NTSTATUS unix_getaddrinfo( void *args )
+@@ -813,7 +822,7 @@ static NTSTATUS unix_getaddrinfo( void *args )
          }
      }
 
@@ -100,7 +99,7 @@ index d16107b..818f01a 100644
  #else
      FIXME( "getaddrinfo() not found during build time\n" );
 diff --git a/include/Makefile.in b/include/Makefile.in
-index 3eb2464..4daa068 100644
+index 793a296..f32a560 100644
 --- a/include/Makefile.in
 +++ b/include/Makefile.in
 @@ -1134,6 +1134,7 @@ SOURCES = \
@@ -113,10 +112,10 @@ index 3eb2464..4daa068 100644
  	wine/mscvpdb.h \
 diff --git a/include/wine/macsw_local.h b/include/wine/macsw_local.h
 new file mode 100644
-index 0000000..f30b335
+index 0000000..4bf7e60
 --- /dev/null
 +++ b/include/wine/macsw_local.h
-@@ -0,0 +1,155 @@
+@@ -0,0 +1,223 @@
 +/* MacSW: resolve only this Mac's own .local name in an ordinary arm64
 + * process. Keep Darwin's address ordering, IPv6 scopes and canonical names.
 + * The wire format is private to the matching pair of signed arm64 binaries. */
@@ -129,16 +128,21 @@ index 0000000..f30b335
 +#include <string.h>
 +#include <unistd.h>
 +
-+#define LOCAL_MAX 32
-+struct local_result
++#include <signal.h>
++
++/* Bound allocation, not the number of interfaces on an ordinary host. */
++#define LOCAL_LIMIT 65536
++struct local_reply
 +{
 +    unsigned int count;
-+    struct local_record
-+    {
-+        int flags, type, protocol;
-+        union { struct sockaddr_in v4; struct sockaddr_in6 v6; } addr;
-+        char canon[256];
-+    } records[LOCAL_MAX];
++    int error, saved_errno;
++};
++
++struct local_record
++{
++    int flags, type, protocol;
++    union { struct sockaddr_in v4; struct sockaddr_in6 v6; } addr;
++    char canon[256];
 +};
 +
 +static int own_local_name( const char *name )
@@ -152,12 +156,11 @@ index 0000000..f30b335
 +}
 +
 +#ifdef MACSW_RESOLVER_MAIN
-+#include <signal.h>
 +
 +int main( int argc, char **argv )
 +{
-+    struct addrinfo hints = {0}, *list, *ai;
-+    struct local_result result = {0};
++    struct addrinfo hints = {0}, *list = NULL, *ai;
++    struct local_reply reply = {0};
 +    sigset_t empty;
 +
 +    if (argc != 8 || !own_local_name(argv[1])) return 1;
@@ -169,35 +172,68 @@ index 0000000..f30b335
 +    hints.ai_socktype = atoi(argv[3]);
 +    hints.ai_protocol = atoi(argv[4]);
 +    hints.ai_flags = atoi(argv[5]);
-+    if (getaddrinfo(argv[1], *argv[6] ? argv[6] : NULL, *argv[7] == '1' ? &hints : NULL, &list)) return 1;
++    reply.error = getaddrinfo(argv[1], *argv[6] ? argv[6] : NULL, *argv[7] == '1' ? &hints : NULL, &list);
++    if (reply.error == EAI_SYSTEM) reply.saved_errno = errno;
++    if (!reply.error)
++    {
++        for (ai = list; ai; ai = ai->ai_next)
++        {
++            if (reply.count == LOCAL_LIMIT) { reply.error = EAI_MEMORY; break; }
++            ++reply.count;
++        }
++    }
++    if (fwrite(&reply, sizeof(reply), 1, stdout) != 1) return 1;
++    if (reply.error) return 0;
 +    for (ai = list; ai; ai = ai->ai_next)
 +    {
-+        struct local_record *r;
-+        if (result.count == LOCAL_MAX || !ai->ai_addr || ai->ai_addrlen > sizeof(r->addr)) return 1;
-+        r = &result.records[result.count++];
-+        r->flags = ai->ai_flags;
-+        r->type = ai->ai_socktype;
-+        r->protocol = ai->ai_protocol;
-+        memcpy(&r->addr, ai->ai_addr, ai->ai_addrlen);
-+        if (ai->ai_canonname && strlcpy(r->canon, ai->ai_canonname, sizeof(r->canon)) >= sizeof(r->canon)) return 1;
++        struct local_record r = {0};
++        if (!ai->ai_addr || ai->ai_addrlen > sizeof(r.addr)) return 1;
++        r.flags = ai->ai_flags;
++        r.type = ai->ai_socktype;
++        r.protocol = ai->ai_protocol;
++        memcpy(&r.addr, ai->ai_addr, ai->ai_addrlen);
++        if (ai->ai_canonname && strlcpy(r.canon, ai->ai_canonname, sizeof(r.canon)) >= sizeof(r.canon)) return 1;
++        if (fwrite(&r, sizeof(r), 1, stdout) != 1) return 1;
 +    }
 +    freeaddrinfo(list);
-+    return fwrite(&result, sizeof(result), 1, stdout) != 1;
++    return fflush(stdout) != 0;
 +}
 +#else
 +#include <dlfcn.h>
 +#include <fcntl.h>
++#include <poll.h>
 +#include <spawn.h>
 +#include <sys/wait.h>
++#include <time.h>
 +
-+struct local_list
++static long long local_millis(void)
 +{
-+    struct addrinfo nodes[LOCAL_MAX];
-+    struct local_result result;
-+};
++    return clock_gettime_nsec_np(CLOCK_MONOTONIC) / 1000000;
++}
 +
-+static struct addrinfo *local_lookup( const char *name, const char *service, const struct addrinfo *hints,
-+                                      void **storage )
++/* Keep a single deadline across interrupted reads, a stalled child and exit. */
++static int local_read(int fd, void *buf, size_t size, long long deadline)
++{
++    struct pollfd pfd = {fd, POLLIN, 0};
++    while (size)
++    {
++        int left = deadline - local_millis(), ready;
++        ssize_t n;
++        if (left <= 0) return 0;
++        ready = poll(&pfd, 1, left);
++        if (ready < 0 && errno == EINTR) continue;
++        if (ready <= 0) return 0;
++        n = read(fd, buf, size);
++        if (n < 0 && errno == EINTR) continue;
++        if (n <= 0) return 0;
++        buf = (char *)buf + n;
++        size -= n;
++    }
++    return 1;
++}
++
++static int local_lookup( const char *name, const char *service, const struct addrinfo *hints,
++                         struct addrinfo **result, void **storage )
 +{
 +    Dl_info image;
 +    char path[PATH_MAX], family[16], type[16], protocol[16], flags[16], *slash;
@@ -207,25 +243,27 @@ index 0000000..f30b335
 +    char *env[] = {NULL};
 +    posix_spawn_file_actions_t actions;
 +    posix_spawnattr_t attr;
-+    struct local_list *buf;
++    struct local_reply reply;
++    struct local_record *records = NULL;
++    struct addrinfo *nodes = NULL;
++    long long deadline;
 +    unsigned int i;
 +    int fd[2], err, status;
 +    pid_t pid, waited;
-+    size_t offset = 0;
++    int error = EAI_AGAIN;
 +
-+    if ((hints && (hints->ai_flags & AI_NUMERICHOST)) || !own_local_name(name)) return NULL;
-+    if (service && (strlen(service) > 5 || service[strspn(service,"0123456789")])) return NULL;
++    if ((hints && (hints->ai_flags & AI_NUMERICHOST)) || !own_local_name(name)) goto fallback;
++    if (service && (strlen(service) > 5 || service[strspn(service,"0123456789")])) goto fallback;
 +    if (!dladdr((void *)local_lookup, &image) || image.dli_fname[0] != '/' ||
-+        strlcpy(path, image.dli_fname, sizeof(path)) >= sizeof(path) || !(slash = strrchr(path, '/'))) return NULL;
++        strlcpy(path, image.dli_fname, sizeof(path)) >= sizeof(path) || !(slash = strrchr(path, '/'))) goto fallback;
 +    slash[1] = 0;
-+    if (strlcat(path, "macsw-resolver", sizeof(path)) >= sizeof(path)) return NULL;
++    if (strlcat(path, "macsw-resolver", sizeof(path)) >= sizeof(path)) goto fallback;
 +    snprintf(family, sizeof(family), "%d", hints ? hints->ai_family : 0);
 +    snprintf(type, sizeof(type), "%d", hints ? hints->ai_socktype : 0);
 +    snprintf(protocol, sizeof(protocol), "%d", hints ? hints->ai_protocol : 0);
 +    snprintf(flags, sizeof(flags), "%d", hints ? hints->ai_flags : 0);
 +
-+    if (!(buf = calloc(1, sizeof(*buf)))) return NULL;
-+    if (pipe2(fd, O_CLOEXEC)) goto fail;
++    if (pipe2(fd, O_CLOEXEC)) goto fallback;
 +    if (!(err = posix_spawn_file_actions_init(&actions)))
 +    {
 +        if (!(err = posix_spawnattr_init(&attr)))
@@ -238,37 +276,66 @@ index 0000000..f30b335
 +        posix_spawn_file_actions_destroy(&actions);
 +    }
 +    close(fd[1]);
-+    if (err) { close(fd[0]); goto fail; }
-+    while (offset < sizeof(buf->result))
++    if (err) { close(fd[0]); goto fallback; }
++
++    /* Once started, never retry a timed-out lookup in the Wine process. */
++    deadline = local_millis() + 6000;
++    if (local_read(fd[0], &reply, sizeof(reply), deadline))
 +    {
-+        ssize_t n = read(fd[0], (char *)&buf->result + offset, sizeof(buf->result) - offset);
-+        if (n < 0 && errno == EINTR) continue;
-+        if (n <= 0) break;
-+        offset += n;
++        if (reply.error) error = reply.error;
++        else if (reply.count && reply.count <= LOCAL_LIMIT)
++        {
++            if (!(nodes = calloc(reply.count, sizeof(*nodes) + sizeof(*records)))) error = EAI_MEMORY;
++            else
++            {
++                records = (struct local_record *)(nodes + reply.count);
++                if (local_read(fd[0], records, reply.count * sizeof(*records), deadline)) error = 0;
++            }
++        }
 +    }
 +    close(fd[0]);
-+    do { waited = waitpid(pid, &status, 0); } while (waited < 0 && errno == EINTR);
-+    if (offset != sizeof(buf->result) || waited != pid || !WIFEXITED(status) || WEXITSTATUS(status) ||
-+        !buf->result.count || buf->result.count > LOCAL_MAX) goto fail;
-+
-+    for (i = 0; i < buf->result.count; ++i)
++    while ((waited = waitpid(pid, &status, WNOHANG)) == 0 || (waited < 0 && errno == EINTR))
 +    {
-+        struct local_record *r = &buf->result.records[i];
-+        struct addrinfo *ai = &buf->nodes[i];
++        if (local_millis() >= deadline)
++        {
++            kill(pid, SIGKILL);
++            while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
++            break;
++        }
++        usleep(1000);
++    }
++    if (waited != pid || !WIFEXITED(status) || WEXITSTATUS(status)) error = EAI_AGAIN;
++    if (error)
++    {
++        free(nodes);
++        if (error == EAI_SYSTEM) errno = reply.saved_errno;
++        return error;
++    }
++
++    for (i = 0; i < reply.count; ++i)
++    {
++        struct local_record *r = &records[i];
++        struct addrinfo *ai = &nodes[i];
 +        ai->ai_addr = (struct sockaddr *)&r->addr;
 +        ai->ai_family = ai->ai_addr->sa_family;
-+        if (ai->ai_family != AF_INET && ai->ai_family != AF_INET6) goto fail;
++        if ((ai->ai_family != AF_INET && ai->ai_family != AF_INET6) ||
++            !memchr(r->canon, 0, sizeof(r->canon)))
++        {
++            free(nodes);
++            return EAI_FAIL;
++        }
 +        ai->ai_addrlen = ai->ai_family == AF_INET ? sizeof(r->addr.v4) : sizeof(r->addr.v6);
 +        ai->ai_flags = r->flags;
 +        ai->ai_socktype = r->type;
 +        ai->ai_protocol = r->protocol;
 +        if (*r->canon) ai->ai_canonname = r->canon;
-+        if (i) buf->nodes[i-1].ai_next = ai;
++        if (i) nodes[i-1].ai_next = ai;
 +    }
-+    *storage = buf;
-+    return buf->nodes;
-+fail:
-+    free(buf);
-+    return NULL;
++    *storage = nodes;
++    *result = nodes;
++    return 0;
++
++fallback:
++    return getaddrinfo(name, service, hints, result);
 +}
 +#endif
