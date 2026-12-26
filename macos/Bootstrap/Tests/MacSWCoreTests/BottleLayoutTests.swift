@@ -41,6 +41,40 @@ final class BottleLayoutTests: XCTestCase {
         XCTAssertEqual(try fileManager.destinationOfSymbolicLink(atPath: desktop.path), realDesktop.path)
     }
 
+    func testRedirectRollsBackEarlierAccountsOnFailure() throws {
+        let users = prefix.appendingPathComponent("drive_c/users")
+        let first = users.appendingPathComponent("A/Desktop")
+        let second = users.appendingPathComponent("B/Desktop")
+        for desktop in [first, second] {
+            try fileManager.createDirectory(at: desktop.deletingLastPathComponent(), withIntermediateDirectories: true)
+        }
+        try fileManager.createSymbolicLink(atPath: first.path, withDestinationPath: "../old")
+        try Data("keep".utf8).write(to: second)
+        XCTAssertThrowsError(try PrerequisiteService.redirectDesktopFolders(prefix: prefix))
+        XCTAssertEqual(try fileManager.destinationOfSymbolicLink(atPath: first.path), "../old")
+        XCTAssertEqual(try Data(contentsOf: second), Data("keep".utf8))
+    }
+
+    func testRestorePreservesFilesAndContinuesPastConflictingLink() throws {
+        let users = prefix.appendingPathComponent("drive_c/users")
+        let first = users.appendingPathComponent("A/Desktop")
+        let second = users.appendingPathComponent("B/Desktop")
+        for desktop in [first, second] {
+            try fileManager.createDirectory(at: desktop.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try fileManager.createSymbolicLink(atPath: desktop.path, withDestinationPath: "../old")
+        }
+        let redirected = try PrerequisiteService.redirectDesktopFolders(prefix: prefix)
+        try Data("keep".utf8).write(to: first.appendingPathComponent("work.txt"))
+        try fileManager.removeItem(at: second)
+        try fileManager.createSymbolicLink(atPath: second.path, withDestinationPath: "../new")
+        XCTAssertThrowsError(try PrerequisiteService.restoreDesktopFolders(prefix: prefix, to: redirected))
+        XCTAssertEqual(try fileManager.destinationOfSymbolicLink(atPath: first.path), "../old")
+        XCTAssertEqual(try fileManager.destinationOfSymbolicLink(atPath: second.path), "../new")
+        let files = try fileManager.contentsOfDirectory(at: first.deletingLastPathComponent(), includingPropertiesForKeys: nil)
+        let saved = try XCTUnwrap(files.first { $0.lastPathComponent.hasPrefix("Desktop-MacSW-") })
+        XCTAssertEqual(try Data(contentsOf: saved.appendingPathComponent("work.txt")), Data("keep".utf8))
+    }
+
     func testRealDesktopFolderIsLeftAloneOnRestore() throws {
         let existing = prefix.appendingPathComponent("drive_c/users/Public/Desktop")
         try fileManager.createDirectory(at: existing, withIntermediateDirectories: true)

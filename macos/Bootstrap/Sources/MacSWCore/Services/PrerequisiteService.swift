@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import Darwin
 
 public final class PrerequisiteService: @unchecked Sendable {
     public static let shared = PrerequisiteService()
@@ -276,21 +277,27 @@ public final class PrerequisiteService: @unchecked Sendable {
         fileManager: FileManager = .default
     ) throws -> [DesktopRedirection] {
         var redirected: [DesktopRedirection] = []
-        for account in try userAccounts(in: prefix, fileManager: fileManager) {
-            let desktop = account.appendingPathComponent("Desktop")
-            let destination = (try? fileManager.destinationOfSymbolicLink(atPath: desktop.path)) ?? ""
-            if destination.isEmpty {
-                try fileManager.createDirectory(at: desktop, withIntermediateDirectories: true)
-            } else {
-                try fileManager.removeItem(at: desktop)
+        do {
+            for account in try userAccounts(in: prefix, fileManager: fileManager) {
+                let desktop = account.appendingPathComponent("Desktop")
+                let destination = (try? fileManager.destinationOfSymbolicLink(atPath: desktop.path)) ?? ""
+                if !destination.isEmpty { try fileManager.removeItem(at: desktop) }
+                // Record the removed link before mkdir, which can itself fail.
+                redirected.append(DesktopRedirection(
+                    account: account.lastPathComponent,
+                    originalDestination: destination
+                ))
                 try fileManager.createDirectory(at: desktop, withIntermediateDirectories: true)
             }
-            redirected.append(DesktopRedirection(
-                account: account.lastPathComponent,
-                originalDestination: destination
-            ))
+            return redirected
+        } catch let setupError {
+            do {
+                try restoreDesktopFolders(prefix: prefix, to: redirected, fileManager: fileManager)
+            } catch {
+                throw failure("桌面重定向失败：\(setupError.localizedDescription) 回滚失败：\(error.localizedDescription)")
+            }
+            throw setupError
         }
-        return redirected
     }
 
     public static func restoreDesktopFolders(
@@ -298,16 +305,32 @@ public final class PrerequisiteService: @unchecked Sendable {
         to redirected: [DesktopRedirection],
         fileManager: FileManager = .default
     ) throws {
-        for entry in redirected where !entry.originalDestination.isEmpty {
-            let desktop = prefix.appendingPathComponent("drive_c/users")
-                .appendingPathComponent(entry.account)
-                .appendingPathComponent("Desktop")
-            // 已经是符号链接说明此前恢复过，保持不动。
-            let existing = try? fileManager.destinationOfSymbolicLink(atPath: desktop.path)
-            if existing != nil { continue }
-            try? fileManager.removeItem(at: desktop)
-            try? fileManager.createSymbolicLink(atPath: desktop.path, withDestinationPath: entry.originalDestination)
+        var failures: [String] = []
+        for entry in redirected.reversed() where !entry.originalDestination.isEmpty {
+            let account = prefix.appendingPathComponent("drive_c/users").appendingPathComponent(entry.account)
+            let desktop = account.appendingPathComponent("Desktop")
+            do {
+                if let existing = try? fileManager.destinationOfSymbolicLink(atPath: desktop.path) {
+                    guard existing == entry.originalDestination else { throw failure("桌面链接已被更改。") }
+                    continue
+                }
+                // Never recursively delete the temporary desktop. A user may have
+                // saved files there while the installer was running.
+                let saved = account.appendingPathComponent("Desktop-MacSW-\(UUID().uuidString)")
+                let moved = fileManager.fileExists(atPath: desktop.path)
+                if moved { try fileManager.moveItem(at: desktop, to: saved) }
+                do {
+                    try fileManager.createSymbolicLink(atPath: desktop.path, withDestinationPath: entry.originalDestination)
+                } catch {
+                    if moved { try fileManager.moveItem(at: saved, to: desktop) }
+                    throw error
+                }
+                if moved { _ = rmdir(saved.path) } // Only remove an empty directory.
+            } catch {
+                failures.append("\(entry.account)：\(error.localizedDescription)")
+            }
         }
+        if !failures.isEmpty { throw failure(failures.joined(separator: "；")) }
     }
 
     private static func userAccounts(in prefix: URL, fileManager: FileManager) throws -> [URL] {
@@ -316,7 +339,10 @@ public final class PrerequisiteService: @unchecked Sendable {
             includingPropertiesForKeys: [.isDirectoryKey],
             options: [.skipsHiddenFiles]
         ) else { return [] }
-        return accounts.filter { (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true }
+        return accounts.filter {
+            guard let attributes = try? $0.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]) else { return false }
+            return attributes.isDirectory == true && attributes.isSymbolicLink != true
+        }.sorted { $0.lastPathComponent < $1.lastPathComponent }
     }
 
     public func redirectDesktopFolders(prefix: URL) throws -> [DesktopRedirection] {
