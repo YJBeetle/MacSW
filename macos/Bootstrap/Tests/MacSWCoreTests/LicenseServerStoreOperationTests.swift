@@ -67,6 +67,49 @@ final class LicenseServerStoreOperationTests: XCTestCase {
         XCTAssertTrue(ready)
     }
 
+    func testManagedListenerRequiresManagerAndMatchingSocketOwner() {
+        let manager = WineProcess(name: "LMGRD.exe", pid: 12, residentKB: 0, elapsed: "")
+        let server = WineProcess(name: "wineserver", pid: 34, residentKB: 0, elapsed: "")
+        let processes = [manager, server]
+        XCTAssertTrue(LicenseServerStore.ownsListener("p12\nn127.0.0.1:12345", processes: processes))
+        XCTAssertTrue(LicenseServerStore.ownsListener("p34\nn*:12345", processes: processes))
+        XCTAssertFalse(LicenseServerStore.ownsListener("p34\nn*:12345", processes: [server]))
+        XCTAssertFalse(LicenseServerStore.ownsListener("p56\nn*:12345", processes: processes))
+        XCTAssertFalse(LicenseServerStore.ownsListener("p12\nn192.0.2.1:12345\np56\nn127.0.0.1:12345", processes: processes))
+    }
+
+    func testStopDoesNotKillUnknownListenerOrClaimSuccessOnFailure() async throws {
+        for state in [LicenseServerStore.ListenerState.closed, .unverified] {
+            do {
+                try await LicenseServerStore.stopListener(port: 12345, probe: { state },
+                    terminate: { XCTFail("Unexpected taskkill"); return 0 })
+                XCTAssertEqual(state, .closed)
+            } catch { XCTAssertEqual(state, .unverified) }
+        }
+        for status: Int32 in [0, 1] {
+            var sleeps = 0
+            do {
+                try await LicenseServerStore.stopListener(port: 12345, probe: { .managed },
+                    terminate: { status }, sleep: { sleeps += 1 })
+                XCTFail("A failed command or a persistent listener must not report success")
+            } catch {
+                XCTAssertTrue(error.localizedDescription.contains(status == 0 ? "12345" : "taskkill"))
+                XCTAssertEqual(sleeps, status == 0 ? 10 : 0)
+            }
+        }
+    }
+
+    func testStopConfirmsClosedPortAfterCommand() async throws {
+        var attempts = 0
+        var kills = 0
+        try await LicenseServerStore.stopListener(port: 12345, probe: {
+            attempts += 1
+            return attempts == 3 ? .closed : .managed
+        }, terminate: { kills += 1; return 0 }, sleep: {})
+        XCTAssertEqual(kills, 1)
+        XCTAssertEqual(attempts, 3)
+    }
+
     func testOperationIsClaimedSynchronously() {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("MacSW-license-operation-\(UUID().uuidString)")
         let store = LicenseServerStore(paths: AppPaths(appSupportDirectory: root))
