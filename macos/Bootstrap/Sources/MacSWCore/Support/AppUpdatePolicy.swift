@@ -37,6 +37,25 @@ public enum AppUpdatePolicy {
         return feedURL.replacingOccurrences(of: "appcast.xml", with: "appcast-\(engine.rawValue).xml")
     }
 
+    public enum QuitConfirmation: Equatable {
+        case solidWorks
+        case wineClients
+    }
+
+    // The inventory reports process names, not which windows contain unsaved
+    // work. Only skip confirmation for known background services.
+    private static let backgroundProcesses: Set<String> = [
+        "wineserver", "services.exe", "winedevice.exe", "plugplay.exe", "svchost.exe",
+        "rpcss.exe", "conhost.exe", "lmgrd.exe", "sw_d.exe", "sldworks_fs.exe", "sldprocmon.exe"
+    ]
+
+    public static func quitConfirmation(forUpdate: Bool, processes: [WineProcess]) -> QuitConfirmation? {
+        // Sparkle uses blockingReason and must never offer to terminate SOLIDWORKS.
+        guard !forUpdate else { return nil }
+        if ProcessInventory.isSolidWorksRunning(processes) { return .solidWorks }
+        return processes.contains { !backgroundProcesses.contains($0.name.lowercased()) } ? .wineClients : nil
+    }
+
     public static func blockingReason(maintenance: Bool, processes: [WineProcess]) -> String? {
         if maintenance { return "安装、迁移或服务操作尚未结束，请完成后再安装更新。" }
         if ProcessInventory.isSolidWorksRunning(processes) {

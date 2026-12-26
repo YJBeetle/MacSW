@@ -60,6 +60,25 @@ final class AppUpdatePolicyTests: XCTestCase {
         XCTAssertNil(AppUpdatePolicy.blockingReason(maintenance: false, processes: processes))
     }
 
+    func testNormalQuitConfirmsClientsButOnlyCADConfirmationCanEndCAD() {
+        func process(_ name: String) -> WineProcess {
+            WineProcess(name: name, pid: 1, residentKB: 1, elapsed: "00:01")
+        }
+        let helpers = ["wineserver", "services.exe", "WineDevice.exe", "rpcss.exe",
+                       "lmgrd.exe", "SW_D.exe", "sldworks_fs.exe", "sldProcMon.exe"].map(process)
+        XCTAssertNil(AppUpdatePolicy.quitConfirmation(forUpdate: false, processes: []))
+        XCTAssertNil(AppUpdatePolicy.quitConfirmation(forUpdate: false, processes: helpers))
+        for name in ["notepad.exe", "CMD.EXE", "regedit.exe", "winecfg.exe", "unknown.exe"] {
+            let clients = helpers + [process(name)]
+            XCTAssertEqual(AppUpdatePolicy.quitConfirmation(forUpdate: false, processes: clients), .wineClients, name)
+            XCTAssertNil(AppUpdatePolicy.quitConfirmation(forUpdate: true, processes: clients))
+            let withCAD = clients + [process("sldworks.exe")]
+            XCTAssertEqual(AppUpdatePolicy.quitConfirmation(forUpdate: false, processes: withCAD), .solidWorks)
+            XCTAssertNil(AppUpdatePolicy.quitConfirmation(forUpdate: true, processes: withCAD))
+            XCTAssertNotNil(AppUpdatePolicy.blockingReason(maintenance: false, processes: withCAD))
+        }
+    }
+
     func testEdDSAPublicKeyMustBe32Bytes() {
         XCTAssertTrue(AppUpdatePolicy.validPublicKey(Data(repeating: 1, count: 32).base64EncodedString()))
         for value in ["", "placeholder", Data(repeating: 1, count: 64).base64EncodedString()] {

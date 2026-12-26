@@ -90,21 +90,31 @@ final class AppUpdater: NSObject, ObservableObject, SPUUpdaterDelegate {
                                                                processes: forUpdate ? snapshot : []) {
                     throw NSError(domain: "MacSW.Update", code: 2, userInfo: [NSLocalizedDescriptionKey: reason])
                 }
-                let mainIsRunning = ProcessInventory.isSolidWorksRunning(snapshot)
-                if !forUpdate && mainIsRunning {
+                let confirmation = AppUpdatePolicy.quitConfirmation(forUpdate: forUpdate, processes: snapshot)
+                if let confirmation {
                     let alert = NSAlert()
-                    alert.messageText = "结束 SOLIDWORKS 并退出 MacSW？"
-                    alert.informativeText = "未保存的 SOLIDWORKS 内容会丢失。此容器中的其他程序也会一并结束。"
+                    alert.messageText = confirmation == .solidWorks
+                        ? "结束 SOLIDWORKS 并退出 MacSW？"
+                        : "结束容器中的程序并退出 MacSW？"
+                    alert.informativeText = "退出会结束此容器中的所有程序，未保存的修改可能会丢失。请先保存文件。"
                     alert.alertStyle = .warning
-                    alert.addButton(withTitle: "结束程序并退出")
-                    alert.addButton(withTitle: "取消")
-                    guard alert.runModal() == .alertFirstButtonReturn else {
+                    alert.addButton(withTitle: "取消").keyEquivalent = "\r"
+                    let proceed = alert.addButton(withTitle: "结束程序并退出")
+                    proceed.hasDestructiveAction = true
+                    proceed.keyEquivalent = ""
+                    NSApp.activate(ignoringOtherApps: true)
+                    guard alert.runModal() == .alertSecondButtonReturn else {
                         app.reply(toApplicationShouldTerminate: false)
                         return
                     }
                 }
+                // A Sparkle install may have become pending while the modal was open.
+                guard forUpdate || !installationPending else {
+                    app.reply(toApplicationShouldTerminate: false)
+                    return
+                }
                 try await runtime.stopContainerForAppQuit(forUpdate: forUpdate,
-                                                         allowMainTermination: !forUpdate && mainIsRunning)
+                                                         allowMainTermination: confirmation == .solidWorks)
                 app.reply(toApplicationShouldTerminate: true)
             } catch {
                 let alert = NSAlert()
@@ -114,7 +124,7 @@ final class AppUpdater: NSObject, ObservableObject, SPUUpdaterDelegate {
                     alert.addButton(withTitle: "好")
                 } else {
                     alert.informativeText += "\n\n仅强制退出 MacSW 将直接关闭本应用，未结束的 SOLIDWORKS 或容器进程可能仍在运行。"
-                    alert.addButton(withTitle: "取消")
+                    alert.addButton(withTitle: "取消").keyEquivalent = "\r"
                     let forceQuit = alert.addButton(withTitle: "仅强制退出 MacSW")
                     forceQuit.hasDestructiveAction = true
                     forceQuit.keyEquivalent = ""
