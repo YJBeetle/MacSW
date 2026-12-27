@@ -236,11 +236,11 @@ python3 scripts/diagnostics/verify_caption_hover.py "$WINE_SOURCE" "$WINE_BUILD"
 
 ## 0039：保留 SOLIDWORKS 主状态栏背景
 
-在 Wine 11.23 的隔离 FEX 容器中，用 SOLIDWORKS 2025 SP5 的「背景 → 黑暗」复现。
+在 Wine 11.23 的隔离测试容器中，用 SOLIDWORKS 2025 SP5 的「背景 → 黑暗」复现。
 主框架状态栏为 `msctls_statusbar32`，控件 ID 为 `0xe801`。18 个分区都无边框，
 首分区由应用自绘。主题已打开，跟踪到的 `SetWindowTheme` 调用目标是另一个窗口。
 
-在进程内对同一状态栏采样，原逻辑与补丁逻辑都使用带诊断输出的 comctl32 v6。
+在进程内对同一状态栏采样，原逻辑对照使用 FEX，补丁在 FEX 和 Rosetta 上分别实测。两组均使用带诊断输出的 comctl32 v6。
 颜色为背景空白区的 RGB 值。
 
 | 组合 | SW 处理 WM_ERASEBKGND | WM_PRINTCLIENT 与最终绘制 |
@@ -269,4 +269,5 @@ x86_64-w64-mingw32-gcc -Wall -Werror native/wine_status_background_probe.c "$out
 在加载修复版 comctl32 v6 的测试容器中运行该探针。文件名用于命中应用匹配条件。
 八项用例包括深浅背景、不同控件 ID、有边框分区、显式底色、普通首分区、嵌套刷新和
 拒绝自绘。FEX 无诊断版通过 8/8。真实 SW 取色使用 #64 运行时和隔离加载的诊断 DLL，
-未替换正式 App。Rosetta x86-64 和 FEX ARM64、i386 均完成编译，仍需在成品包验证失焦和回切。
+未替换正式 App。Rosetta x86-64 和 FEX ARM64、i386 均完成编译。两边深色失焦背景均为 #969696，
+FEX 重新激活后恢复 #494949。完整发行包需另行验收。
