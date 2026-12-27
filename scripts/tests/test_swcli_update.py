@@ -82,6 +82,17 @@ class SWCLIUpdateTests(unittest.TestCase):
         self.assertEqual(update.status(self.contents, self.prefix)["installed"], "0.2.2")
         self.assertFalse((self.target / update.WINDOWS_PACKAGE / "schemas/new.json").exists())
 
+    def test_status_before_upgrade_respects_migration_lock(self):
+        import wine_runtime
+        args = ["swcli_update.py", str(self.contents), str(self.prefix), "status"]
+        with patch.object(sys, "argv", args), patch("sys.stdout", new_callable=io.StringIO) as out:
+            with patch.object(wine_runtime, "require_ready", side_effect=AssertionError):
+                self.assertEqual(update.main(), 0)
+            self.assertEqual(json.loads(out.getvalue())["installed"], "0.2.2")
+            with wine_runtime.launch_lock(self.prefix, exclusive=True):
+                with self.assertRaisesRegex(RuntimeError, "升级或启动"):
+                    update.main()
+
     def test_wrong_signature_incompatible_build_and_tampered_wheel(self):
         outer = json.loads(self.envelope())
         outer["signature"] = base64.b64encode(b"\0" * 64).decode()

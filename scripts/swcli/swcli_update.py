@@ -375,6 +375,12 @@ def main():
         macsw_diagnostics(contents, prefix)
     elif args.action in ("client", "probe"):
         run_client(contents, prefix, [args.action, *args.arguments])
+    elif args.action == "status":
+        # Inspect the selected CLI without launching Wine or requiring a
+        # current bottle. Keep migration and runtime swaps mutually exclusive.
+        from wine_runtime import launch_lock
+        with launch_lock(prefix), runtime_lock(prefix):
+            print(json.dumps(status(contents, prefix)))
     elif args.action == "delegate":
         import subprocess
         with runtime_lock(prefix):
