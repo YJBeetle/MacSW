@@ -28,6 +28,8 @@ final class AIConnectionInfoTests: XCTestCase {
         let text = AIConnectionInfo(bundleURL: app, paths: paths).text
         XCTAssertTrue(text.contains("用户级技能目录"))
         XCTAssertTrue(text.contains("references/local-connection.md"))
+        XCTAssertTrue(text.contains("逐字节保留"))
+        XCTAssertTrue(text.contains("仅在文件不存在时创建"))
         XCTAssertFalse(text.contains("daemon start"))
         XCTAssertFalse(text.contains("document open"))
     }

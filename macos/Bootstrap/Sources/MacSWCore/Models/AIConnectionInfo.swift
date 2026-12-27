@@ -38,8 +38,9 @@ public struct AIConnectionInfo: Sendable {
         return """
         请将 MacSW skill 安装到当前 agent 的用户级技能目录，供以后新对话自动发现。
         来源：\(skillDirectory.path)
-        请先阅读 SKILL.md，并复制整个 macsw 文件夹（含 references）。如已有同源技能，请更新它。
-        在已安装技能中创建 references/local-connection.md，记录以下命令前缀。每次在其后加所需的 SWCLI 子命令。
+        请先阅读 SKILL.md，递归复制整个 macsw 文件夹（含 references）。如已有同源技能，请在原目录更新，不要先删除目录。
+        用户的 references/local-connection.md 如已存在，请逐字节保留。仅在文件不存在时创建并记录以下命令前缀。
+        如果已有连接与下方不同，请告知我，保留原配置。使用时在命令前缀后加所需的 SWCLI 子命令。
         \(command)
 
         请确认技能已安装并告知位置。以后处理 SOLIDWORKS、SLDPRT、SLDASM、SLDDRW 或 CAD STEP/STP 文件时使用它。
