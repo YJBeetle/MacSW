@@ -248,6 +248,121 @@ def status(contents, prefix):
         return {"bundled": bundled, "installed": None, "restorable": True, "error": str(error)}
 
 
+@contextmanager
+def inspect_lock(path):
+    """Observe existing leases without initializing a bottle or creating a lock."""
+    if path.parent.is_symlink():
+        raise RuntimeError("Unsafe lock directory")
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        yield
+        return
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise RuntimeError("Invalid lock")
+        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        yield
+    finally:
+        os.close(fd)
+
+
+def container_diagnostics(contents, prefix):
+    import wine_runtime
+
+    result = {"prefix": str(prefix), "runtime": None, "state": "unknown",
+              "client_version": None, "client_state": "unknown"}
+    try:
+        root = wine_runtime.state_root(prefix)
+        with inspect_lock(root / "launch.lock"):
+            state = wine_runtime.status(contents, prefix)
+            result["state"] = state
+            if state not in ("invalid", "interrupted-clean", "recovery", "fresh", "baseline", "unmanaged"):
+                result["runtime"] = wine_runtime.selected_runtime(prefix)
+            try:
+                with inspect_lock(installed_root(prefix).parent / ".swcli-update.lock"):
+                    client = status(contents, prefix)
+                    result["client_version"] = client["installed"]
+                    result["client_state"] = "invalid" if client.get("error") else "ready"
+            except BlockingIOError:
+                result["client_state"] = "busy"
+            except (OSError, ValueError, KeyError, TypeError, RuntimeError, plistlib.InvalidFileException):
+                result["client_state"] = "invalid"
+    except BlockingIOError:
+        # Stop, restore and switch also use an exclusive lease. Only a journal
+        # plus a live lease distinguishes migration from interrupted recovery.
+        result["state"] = "upgrading" if (root / "pending.json").is_file() else "maintenance"
+    except (OSError, ValueError, KeyError, TypeError, RuntimeError, plistlib.InvalidFileException):
+        result["state"] = "invalid"
+    return result
+
+
+def daemon_diagnostics():
+    # Use the sealed native client, including SWCLI's configured TLS transport.
+    # No lifecycle fallback. Never print raw peer errors, host data or paths.
+    result = {"endpoint": None, "state": "unknown", "server_version": None,
+              "host_revision": None, "worker_alive": None, "host_connected": None,
+              "recovery_required": None, "operation_count": None}
+    try:
+        from swcli.daemon.client import DEFAULT_ENDPOINT, call_daemon, parse_endpoint
+
+        endpoint = os.environ.get("SWCLI_ENDPOINT") or DEFAULT_ENDPOINT
+        host, port = parse_endpoint(endpoint)
+        if not re.fullmatch(r"[a-zA-Z0-9_.:%-]+", host):
+            raise ValueError("Invalid endpoint")
+        result["endpoint"] = f"{host}:{port}"
+        response = call_daemon("daemon.capabilities", {}, endpoint=endpoint,
+                               connect_timeout_seconds=2, timeout_seconds=3)
+        if response.get("success") is False:
+            if response.get("error", {}).get("code") == "Starting":
+                result["state"] = "starting"
+            return result
+        data = response["result"]
+        if response.get("success") is not True or not isinstance(data, dict):
+            return result
+        for key in ("worker_alive", "host_connected", "recovery_required"):
+            if isinstance(data.get(key), bool):
+                result[key] = data[key]
+        if all(result[key] is not None for key in ("worker_alive", "host_connected", "recovery_required")):
+            ready = (result["worker_alive"] and result["host_connected"]
+                     and not result["recovery_required"] and isinstance(data.get("host"), dict))
+            result["state"] = "ready" if ready else "degraded"
+        host = data.get("host")
+        revision = None
+        if isinstance(host, dict):
+            revision = host.get("solidworks_revision") or host.get("revision")
+        for key, value in (("server_version", data.get("server_version")), ("host_revision", revision)):
+            if isinstance(value, str) and re.fullmatch(r"[0-9]+(?:[.][0-9]+){1,4}", value):
+                result[key] = value
+        operations = data.get("operations")
+        if isinstance(operations, list) and all(isinstance(op, str) for op in operations):
+            result["operation_count"] = len(operations)
+    except ConnectionRefusedError as error:
+        if getattr(error, "_swcli_transport_phase", None) == "connect":
+            result["state"] = "stopped"
+    except Exception:
+        # TLS, timeout or malformed response cannot prove that a daemon stopped.
+        pass
+    return result
+
+
+def macsw_diagnostics(contents, prefix):
+    try:
+        manifest = read_plist(contents / "Resources/BuildManifest.plist")
+    except (OSError, ValueError, plistlib.InvalidFileException):
+        manifest = {}
+    try:
+        variant = read_plist(contents / "Info.plist").get("MacSWWineVariant", "standard")
+    except (OSError, ValueError, plistlib.InvalidFileException):
+        variant = None
+    result = {"app_version": manifest.get("AppVersion"), "app_build": manifest.get("AppBuild"),
+              "app_variant": variant if variant in ("fex", "rosetta", "standard") else None,
+              "bundled_version": manifest.get("SWCLIVersion"),
+              "container": container_diagnostics(contents, prefix),
+              "daemon": daemon_diagnostics()}
+    print(json.dumps({"success": True, "result": result}))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("contents", type=Path)
@@ -256,7 +371,9 @@ def main():
     parser.add_argument("arguments", nargs=argparse.REMAINDER)
     args = parser.parse_args()
     contents, prefix = args.contents, args.prefix.resolve()
-    if args.action in ("client", "probe"):
+    if args.action == "client" and args.arguments == ["macsw", "status", "--json"]:
+        macsw_diagnostics(contents, prefix)
+    elif args.action in ("client", "probe"):
         run_client(contents, prefix, [args.action, *args.arguments])
     elif args.action == "delegate":
         import subprocess
