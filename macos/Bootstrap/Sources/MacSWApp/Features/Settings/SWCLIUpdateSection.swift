@@ -23,8 +23,9 @@ struct SWCLIUpdateSection: View {
 
     var body: some View {
         Section("SWCLI 独立更新") {
-            if let status {
-                LabeledContent("当前版本", value: status.installed ?? "需要恢复")
+            LabeledContent("当前版本", value: currentVersion)
+                .textSelection(.enabled)
+            if let status, status.installed != status.bundled {
                 LabeledContent("MacSW 内置版本", value: status.bundled)
             }
             HStack {
@@ -50,6 +51,11 @@ struct SWCLIUpdateSection: View {
         }
     }
 
+    private var currentVersion: String {
+        if let status { return status.installed ?? "需要恢复" }
+        return message == nil ? "正在读取…" : "暂时无法读取"
+    }
+
     private func run(_ action: Action, version: String? = nil) {
         guard operation == nil, action == .status || !mutationsBlocked else { return }
         operation = action
@@ -65,7 +71,15 @@ struct SWCLIUpdateSection: View {
                                  contents.path, prefix.path, action.rawValue]
                 if let version { arguments.append(version) }
                 process.arguments = arguments
-                process.environment = WineService.shared.environment(winePrefix: prefix, solidWorks: true)
+                // Local metadata is readable before a Wine upgrade. The helper
+                // takes both locks itself for status and never starts Wine.
+                if action == .status {
+                    process.environment = ProcessInfo.processInfo.environment.filter {
+                        $0.key != "WINEPREFIX" && $0.key != "WINESERVER"
+                    }
+                } else {
+                    process.environment = WineService.shared.environment(winePrefix: prefix, solidWorks: true)
+                }
                 let result = try await WineService.shared.capturePairCancellable(process)
                 guard result.status == 0 else {
                     let error = result.standardError.trimmingCharacters(in: .whitespacesAndNewlines)
