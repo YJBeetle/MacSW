@@ -7,7 +7,7 @@ Same-runtime Rosetta upgrades retain the existing in-place policy.
 import argparse
 import ctypes
 import errno
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import fcntl
 import hashlib
 import json
@@ -408,9 +408,16 @@ def status(contents, prefix):
 
 
 def require_ready(contents, prefix):
-    value = status(contents, prefix)
+    check_launch_state(status(contents, prefix))
+
+
+def check_launch_state(value):
     if value not in ("ready", "fresh", "unmanaged"):
         raise RuntimeError("Wine 容器需要版本确认、升级或重试；请在 MacSW 设置 → 维护中处理，未启动新版 Wine。")
+
+
+class LaunchBusy(RuntimeError):
+    pass
 
 
 @contextmanager
@@ -425,8 +432,32 @@ def launch_lock(prefix, exclusive=False):
         try:
             fcntl.flock(lock, (fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH) | fcntl.LOCK_NB)
         except BlockingIOError as error:
-            raise RuntimeError("Wine 容器升级或启动正在执行，请稍后重试。") from error
+            raise LaunchBusy("Wine 容器升级或启动正在执行，请稍后重试。") from error
         yield root
+
+
+def daemon_preflight(contents, prefix):
+    """Return the selected engine or a lifecycle error before any host launch."""
+    state, engine = "invalid", None
+    try:
+        with launch_lock(prefix) if managed(prefix) else nullcontext():
+            state = status(contents, prefix)
+            engine = selected_runtime(prefix)
+            check_launch_state(state)
+    except (RuntimeError, OSError, ValueError, KeyError, TypeError) as error:
+        if isinstance(error, LaunchBusy):
+            state = "upgrading" if (state_root(prefix) / "pending.json").is_file() else "maintenance"
+        print(str(error), file=sys.stderr)
+        print(json.dumps({
+            "success": False,
+            "error": {"code": "MacSWRuntimeNotReady", "message": str(error)},
+            "runtime": engine, "runtime_state": state,
+            "maintenance": "MacSW 设置 → 维护",
+            "launch_attempted": False, "outcome_unknown": False,
+        }))
+        return 1
+    print(engine)
+    return 0
 
 
 def launch(contents, prefix, arguments):
@@ -1518,7 +1549,7 @@ def shutdown(contents, prefix):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("check", "baseline", "upgrade", "recover", "rollback",
+    parser.add_argument("command", choices=("check", "daemon-preflight", "baseline", "upgrade", "recover", "rollback",
                                            "stop", "launch", "selected-runtime", "switch-fex", "switch-rosetta",
                                            "reset-after-removal", "begin-fex-install", "prepare-fex-install",
                                            "finish-fex-install"))
@@ -1529,6 +1560,8 @@ def main():
         parser.error("unexpected arguments: " + " ".join(command))
     contents, prefix = args.contents.absolute(), args.prefix.absolute()
     try:
+        if args.command == "daemon-preflight":
+            return daemon_preflight(contents, prefix)
         if args.command == "check":
             require_ready(contents, prefix)
         elif args.command == "baseline":

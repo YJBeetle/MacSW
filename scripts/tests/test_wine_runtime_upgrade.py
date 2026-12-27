@@ -1,9 +1,13 @@
 import hashlib
+import json
+import os
+import sys
 import importlib.util
 from pathlib import Path
 import plistlib
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -62,6 +66,52 @@ class WineUpgradeTests(unittest.TestCase):
     def assert_no_backups(self):
         self.assertFalse((self.state / "apps").exists())
         self.assertFalse((self.state / "backups").exists())
+
+    def test_daemon_launcher_preserves_preflight_json(self):
+        self.baseline()
+        resources = self.new / "Resources/SWCLI"
+        tools = resources / "bin"
+        tools.mkdir(parents=True)
+        for name in ("swcli-daemon-utils", "wine_runtime.py", "swcli_runtime.py", "swcli_update.py"):
+            shutil.copy2(PROJECT / "scripts/swcli" / name, tools / name)
+        python = resources / "runtime/PythonNative/bin/python3"
+        python.parent.mkdir(parents=True)
+        python.symlink_to(sys.executable)
+        (tools / "swcli-path").symlink_to("/usr/bin/false")
+        env = dict(os.environ, MACSW_WINEPREFIX=str(self.prefix))
+        env.pop("MACSW_SWCLI_LOCKED", None)
+
+        def check(state, engine, action="start"):
+            result = subprocess.run([tools / "swcli-daemon-utils", action, "--visible", "--json"],
+                                    env=env, capture_output=True, text=True, timeout=15)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertTrue(result.stdout, result.stderr)
+            data = json.loads(result.stdout)
+            self.assertIs(data["success"], False)
+            self.assertEqual(data["error"]["code"], "MacSWRuntimeNotReady")
+            self.assertIn(data["error"]["message"], result.stderr)
+            self.assertEqual(data["runtime_state"], state)
+            self.assertEqual(data["runtime"], engine)
+            self.assertIn("维护", data["maintenance"])
+            self.assertIs(data["outcome_unknown"], False)
+            self.assertIs(data["launch_attempted"], False)
+
+        check("upgrade", "rosetta")
+        with RUNTIME.launch_lock(self.prefix, exclusive=True):
+            check("maintenance", None)
+            (self.state / "pending.json").write_text("{}")
+            check("upgrading", None)
+            (self.state / "pending.json").unlink()
+        RUNTIME.write_json(self.state / "receipt.json", dict(self.old, format=3, runtime="fex"))
+        check("upgrade", "fex", "restart")
+        (self.state / "pending.json").write_text("{}")
+        check("recovery", "fex")
+        (self.state / "pending.json").unlink()
+        RUNTIME.write_json(self.state / "receipt.json", self.old)
+        ready = subprocess.run([sys.executable, tools / "wine_runtime.py", "daemon-preflight",
+                                "--contents", self.contents, "--prefix", self.prefix],
+                               capture_output=True, text=True, check=True)
+        self.assertEqual(ready.stdout.strip(), "rosetta")
 
     def test_baseline_only_records_metadata(self):
         self.baseline()

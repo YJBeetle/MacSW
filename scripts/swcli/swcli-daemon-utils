@@ -59,8 +59,10 @@ export SWCLI_HOST_PLATFORM="macos-wine"
 export PYTHONDONTWRITEBYTECODE=1
 
 require_windows_runtime() {
-    "${NATIVE_PYTHON}" -I -B "${SWCLI_RESOURCES}/bin/wine_runtime.py" check \
-        --contents "${CONTENTS_DIR}" --prefix "${WINEPREFIX}" >&2 || exit $?
+    if [ "$selection" != daemon-preflight ]; then
+        "${NATIVE_PYTHON}" -I -B "${SWCLI_RESOURCES}/bin/wine_runtime.py" check \
+            --contents "${CONTENTS_DIR}" --prefix "${WINEPREFIX}" >&2 || exit $?
+    fi
     "${NATIVE_PYTHON}" -I -B "${SWCLI_RESOURCES}/bin/swcli_runtime.py" \
         --contents "${CONTENTS_DIR}" --prefix "${WINEPREFIX}" >&2 || exit $?
     if [ ! -f "${PYTHON_UNIX}" ] || [ ! -f "${PYTHONW_UNIX}" ]; then
@@ -124,8 +126,20 @@ case "${action}" in
 esac
 # Choose only after entering the SWCLI lease. wine_runtime.py checks the
 # selection again under the launch lock before spawning a Windows process.
-engine="$("${NATIVE_PYTHON}" -I -B "${SWCLI_RESOURCES}/bin/wine_runtime.py" selected-runtime \
-    --contents "${CONTENTS_DIR}" --prefix "${WINEPREFIX}")"
+selection=selected-runtime
+if [ "${action}" = start ] || [ "${action}" = restart ]; then
+    for arg in "$@"; do
+        if [ "$arg" = --json ]; then selection=daemon-preflight; break; fi
+    done
+fi
+# Only a failed preflight can attest that no launch was attempted. After
+# spawning Wine leave the manager's unknown-outcome handling untouched.
+engine="$("${NATIVE_PYTHON}" -I -B "${SWCLI_RESOURCES}/bin/wine_runtime.py" "${selection}" \
+    --contents "${CONTENTS_DIR}" --prefix "${WINEPREFIX}")" || {
+    result=$?
+    if [ "$selection" = daemon-preflight ]; then printf '%s\n' "$engine"; fi
+    exit "$result"
+}
 case "$engine" in
     rosetta)
         WINE_ROOT="${CONTENTS_DIR}/Frameworks/wine"
