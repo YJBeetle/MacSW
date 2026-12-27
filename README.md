@@ -39,7 +39,7 @@ New installations and repairs disable SOLIDWORKS Resource Monitor by default to 
 
 Public release ZIPs carry Developer ID signatures and Apple notarization. The
 `MacSW-macOS-App` Actions artifact is an intermediate build for testing.
-MacSW 0.4.0 pins SWCLI 0.5.0. SOLIDWORKS 2025 SP5.0 installation and selected
+MacSW 0.4.0 pins SWCLI 0.6.0. SOLIDWORKS 2025 SP5.0 installation and selected
 workflows have been tested. Check your own add-ins and documents before switching editions.
 Successful installation, startup, and complete automation tests are separate
 results. See the [compatibility reports](docs/compatibility.md) and
