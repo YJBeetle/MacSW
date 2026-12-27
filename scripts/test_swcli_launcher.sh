@@ -80,14 +80,19 @@ if [[ "${1:-}" == */swcli_runtime.py ]]; then
     exit "${SWCLI_TEST_SYNC_STATUS:-0}"
 fi
 if [[ "${1:-}" == */wine_runtime.py ]]; then
-    if [[ "${2:-}" == "selected-runtime" ]]; then
+    if [[ "${2:-}" == daemon-preflight && "${SWCLI_TEST_WINE_STATUS:-0}" != 0 ]]; then
+        echo '{"success":false,"launch_attempted":false,"outcome_unknown":false}'
+        exit 1
+    fi
+    if [[ "${2:-}" == "selected-runtime" || "${2:-}" == daemon-preflight ]]; then
         echo "${SWCLI_TEST_ENGINE:-rosetta}"
         exit 0
     fi
     if [[ "${2:-}" == "check" ]]; then
         exit "${SWCLI_TEST_WINE_STATUS:-0}"
     fi
-    while [[ "${1:-}" != "--" ]]; do shift; done
+    while [[ $# -gt 0 && "$1" != "--" ]]; do shift; done
+    [[ $# -gt 1 ]] || exit 2
     shift
     exec "$@"
 fi
@@ -133,6 +138,11 @@ if SWCLI_TEST_WINE_STATUS=1 "${UTILS}" doctor --json; then
 fi
 test ! -s "${LOG_FILE}"
 : > "${LOG_FILE}"
+if STATUS_OUTPUT="$(SWCLI_TEST_WINE_STATUS=1 "${UTILS}" start --json)"; then
+    echo 'utils ignored daemon preflight failure' >&2; exit 1
+fi
+test "${STATUS_OUTPUT}" = '{"success":false,"launch_attempted":false,"outcome_unknown":false}'
+test ! -s "${LOG_FILE}"
 if SWCLI_TEST_SYNC_STATUS=1 "${UTILS}" start --json; then
     echo 'utils ignored runtime synchronization failure' >&2; exit 1
 fi
