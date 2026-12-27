@@ -233,3 +233,40 @@ python3 scripts/diagnostics/verify_caption_hover.py "$WINE_SOURCE" "$WINE_BUILD"
 它比较 96 至 288 DPI 下 288 组普通与悬停渐变参数，覆盖禁用、按下、失焦和还原按钮。
 另检查跨按钮移动、离开、跟踪失败、绘图上下文不可用和已有悬停通知的保留。
 消息是否由真实 SOLIDWORKS 窗口转交给 Wine、实际像素和鼠标命中区域仍需实机检查。
+
+## 0039：保留 SOLIDWORKS 主状态栏背景
+
+在 Wine 11.23 的隔离 FEX 容器中，用 SOLIDWORKS 2025 SP5 的「背景 → 黑暗」复现。
+主框架状态栏为 `msctls_statusbar32`，控件 ID 为 `0xe801`。18 个分区都无边框，
+首分区由应用自绘。主题已打开，跟踪到的 `SetWindowTheme` 调用目标是另一个窗口。
+
+在进程内对同一状态栏采样，原逻辑与补丁逻辑都使用带诊断输出的 comctl32 v6。
+颜色为背景空白区的 RGB 值。
+
+| 组合 | SW 处理 WM_ERASEBKGND | WM_PRINTCLIENT 与最终绘制 |
+| --- | --- | --- |
+| 原逻辑，深色 | #494949 | #F5F5F5 |
+| 0039，深色 | #494949 | #494949 |
+| 0039，亮色 | #F7F7F7 | #F7F7F7 |
+
+原逻辑的 STATUSBAR_Refresh 会再次铺满背景。0039 在默认背景、非简单模式、
+多分区且全部无边框、首分区自绘的 SLDWORKS.exe 主状态栏上，优先让窗口子类向
+目标 DC 绘制背景。保存和恢复 DC，防止嵌套刷新再次分派，处理失败时沿用原绘制路径。
+分区内容与右侧手柄照常绘制，不改全局主题或颜色。此兼容处理不推断 Windows 上
+所有公共控件都遵循这一绘制顺序。
+
+### 独立回归
+
+在仓库根目录构建，使用独立空目录，禁止覆盖已安装的同名主程序。
+
+```sh
+out=$(mktemp -d)
+x86_64-w64-mingw32-windres -I native native/wine_theme_probe.rc "$out/probe.o"
+x86_64-w64-mingw32-gcc -Wall -Werror native/wine_status_background_probe.c "$out/probe.o" \
+  -o "$out/SLDWORKS.exe" -lcomctl32 -lgdi32
+```
+
+在加载修复版 comctl32 v6 的测试容器中运行该探针。文件名用于命中应用匹配条件。
+八项用例包括深浅背景、不同控件 ID、有边框分区、显式底色、普通首分区、嵌套刷新和
+拒绝自绘。FEX 无诊断版通过 8/8。真实 SW 取色使用 #64 运行时和隔离加载的诊断 DLL，
+未替换正式 App。Rosetta x86-64 和 FEX ARM64、i386 均完成编译，仍需在成品包验证失焦和回切。

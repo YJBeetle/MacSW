@@ -1,0 +1,70 @@
+--- a/dlls/comctl32/status.c
++++ b/dlls/comctl32/status.c
+@@ -72,6 +72,7 @@
+     INT               horizontalBorder;
+     INT               verticalBorder;
+     INT               horizontalGap;
++    BOOL              macsw_erasing;
+ } STATUS_INFO;
+
+ /*
+@@ -239,6 +240,27 @@
+         DeleteObject (brush);
+ }
+
++/* The SOLIDWORKS frame subclass draws the theme- and activation-dependent
++ * background itself. Ask it to paint into the actual target DC, including
++ * WM_PRINTCLIENT, before drawing the owner-drawn panes. */
++static BOOL macsw_frame_status(const STATUS_INFO *info)
++{
++    WCHAR path[MAX_PATH], *name;
++    DWORD len;
++    UINT i;
++
++    if (info->macsw_erasing || info->simple || info->clrBk != CLR_DEFAULT || info->numParts < 2 ||
++        !(info->parts[0].style & SBT_OWNERDRAW) ||
++        GetWindowLongPtrW(info->Self, GWLP_ID) != 0xe801) return FALSE;
++    for (i = 0; i < info->numParts; ++i)
++        if (!(info->parts[i].style & SBT_NOBORDERS)) return FALSE;
++
++    len = GetModuleFileNameW(NULL, path, ARRAY_SIZE(path));
++    if (!len || len >= ARRAY_SIZE(path)) return FALSE;
++    name = wcsrchr(path, '\\');
++    return !lstrcmpiW(name ? name + 1 : path, L"SLDWORKS.exe");
++}
++
+ static LRESULT
+ STATUSBAR_Refresh (STATUS_INFO *infoPtr, HDC hdc)
+ {
+@@ -252,8 +274,22 @@
+     STATUSBAR_SetPartBounds(infoPtr);
+
+     GetClientRect (infoPtr->Self, &rect);
+-    STATUSBAR_DrawBackground (infoPtr, hdc, &rect);
++    if (macsw_frame_status(infoPtr))
++    {
++        HWND hwnd = infoPtr->Self;
++        int saved = SaveDC(hdc);
++        BOOL painted;
+
++        infoPtr->macsw_erasing = TRUE;
++        painted = saved && SendMessageW(hwnd, WM_ERASEBKGND, (WPARAM)hdc, 0);
++
++        if (saved) RestoreDC(hdc, saved);
++        if ((STATUS_INFO *)GetWindowLongPtrW(hwnd, 0) != infoPtr) return 0;
++        infoPtr->macsw_erasing = FALSE;
++        if (!painted) STATUSBAR_DrawBackground (infoPtr, hdc, &rect);
++    }
++    else STATUSBAR_DrawBackground (infoPtr, hdc, &rect);
++
+     hOldFont = SelectObject (hdc, infoPtr->hFont ? infoPtr->hFont : infoPtr->hDefaultFont);
+
+     if (infoPtr->simple) {
+@@ -874,6 +910,7 @@
+
+     infoPtr->Self = hwnd;
+     infoPtr->Notify = lpCreate->hwndParent;
++    infoPtr->macsw_erasing = FALSE;
+     infoPtr->numParts = 1;
+     infoPtr->parts = 0;
+     infoPtr->simple = FALSE;
