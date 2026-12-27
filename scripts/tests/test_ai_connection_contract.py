@@ -2,7 +2,11 @@
 
 from pathlib import Path
 import re
+import shutil
+import tempfile
 import unittest
+
+from scripts import macsw_skill
 
 PROJECT = Path(__file__).resolve().parents[2]
 SOURCES = PROJECT / "macos/Bootstrap/Sources"
@@ -76,13 +80,51 @@ class AIConnectionContractTests(unittest.TestCase):
         package = (PROJECT / "scripts/package_app.sh").read_text()
         verify = (PROJECT / "scripts/verify_app.sh").read_text()
         self.assertIn('"skills/macsw"', info)
-        self.assertIn('"${WORKSPACE_ROOT}/resources/skills/macsw" "${RESOURCES_DIR}/SWCLI/skills/"', package)
-        self.assertIn('"${SWCLI_DIR}/skills/macsw"', verify)
-        for document in ("SKILL.md", "references/solidworks-api.md"):
-            self.assertTrue((PROJECT / "resources/skills/macsw" / document).is_file())
-            self.assertIn('cmp "${WORKSPACE_ROOT}/resources/skills/macsw/' + document + '"', verify)
-        self.assertIn('"${SWCLI_NATIVE_SITE_PACKAGES}/swcli/skills/swcli/references/usage.md"', package)
-        self.assertIn('"${MACSW_SKILL}/references/usage.md"', verify)
+        self.assertIn('scripts/macsw_skill.py"', package)
+        self.assertIn('"${SWCLI_NATIVE_SITE_PACKAGES}/swcli/skills/swcli"', package)
+        self.assertIn('scripts/macsw_skill.py" --verify', verify)
+        self.assertLess(verify.index("scripts/macsw_skill.py"), verify.index("standalone FEX payload"))
+        self.assertEqual(verify.count("    verify_mcp\n") + verify.count("\nverify_mcp\n"), 2)
+
+    def test_recursive_guides_and_local_connection_survive_overlay(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            shared = root / "shared"
+            shutil.copytree(PROJECT / "Dependencies/SWCLI/src/swcli/skills/swcli", shared)
+            extra = shared / "workflows/parts/new.md"
+            extra.parent.mkdir(parents=True)
+            extra.write_text("[SDK](../../references/sdk.md#ordered-batches)")
+            bundle, installed = root / "bundle", root / "installed"
+            macsw_skill.compose(shared, bundle)
+            macsw_skill.compose(shared, bundle, verify=True)
+            for name in ("SKILL.md", "references/solidworks-api.md"):
+                self.assertEqual((bundle / name).read_bytes(), (macsw_skill.PLATFORM / name).read_bytes())
+            for name in ("sdk", "remote-files", "modeling-rules", "assembly-mates", "assembly-targets"):
+                ref = f"references/{name}.md"
+                self.assertEqual((bundle / ref).read_bytes(), (shared / ref).read_bytes())
+            self.assertTrue((bundle / "workflows/parts/new.md").exists())
+            connection = installed / macsw_skill.LOCAL
+            connection.parent.mkdir(parents=True)
+            connection.write_bytes(b"keep custom endpoint\r\n")
+            shutil.copytree(bundle, installed, dirs_exist_ok=True)
+            macsw_skill.check_links(installed)
+            self.assertEqual(connection.read_bytes(), b"keep custom endpoint\r\n")
+            (bundle / "references/sdk.md").unlink()
+            with self.assertRaisesRegex(ValueError, "Broken skill link"):
+                macsw_skill.check_links(bundle)
+            with self.assertRaisesRegex(ValueError, "inventory"):
+                macsw_skill.compose(shared, bundle, verify=True)
+
+    def test_skill_rejects_stale_anchor_and_packaged_connection(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "references").mkdir()
+            (root / "references/bad.md").write_text("[bad](#missing)")
+            with self.assertRaisesRegex(ValueError, "anchor"):
+                macsw_skill.check_links(root)
+            (root / macsw_skill.LOCAL).write_text("private")
+            with self.assertRaisesRegex(ValueError, "connection"):
+                macsw_skill.sources(root)
 
 
 if __name__ == "__main__":

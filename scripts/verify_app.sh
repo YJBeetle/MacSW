@@ -10,8 +10,11 @@ fi
 APP_DIR="${1:-${MACSW_APP_OUTPUT:-${OUTPUT_ROOT}/MacSW.app}}"
 CONTENTS_DIR="${APP_DIR}/Contents"
 verify_mcp() {
+    local cli="${CONTENTS_DIR}/Resources/SWCLI"
+    python3 -B "${WORKSPACE_ROOT}/scripts/macsw_skill.py" --verify \
+        "${cli}/runtime/PythonNative/lib/python3.11/site-packages/swcli/skills/swcli" "${cli}/skills/macsw"
     "${CONTENTS_DIR}/Resources/SWCLI/runtime/PythonNative/bin/python3" -I -B \
-        "${WORKSPACE_ROOT}/scripts/ci/verify-packaged-mcp.py" "${CONTENTS_DIR}/MacOS/swcli"
+        "${WORKSPACE_ROOT}/scripts/ci/verify-packaged-mcp.py" "${CONTENTS_DIR}/MacOS/swcli" "${SWCLI_VERSION}"
 }
 if [[ "$(/usr/libexec/PlistBuddy -c 'Print :MacSWWineVariant' "${CONTENTS_DIR}/Info.plist" 2>/dev/null || true)" == fex ]]; then
     python3 -B "${WORKSPACE_ROOT}/scripts/sign_app.py" check-payload --app "${APP_DIR}"
@@ -101,14 +104,6 @@ cmp "${WORKSPACE_ROOT}/Dependencies/SWCLI/src/swcli/skills/swcli/SKILL.md" \
     "${SWCLI_NATIVE_RUNTIME}/lib/python3.11/site-packages/swcli/skills/swcli/SKILL.md"
 cmp "${WORKSPACE_ROOT}/Dependencies/SWCLI/src/swcli/skills/swcli/references/usage.md" \
     "${SWCLI_NATIVE_RUNTIME}/lib/python3.11/site-packages/swcli/skills/swcli/references/usage.md"
-MACSW_SKILL="${SWCLI_DIR}/skills/macsw"
-cmp "${WORKSPACE_ROOT}/resources/skills/macsw/SKILL.md" "${MACSW_SKILL}/SKILL.md"
-cmp "${WORKSPACE_ROOT}/resources/skills/macsw/references/solidworks-api.md" \
-    "${MACSW_SKILL}/references/solidworks-api.md"
-cmp "${SWCLI_NATIVE_RUNTIME}/lib/python3.11/site-packages/swcli/skills/swcli/references/usage.md" \
-    "${MACSW_SKILL}/references/usage.md"
-cmp "${SWCLI_NATIVE_RUNTIME}/lib/python3.11/site-packages/swcli/skills/swcli/references/mcp.md" \
-    "${MACSW_SKILL}/references/mcp.md"
 test -f "${SWCLI_RUNTIME}/Lib/site-packages/jsonschema/__init__.py"
 test -f "${SWCLI_RUNTIME}/Lib/site-packages/rpds/rpds.cp311-win_amd64.pyd"
 test "$(shasum -a 256 "${SWCLI_DIR}/wheels.tsv" | awk '{print $1}')" = "$(shasum -a 256 "${SWCLI_WHEEL_MANIFEST}" | awk '{print $1}')"

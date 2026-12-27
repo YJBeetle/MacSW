@@ -193,11 +193,8 @@ cp -p "${WORKSPACE_ROOT}/scripts/swcli/swcli-daemon-utils" "${RESOURCES_DIR}/SWC
 chmod +x "${RESOURCES_DIR}/SWCLI/bin/swcli-daemon-utils"
 cp -p "${WORKSPACE_ROOT}/scripts/swcli/open_document.py" "${RESOURCES_DIR}/SWCLI/bin/open_document.py"
 mkdir -p "${RESOURCES_DIR}/SWCLI/skills"
-cp -R "${WORKSPACE_ROOT}/resources/skills/macsw" "${RESOURCES_DIR}/SWCLI/skills/"
-cp -p "${SWCLI_NATIVE_SITE_PACKAGES}/swcli/skills/swcli/references/usage.md" \
-    "${RESOURCES_DIR}/SWCLI/skills/macsw/references/usage.md"
-cp -p "${SWCLI_NATIVE_SITE_PACKAGES}/swcli/skills/swcli/references/mcp.md" \
-    "${RESOURCES_DIR}/SWCLI/skills/macsw/references/mcp.md"
+python3 -B "${WORKSPACE_ROOT}/scripts/macsw_skill.py" \
+    "${SWCLI_NATIVE_SITE_PACKAGES}/swcli/skills/swcli" "${RESOURCES_DIR}/SWCLI/skills/macsw"
 chmod +x "${RESOURCES_DIR}/SWCLI/bin/swcli-path"
 "${SWCLI_NATIVE_RUNTIME}/bin/python3" -I -B "${SWCLI_RUNTIME_SYNC}" \
     --contents "${CONTENTS_DIR}" --build-manifest \

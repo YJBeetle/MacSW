@@ -30,3 +30,9 @@ A launcher error `MacSWRuntimeNotReady` with `launch_attempted=false` and `outco
 After a timeout, lost connection or partial write, preserve the error, request identifier if available and last confirmed document state. Wait for outstanding work to settle. Recheck the same endpoint and host PID, list documents and inspect the intended document, configuration and affected features. Reacquire stale handles and leases. Resume only confirmed missing work. If the result remains uncertain, stop and report it before saving, closing, restarting or replaying commands.
 
 For a confirmed coverage gap, use the [official API workflow](solidworks-api.md) only within the authorized scope. For direct COM access under Wine, attach to the running instance in the same prefix and runtime. Match SOLIDWORKS `GetProcessID()` to `result.host.process_id` using Windows PIDs, then match the SWCLI document ID to the intended path, type and configuration. If identity is ambiguous, stop. Serialize edits with other clients and verify the resulting document state. Never use COM to bypass a lease, permission error or unresolved write.
+
+## Check an assembly after opening
+
+Neither `ok` nor `open_mode.matches_request` proves all references loaded. Decode `api_errors` and `api_warnings` separately. Bit 2 in errors means file not found, while bit 2 in warnings means read-only. If both are set, report both. Check component references and their resolved paths in the same Wine prefix. Document-list differences, Git LFS pointers or hashes alone cannot identify a disconnected instance. After repair, reopen a read-only copy with its references and verify again.
+
+The native Windows `--attach-pid` option does not apply to MacSW.
