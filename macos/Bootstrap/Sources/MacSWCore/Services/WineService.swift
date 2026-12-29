@@ -395,9 +395,10 @@ public final class WineService: @unchecked Sendable {
         }
     }
 
-    public func requestSolidWorksQuit(prefix: URL) async throws -> Int32 {
-        try await runCancellable(
-            makeProcess(arguments: Self.taskkillArguments(force: false), prefix: prefix),
+    public func requestSolidWorksQuit(prefix: URL, windowsPID: UInt32? = nil) async throws -> Int32 {
+        let arguments = windowsPID.map { ["taskkill", "/pid", String($0)] } ?? Self.taskkillArguments(force: false)
+        return try await runCancellable(
+            makeProcess(arguments: arguments, prefix: prefix),
             log: logDirectory(prefix.path).appendingPathComponent("solidworks-stop.log")
         )
     }

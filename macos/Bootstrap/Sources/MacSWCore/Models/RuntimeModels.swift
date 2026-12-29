@@ -8,6 +8,7 @@ public enum SolidWorksRuntimeState: Equatable, Sendable {
     case starting
     case running
     case stopping
+    case quitFailed(String)
     case failed(String)
 }
 
@@ -27,7 +28,7 @@ public extension SolidWorksRuntimeState {
         let settled: SolidWorksRuntimeState = installed ? .stopped : .unavailable
         switch self {
         case .starting: return running ? .running : self
-        case .stopping: return running ? self : settled
+        case .stopping, .quitFailed: return running ? self : settled
         case .failed: return running ? .running : self
         default: return running ? .running : settled
         }
