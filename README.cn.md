@@ -30,7 +30,7 @@ MacSW 是独立项目，与 Dassault Systèmes 或 SOLIDWORKS 没有关联，也
 - 为 App、安装容器和安装过程预留磁盘空间；重装前备份容器里的文件。
 
 正式发行 ZIP 经过 Developer ID 签名和 Apple 公证。GitHub Actions 的 `MacSW-macOS-App` 是开发测试用的中间产物。
-MacSW 0.4.0 内置 SWCLI 0.6.0。SOLIDWORKS 2025 SP5.0 的安装、主窗口和部分交互已有实机验证。
+MacSW 0.4.0 内置 SWCLI 0.6.1。SOLIDWORKS 2025 SP5.0 的安装、主窗口和部分交互已有实机验证。
 切换前请先验证自己的插件与常用文档。
 安装成功、启动成功和完整自动化测试通过是不同的验证结果；详情分别见
 [兼容性报告](docs/compatibility.md)和[真实运行 CI](docs/runtime-ci.md)。

@@ -11,7 +11,7 @@
 
 ## v0.4.0 首次拆包
 
-- [x] 两份独立包的 SWCLI 依赖锁定至 0.6.0，已通过本地回归和主线轻量检查。
+- [x] 两份独立包的 SWCLI 依赖锁定至 0.6.1。
 
 - [x] 接入两个 Sparkle 更新地址、独立包手动发布检查和双向容器迁移。见[发行顺序](direct-distribution.md#独立包发行顺序)。
 - [x] 固定 [v0.3.3](https://github.com/YJBeetle/MacSW/releases/tag/v0.3.3) 和公开更新文件摘要，核验过渡包地址、大小和两个渠道的构建号。
