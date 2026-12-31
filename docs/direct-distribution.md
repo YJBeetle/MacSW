@@ -370,6 +370,20 @@ SOLIDWORKS。两轮都检查进程加载的模块、样件打开、建模、保�
 若标签或 Release 已存在，先核对其归属和状态，不要移动标签或覆盖附件。
 
 
+### 签名前首个检查未分配到 runner
+
+候选构建必须是首次运行。若首个轻量检查因 GitHub 无法分配 hosted runner 而取消，可以使用原始构建 URL 中的数字 ID 检查。只在已获授权的候选上执行第二条命令。
+
+```sh
+python3 scripts/ci/preview_build_recovery.py "$BUILD_RUN_ID"
+python3 scripts/ci/preview_build_recovery.py "$BUILD_RUN_ID" --apply
+```
+
+- 标准预览使用 `include_wine_fex=true`、`signed_preview_build=true`，其余输入保持默认。工作流会标记为 `MacSW standalone preview build v1`。未标记的旧构建只能诊断。
+- 轻量检查必须没有 runner 和执行步骤，其余四项必须全部跳过。只接受 GitHub 明确记录的容量错误。已有成功、排队、运行中或更新的同提交手动构建，已有签名请求，或者 master 已变化时，脚本拒绝派发。
+- 使用一个调度端，每 16 分钟最多检查一次。执行后使用新的构建 ID 跟进签名。不要点击 Re-run，也不要对同一旧 ID 反复提交。脚本在本地 Git 公共目录写入 `macsw-preview-replacement-<ID>`，即使请求超时也保留。遇到网络错误先检查远端是否已收到请求。
+- 若已有任何构建步骤执行，或签名阶段已开始，停止此流程。签后检查按下节处理。
+
 ### 独立包签后检查未分配到 runner
 
 先使用本地已登录的 GitHub CLI 检查原签名预览。传入 Actions 地址中 `/runs/` 后的数字，不能传构建 ID 或界面上的序号。

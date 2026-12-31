@@ -1,5 +1,18 @@
 name: Build & Package MacSW.app
 
+# GitHub's run record does not reliably include dispatch inputs before a
+# runner starts. Mark only the standard deferred, hardware-first candidate.
+run-name: >-
+  ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master' &&
+      inputs.include_wine_fex && inputs.signed_preview_build &&
+      !inputs.full_swcli_tests && !inputs.verify_solidworks && !inputs.force_fresh_install &&
+      inputs.runtime_stage == 'full' && inputs.runtime_profile == 'visible-smoke' &&
+      inputs.diagnostic_test_set == 'all' && !inputs.diagnostic_visible &&
+      inputs.runtime_renderer == 'auto' && inputs.language == 'chinese-simplified' &&
+      inputs.media_path == 'Share/Software/DS.SolidWorks.2025.SP5.0.Premium-SSQ/SolidWorks.2025.SP5.0.Premium.DVD.iso' &&
+      inputs.assets_path == 'Share/Software/DS.SolidWorks.2025.SP5.0.Premium-SSQ/crack' &&
+      'MacSW standalone preview build v1' || '' }}
+
 on:
   workflow_dispatch:
     inputs:
