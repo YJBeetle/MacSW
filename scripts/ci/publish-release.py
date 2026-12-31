@@ -26,7 +26,7 @@ spec = importlib.util.spec_from_file_location('signing_input', PROJECT / 'script
 signing = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(signing)
 import distribution_channel as channels
-from ci import split_policy
+from ci import preview_recovery, split_policy
 REPOSITORY = signing.REPOSITORY
 ROOT = f'repos/{REPOSITORY}'
 NAMESPACE = '{http://www.andymatuschak.org/xml-namespaces/sparkle}'
@@ -643,6 +643,15 @@ def bridge_feed(values, sha):
     return data
 
 
+def check_preview_attempt(build, record, split):
+    if split and record.get('run_attempt', 0) > 1:
+        signing.require_original_preview_build(build)
+        if preview_recovery.verify(record):
+            raise RuntimeError('Standalone recovery still has missing checks')
+    else:
+        signing.require_promotable_preview(build, record.get('run_attempt'))
+
+
 def publish(signing_run_id, output, *, prepare_preview=False, preview_check_run_id=''):
     preview = prepare_preview or bool(preview_check_run_id)
     if preview and (os.environ.get('GITHUB_EVENT_NAME') != 'workflow_dispatch'
@@ -732,7 +741,7 @@ def publish(signing_run_id, output, *, prepare_preview=False, preview_check_run_
     if original['id'] != provenance['artifact_id'] or original['digest'] != provenance['artifact_digest']:
         raise RuntimeError('Signing provenance refers to another build artifact')
     if preview:
-        signing.require_promotable_preview(build, record.get('run_attempt'))
+        check_preview_attempt(build, record, split)
         if (provenance['app_archive'] != f"build/archive/MacSW-{values['APP_VERSION']}-macOS.zip"
                 or not re.fullmatch('[0-9a-f]{64}', provenance['app_sha256'])):
             raise RuntimeError('Unexpected preview build input')

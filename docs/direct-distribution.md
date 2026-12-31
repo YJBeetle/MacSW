@@ -350,7 +350,7 @@ SOLIDWORKS。两轮都检查进程加载的模块、样件打开、建模、保�
 
 适用于本次版本策略要求 `visible-release` 和 `hidden-release` 的双运行时版本及独立包。
 使用上文的双运行时和可见冒烟选项。默认的宿主测试即可用于发布，`full_swcli_tests` 仅供手动排查。发布器核对构建单测步骤和 SWCLI 正式版的标签、提交、发布凭据摘要及原生验收结果。
-构建和签名预览都必须在同一 master 提交手动触发且各自为 `run_attempt=1`。签名前会拒绝重跑记录。若构建失败，重新发起构建。若仅签名失败，可复用符合条件的首次构建，重新发起签名预览。保留原包、原构建、CI 辅助程序、
+构建和签名预览都必须在同一 master 提交手动触发。构建、来源检查、签名与公证必须首轮成功。独立包仅允许下文规定的签后检查补跑。若构建失败，重新发起构建。若仅签名失败，可复用符合条件的首次构建，重新发起签名预览。保留原包、原构建、CI 辅助程序、
 单测结果与签名验收记录，等全部验收通过后再操作。此路径不要手动推标签。
 
 1. 在 master 运行 **Verify MacSW preview**，填写签名预览的 `signing_run_id`。
@@ -370,12 +370,28 @@ SOLIDWORKS。两轮都检查进程加载的模块、样件打开、建模、保�
 若标签或 Release 已存在，先核对其归属和状态，不要移动标签或覆盖附件。
 
 
+### 独立包签后检查未分配到 runner
+
+先使用本地已登录的 GitHub CLI 检查原签名预览。传入 Actions 地址中 `/runs/` 后的数字，不能传构建 ID 或界面上的序号。
+
+```sh
+python3 scripts/ci/preview_recovery.py "$SIGNING_RUN_ID"
+# 核对缺项后，只请求一次补跑
+python3 scripts/ci/preview_recovery.py "$SIGNING_RUN_ID" --apply
+```
+
+首条命令只读。第二条要求原工作流已经包含恢复检查且仍在 master 当前提交。仅缺一项时使用 GitHub 的[单项补跑接口](https://docs.github.com/en/rest/actions/workflow-runs#re-run-a-job-from-a-workflow-run)，两项都缺时使用同轮失败任务补跑。保留原签名运行 ID，等待任务完成后再执行隐藏验收。不要重跑所有任务。旧工作流不能通过新脚本追溯补跑。
+
+- 仅接受启动检查或双运行时 CAD 检查已取消、无 runner、无已执行步骤，且 GitHub 注释明确指出未分配 hosted runner。人工取消、已开始后超时、测试失败都应先排查。
+- 补跑前和发布前都检查历次任务。GitHub 会为复用记录分配新 ID，已成功任务的执行时间、runner、步骤和结果必须保持一致。签名产物必须来自同一提交、同一运行的首次签名时间段。历史不完整或产物过期时拒绝复用。
+- 两个 ZIP 仍逐一校验摘要、签名及公证。CAD 和 Toolbox 证据、隐藏模式检查与发布前校验仍绑定原包。脚本不派发签名、隐藏验收或发布。
+
 ## 独立包发行顺序
 
 1. 先以 `MACSW_RELEASE_LAYOUT="bridge"` 和 `MACSW_RELEASE_WINE_FEX="true"` 发布一个新版本和递增构建号的双运行时 App。沿用双运行时验收。发布目录中的 `appcast.xml`、`appcast-rosetta.xml`、`appcast-fex.xml` 此时内容相同。旧客户端升级到过渡版后，Sparkle 根据已完成的容器记录选择后续地址。空白容器默认 Rosetta，记录缺失或损坏、FEX 安装或迁移未完成或系统不支持所选 FEX 时沿用旧地址。
 2. 实测升级后，在下一个版本的 `config/versions.env` 设置 `MACSW_RELEASE_LAYOUT="split"`、`MACSW_BRIDGE_VERSION`（不带 v）和 `MACSW_BRIDGE_FEED_SHA256`（已公开过渡版 appcast.xml 的 SHA-256）。保留双运行时构建和 desktop-auto。发布检查要求过渡版是已发布的祖先版本，公钥一致，过渡版三个更新文件的 GitHub 资产摘要均与固定值一致，且旧入口的下载地址和字节数与过渡包匹配。后续独立版仍保留这个旧地址和过渡包。
 3. 在 master 手动构建，启用 `include_wine_fex`、`signed_preview_build`。签名时启用 `preview_only` 和 `standalone_preview`。两个 ZIP 必须来自同一次构建并分别通过公证。macOS 27 上验证 Rosetta → FEX → Rosetta，回切后也要完成建模、保存重开及导出。再执行 FEX 冷装及原容器重装，每次安装后都要复测真实 CAD。首次拆包的五个阶段都要有可校验的 SOLIDWORKS 和 Toolbox 记录。
-4. 使用上文的 Verify MacSW preview 和 Publish verified MacSW Release 两次手动操作。预检会核对原始签名 ZIP、两份签名清单、运行时证据及过渡版。隐藏验收绑定两份原包及证据摘要。仍要求首次运行通过。独立包模式禁止直接推标签发布。
+4. 使用上文的 Verify MacSW preview 和 Publish verified MacSW Release 两次手动操作。预检会核对原始签名 ZIP、两份签名清单、运行时证据及过渡版。隐藏验收绑定两份原包及证据摘要。实际执行过的检查必须首次通过。独立包模式禁止直接推标签发布。
 5. 发布目录含两个原始 ZIP、两个独立更新文件、旧版入口、源码、双份签名及公证记录和 SHA256SUMS。检查两个独立更新文件的版本和构建号均递增，分别使用对应的 App 验证更新。切换独立包仍需用户主动迁移。
 
 ### 拆包后的验收分级

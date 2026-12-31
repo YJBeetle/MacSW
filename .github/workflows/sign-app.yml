@@ -38,6 +38,7 @@ on:
 permissions:
   contents: read
   actions: read
+  checks: read
 
 jobs:
   verify-source:
@@ -326,7 +327,7 @@ jobs:
     steps:
       # Re-running only failed jobs can skip verify-source.
       - name: Reject non-promotable preview reruns
-        if: inputs.preview_only && !inputs.dock_preview_only && !inputs.skip_runtime_check && github.run_attempt != '1'
+        if: inputs.preview_only && !inputs.dock_preview_only && !inputs.skip_runtime_check && !inputs.standalone_preview && github.run_attempt != '1'
         run: |
           echo "::error::Dispatch a new preview instead of re-running this signing attempt."
           exit 1
@@ -336,9 +337,17 @@ jobs:
           ref: ${{ needs.sign-and-notarize.outputs.source_sha }}
           persist-credentials: false
 
+      - name: Verify standalone recovery history
+        if: inputs.standalone_preview && github.run_attempt != '1'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B scripts/ci/preview_recovery.py "$GITHUB_RUN_ID" --starting "$GITHUB_JOB"
+
       - name: Download the accepted signed candidate
         uses: actions/download-artifact@v8
         with:
+          github-token: ${{ github.token }}
+          run-id: ${{ github.run_id }}
           name: MacSW-Developer-ID-candidate-preview
           path: ${{ runner.temp }}/macsw-signed-bootstrap-input
           digest-mismatch: error
@@ -380,7 +389,7 @@ jobs:
     steps:
       # Re-running only failed jobs can skip verify-source.
       - name: Reject non-promotable preview reruns
-        if: inputs.preview_only && !inputs.dock_preview_only && !inputs.skip_runtime_check && github.run_attempt != '1'
+        if: inputs.preview_only && !inputs.dock_preview_only && !inputs.skip_runtime_check && !inputs.standalone_preview && github.run_attempt != '1'
         run: |
           echo "::error::Dispatch a new preview instead of re-running this signing attempt."
           exit 1
@@ -390,6 +399,12 @@ jobs:
           ref: ${{ needs.verify-source.outputs.source_sha }}
           submodules: recursive
           persist-credentials: false
+
+      - name: Verify standalone recovery history
+        if: inputs.standalone_preview && github.run_attempt != '1'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B scripts/ci/preview_recovery.py "$GITHUB_RUN_ID" --starting "$GITHUB_JOB"
 
       - name: Require the configured ARM64 macOS 27 runner
         id: signed-runtime-root
@@ -423,6 +438,8 @@ jobs:
       - name: Download the signed and notarized ZIP from this run
         uses: actions/download-artifact@v8
         with:
+          github-token: ${{ github.token }}
+          run-id: ${{ github.run_id }}
           name: MacSW-Developer-ID-candidate-preview
           path: ${{ runner.temp }}/macsw-signed-runtime-input
           digest-mismatch: error
@@ -431,6 +448,8 @@ jobs:
         if: inputs.standalone_preview
         uses: actions/download-artifact@v8
         with:
+          github-token: ${{ github.token }}
+          run-id: ${{ github.run_id }}
           name: MacSW-standalone-fex-preview
           path: ${{ runner.temp }}/macsw-fex-input
           digest-mismatch: error

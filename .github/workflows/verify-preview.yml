@@ -12,6 +12,7 @@ on:
 permissions:
   contents: read
   actions: read
+  checks: read
 
 concurrency:
   group: macsw-preview-${{ inputs.signing_run_id }}
@@ -31,7 +32,7 @@ jobs:
           submodules: recursive
           persist-credentials: false
       - name: Test publication guards
-        run: python3 -B -m unittest scripts.tests.test_publish_release scripts.tests.test_tag_release
+        run: python3 -B -m unittest scripts.tests.test_publish_release scripts.tests.test_tag_release scripts.tests.test_preview_recovery
       - name: Validate the complete signed preview before using private fixtures
         id: verify
         env:

@@ -65,9 +65,14 @@ def validate_run(run, sha, *, skip_runtime_check=False, release_tag=None, pendin
         raise RuntimeError("Signing requires a successful trusted build of this exact master commit")
 
 
+def require_original_preview_build(build):
+    if build.get("event") != "workflow_dispatch" or build.get("run_attempt") != 1:
+        raise RuntimeError("Expected a fresh build from workflow_dispatch")
+
+
 def require_promotable_preview(build, signing_attempt):
-    if (build.get("event") != "workflow_dispatch" or build.get("run_attempt") != 1
-            or signing_attempt != 1):
+    require_original_preview_build(build)
+    if signing_attempt != 1:
         raise RuntimeError("Unexpected preview build input. Dispatch a fresh build and signing preview, not a rerun.")
 
 
