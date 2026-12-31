@@ -383,7 +383,20 @@ def main():
             print(json.dumps(status(contents, prefix)))
     elif args.action == "delegate":
         import subprocess
-        with runtime_lock(prefix):
+        from contextlib import ExitStack
+        with ExitStack() as stack:
+            try:
+                stack.enter_context(runtime_lock(prefix))
+            except (RuntimeError, OSError) as error:
+                if args.arguments[:1] not in (["start"], ["restart"]) or "--json" not in args.arguments:
+                    raise
+                print(str(error), file=sys.stderr)
+                print(json.dumps({
+                    "success": False, "launch_attempted": False, "outcome_unknown": False,
+                    "stage": "lock", "error": {"code": "MacSWHostPreparationFailed",
+                    "message": "无法锁定 SWCLI 运行时，请检查容器状态及更新任务。"},
+                }))
+                return 1
             return subprocess.run([resources(contents) / "bin/swcli-daemon-utils", *args.arguments],
                                   env=dict(os.environ, MACSW_SWCLI_LOCKED="1")).returncode
     else:

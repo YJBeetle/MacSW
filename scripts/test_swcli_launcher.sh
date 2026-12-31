@@ -47,6 +47,8 @@ printf 'delegated=%s\n' "${SWCLI_DAEMON_UTILS_ACTIVE:-}" >> "${SWCLI_TEST_LOG}"
 if [[ "${1:-}" == *pythonw.exe && "${2:-}" == "-B" && "${3:-}" == "-c" ]]; then
     output="${5#Z:}"
     output="${output//\\//}"
+    echo "wineserver: diagnostic"
+    if [[ "${SWCLI_TEST_LOST_RESPONSE:-0}" = 1 ]]; then exit 43; fi
     printf '{"mock":true}\n' > "${output}"
 fi
 EOF
@@ -143,9 +145,10 @@ if STATUS_OUTPUT="$(SWCLI_TEST_WINE_STATUS=1 "${UTILS}" start --json)"; then
 fi
 test "${STATUS_OUTPUT}" = '{"success":false,"launch_attempted":false,"outcome_unknown":false}'
 test ! -s "${LOG_FILE}"
-if SWCLI_TEST_SYNC_STATUS=1 "${UTILS}" start --json; then
+if STATUS_OUTPUT="$(SWCLI_TEST_SYNC_STATUS=1 "${UTILS}" restart --json)"; then
     echo 'utils ignored runtime synchronization failure' >&2; exit 1
 fi
+printf '%s' "$STATUS_OUTPUT" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["stage"]=="sync" and d["launch_attempted"] is False'
 ! grep -Fq 'windows ' "${LOG_FILE}"
 : > "${LOG_FILE}"
 STATUS_OUTPUT="$("${UTILS}" start --endpoint 127.0.0.1:19500 --json)"
@@ -191,13 +194,25 @@ grep -Fq "prepare prefix=${PREFIX} args=--prepare-swcli-daemon" "${LOG_FILE}"
 "${UTILS}" doctor --json >/dev/null
 ! grep -Fq 'prepare prefix=' "${LOG_FILE}"
 : > "${LOG_FILE}"
-if SWCLI_TEST_PREPARE_STATUS=42 "${UTILS}" start --json; then
+if STATUS_OUTPUT="$(SWCLI_TEST_PREPARE_STATUS=42 "${UTILS}" start --json)"; then
     echo 'utils ignored native daemon preparation failure' >&2; exit 1
 else
     test "$?" = 42
 fi
 grep -Fq 'prepare prefix=' "${LOG_FILE}"
 ! grep -Fq 'windows translator=' "${LOG_FILE}"
+
+printf '%s' "$STATUS_OUTPUT" | python3 -c 'import json,sys
+d=json.load(sys.stdin)
+assert d["success"] is False and d["error"]["code"]=="MacSWHostPreparationFailed"
+assert d["stage"]=="prepare" and d["exit_code"]==42 and d["runtime"]=="rosetta"
+assert d["outcome_unknown"] is False and d["launch_attempted"] is False'
+if STATUS_OUTPUT="$(SWCLI_TEST_LOST_RESPONSE=1 "${UTILS}" start --json)"; then
+    echo 'utils ignored lost launcher response' >&2; exit 1
+else
+    test "$?" = 43
+fi
+test -z "$STATUS_OUTPUT"
 
 TMP_PHYSICAL="$(cd /tmp && pwd -P)"
 EXPECTED_TMP="Z:${TMP_PHYSICAL//\//\\}\\model.SLDPRT"

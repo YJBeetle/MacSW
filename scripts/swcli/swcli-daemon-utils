@@ -82,23 +82,29 @@ prepare_daemon_host() {
 }
 
 run_windows_windowless_cli() {
+    stage=sync
     require_windows_runtime
+    stage=prepare
     if [ "${action}" != doctor ]; then
         prepare_daemon_host || return $?
     fi
+    stage=paths
     local output_file output_windows status
     output_file="$(mktemp "${TMPDIR:-/tmp}/macsw-swcli.XXXXXX")"
     output_windows="$(to_windows_path "${output_file}")"
     # pythonw avoids Wine's GUI console. Redirect Python streams explicitly because
     # GUI-subsystem Python initializes sys.stdout/sys.stderr as None.
     local bootstrap='import sys; output=sys.argv.pop(1); stream=open(output, "w", encoding="utf-8"); sys.stdout=stream; sys.stderr=stream; from swcli.cli import main; raise SystemExit(main())'
+    # From this point the Windows host may have started. Never report a
+    # definite pre-launch failure for a lost or malformed response.
+    trap - EXIT
     if env \
         SWCLI_DAEMON_UTILS_ACTIVE=1 \
         SWCLI_PATH_TRANSLATE_CMD="${SWCLI_PATH_HELPER_WIN}" \
         SWCLI_POSIX_CWD_WIN="$(to_windows_path "${PWD}")" \
         "${NATIVE_PYTHON}" -I -B "${SWCLI_RESOURCES}/bin/wine_runtime.py" launch \
         --contents "${CONTENTS_DIR}" --prefix "${WINEPREFIX}" -- \
-        "${WINE_BINARY}" "${WINDOWS_PYTHONW}" -B -c "${bootstrap}" "${output_windows}" "$@"; then
+        "${WINE_BINARY}" "${WINDOWS_PYTHONW}" -B -c "${bootstrap}" "${output_windows}" "$@" >&2; then
         status=0
     else
         status=$?
@@ -140,6 +146,15 @@ engine="$("${NATIVE_PYTHON}" -I -B "${SWCLI_RESOURCES}/bin/wine_runtime.py" "${s
     if [ "$selection" = daemon-preflight ]; then printf '%s\n' "$engine"; fi
     exit "$result"
 }
+# The native manager parses stdout as one lifecycle response and discards
+# stderr. Report only fixed stage names, never raw paths or license data.
+prelaunch_failure() {
+    local rc=$?
+    if [ "$rc" -ne 0 ]; then
+        printf '{"success":false,"error":{"code":"MacSWHostPreparationFailed","message":"MacSW 启动准备失败（%s，退出码 %d），请检查设置中的维护与许可状态。"},"runtime":"%s","stage":"%s","exit_code":%d,"launch_attempted":false,"outcome_unknown":false}\n' \
+            "$stage" "$rc" "$engine" "$stage" "$rc"
+    fi
+}
 case "$engine" in
     rosetta)
         WINE_ROOT="${CONTENTS_DIR}/Frameworks/wine"
@@ -153,6 +168,10 @@ case "$engine" in
         ;;
     *) echo "MacSW Wine runtime selection is invalid." >&2; exit 1 ;;
 esac
+if [ "$selection" = daemon-preflight ]; then
+    stage=runtime
+    trap prelaunch_failure EXIT
+fi
 if [ -f "${CONTENTS_DIR}/Resources/managed/glu32.dll" ]; then
     export WINEDLLOVERRIDES="${WINEDLLOVERRIDES};glu32=n,b"
 fi

@@ -57,6 +57,18 @@ final class RegistryServiceTests: XCTestCase {
         XCTAssertEqual(servers.canonical, "25734@localhost")
     }
 
+    func testLicenseQueryOnlyConsumesOneNamedRow() throws {
+        let row = "    SW_D_LICENSE_FILE    REG_SZ    25734@localhost"
+        let output = "OTHER REG_SZ ignored\r\n\(row)\r\nwineserver: sock_get_ntstatus() can't map error: Host is down\n"
+        XCTAssertEqual(try RegistryService.licenseServers(fromQueryStatus: 0, output: output).canonical,
+                       "25734@localhost")
+        for text in ["OTHER REG_SZ 25734@localhost", "\(row)\n\(row)", "\(row) invalid"] {
+            XCTAssertThrowsError(try RegistryService.licenseServers(fromQueryStatus: 0, output: text))
+        }
+        XCTAssertTrue(try RegistryService.licenseServers(
+            fromQueryStatus: 0, output: "SW_D_LICENSE_FILE REG_SZ    \r\n").endpoints.isEmpty)
+    }
+
     func testLicenseServerQueryDistinguishesMissingValueFromFailures() throws {
         XCTAssertTrue(try RegistryService.licenseServers(fromQueryStatus: 1, output: "").endpoints.isEmpty)
         XCTAssertThrowsError(try RegistryService.licenseServers(fromQueryStatus: 2, output: "failed"))

@@ -338,10 +338,17 @@ public final class RegistryService: @unchecked Sendable {
     static func licenseServers(fromQueryStatus code: Int32, output: String) throws -> LicenseServerList {
         if code == 1 { return LicenseServerList(endpoints: []) }
         guard code == 0 else { throw Self.registryError("读取许可服务器注册表失败（\(code)）。") }
-        guard let marker = output.range(of: "REG_SZ", options: .caseInsensitive) else {
+        // A Wine diagnostic can follow the value on stdout. Only consume
+        // a single named row, leaving validation of its entire value intact.
+        let rows = output.split(whereSeparator: \.isNewline).compactMap { line -> String? in
+            let fields = line.split(maxSplits: 2, whereSeparator: \.isWhitespace)
+            guard fields.count >= 2, fields[0].uppercased() == "SW_D_LICENSE_FILE",
+                  fields[1].uppercased() == "REG_SZ" else { return nil }
+            return fields.count == 3 ? fields[2].trimmingCharacters(in: .whitespaces) : ""
+        }
+        guard rows.count == 1, let value = rows.first else {
             throw Self.registryError("许可服务器注册表返回了无法识别的内容。")
         }
-        let value = output[marker.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines)
         guard !value.isEmpty else { return LicenseServerList(endpoints: []) }
         return try LicenseServerAddressService.parse(value)
     }

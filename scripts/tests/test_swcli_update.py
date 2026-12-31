@@ -105,6 +105,18 @@ class SWCLIUpdateTests(unittest.TestCase):
             self.attempt_install(self.wheel + b"tampered")
         self.assertIsNone(update.active(self.contents, self.prefix))
 
+    def test_delegate_reports_busy_before_start(self):
+        argv = ["swcli_update.py", str(self.contents), str(self.prefix), "delegate", "start", "--json"]
+        with update.runtime_lock(self.prefix, exclusive=True), patch.object(sys, "argv", argv), \
+                patch.object(sys, "stdout", new_callable=io.StringIO) as output, \
+                patch("subprocess.run") as launch:
+            self.assertEqual(update.main(), 1)
+        launch.assert_not_called()
+        response = json.loads(output.getvalue())
+        self.assertEqual(response["stage"], "lock")
+        self.assertIs(response["launch_attempted"], False)
+        self.assertIs(response["outcome_unknown"], False)
+
     def test_running_command_and_backend_block_install(self):
         with update.runtime_lock(self.prefix):
             with self.assertRaisesRegex(RuntimeError, "MCP"):
