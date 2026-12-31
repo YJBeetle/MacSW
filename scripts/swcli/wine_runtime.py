@@ -397,6 +397,8 @@ def status(contents, prefix):
         return "requires-fex-migration"
     if not prefix_matches(prefix, old):
         return "invalid" if runtime == "fex" else "baseline"
+    if runtime == "rosetta" and local_arm_mono(prefix).is_file():
+        return "upgrade"
     matches_path = not old.get("active_app") or old["active_app"] == str(contents.parent.resolve())
     try:
         values = identity(contents, runtime)
@@ -1048,27 +1050,35 @@ def saved_wow64(receipt):
     return recorded
 
 
+def local_arm_mono(prefix):
+    return prefix / "drive_c/windows/mono/mono-2.0/bin/libmono-2.0-arm64.dll"
+
+
 def switch_local_mono(candidate, source, target):
     # mscoree prefers windows/mono to RuntimePath. A cold FEX install has a
     # complete ARM64 Mono tree there, unlike a bottle created under Rosetta.
     local = candidate / "drive_c/windows/mono/mono-2.0"
     parked = candidate / "drive_c/MacSW/FEXMono"
-    if receipt_runtime(source) == receipt_runtime(target):
-        return
     leaving = receipt_runtime(source) == "fex"
-    src, dst = (local, parked) if leaving else (parked, local)
-    if src.resolve() != src or dst.resolve() != dst:
-        raise RuntimeError("Mono 目录指向外部，拒绝迁移。")
-    if not src.exists():
-        return
-    engine = src / "bin/libmono-2.0-arm64.dll"
-    if not engine.exists() and leaving:
+    if receipt_runtime(source) == receipt_runtime(target):
         return
     values = (source if leaving else target)["identity"]
     expected = {values.get("FEXMonoDLLSHA256")}
     if not leaving:
         expected = ({source["parked_fex_mono"]} if "parked_fex_mono" in source
                     else expected | {LEGACY_MONO_ARM64})
+    move_local_mono(local, parked, leaving=leaving, expected=expected)
+
+
+def move_local_mono(local, parked, *, leaving, expected):
+    src, dst = (local, parked) if leaving else (parked, local)
+    if src.resolve() != src or dst.resolve() != dst or src.is_symlink() or dst.is_symlink():
+        raise RuntimeError("Mono 目录指向外部，拒绝迁移。")
+    if not src.exists():
+        return
+    engine = src / "bin/libmono-2.0-arm64.dll"
+    if not engine.exists() and leaving and not engine.is_symlink():
+        return
     if (dst.exists() or engine.resolve() != engine or not engine.is_file()
             or file_digest(engine) not in expected):
         raise RuntimeError("FEX Mono 目录冲突或架构模块校验失败，未切换容器。")
@@ -1501,6 +1511,14 @@ def migrate(contents, prefix, *, retry=False):
         try:
             print("正在更新 Wine、Mono 和 COM 注册工具并检查依赖…", flush=True)
             enable_theme = needs_aero_upgrade(prefix, old["identity"], values)
+            # 0.3.2 could leave its FEX MSI in a Rosetta bottle. Park only
+            # the known engine before wineboot. A retry after rename is a no-op.
+            physical = prefix.resolve()  # macOS /var and /tmp can be aliases
+            arm = local_arm_mono(physical)
+            if arm.is_file():
+                move_local_mono(arm.parent.parent, physical / "drive_c/MacSW/FEXMono",
+                                leaving=True, expected={LEGACY_MONO_ARM64})
+                print("已隔离旧版 FEX Mono，保留供回切使用。", flush=True)
             boot(contents, prefix, log)
             if enable_theme:
                 enable_aero(contents, prefix, log)

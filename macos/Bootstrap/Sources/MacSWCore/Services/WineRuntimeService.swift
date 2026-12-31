@@ -217,6 +217,11 @@ public enum WineRuntimeService {
             // Only the installer may bind the pending receipt to a moved or
             // updated App, after checking its signature under launch.lock.
             if installingFEX { return .installingFEX }
+            // Keep this in sync with wine_runtime.status even on an unchanged App path.
+            if engine == .rosetta, fm.fileExists(atPath: prefix.appendingPathComponent(
+                "drive_c/windows/mono/mono-2.0/bin/libmono-2.0-arm64.dll").path) {
+                return .upgrade
+            }
             return matches ? .ready : .upgrade
         } catch { return .invalid }
     }

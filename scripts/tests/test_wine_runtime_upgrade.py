@@ -295,6 +295,48 @@ class WineUpgradeTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             RUNTIME.require_ready(self.new, self.prefix)
 
+    def test_stale_mono_forces_upgrade_and_survives_retry(self):
+        self.baseline()
+        arm = RUNTIME.local_arm_mono(self.prefix)
+        arm.parent.mkdir(parents=True)
+        arm.write_bytes(b"legacy")
+        self.assertEqual(RUNTIME.status(self.contents, self.prefix), "upgrade")
+        with self.assertRaises(RuntimeError):
+            RUNTIME.require_ready(self.contents, self.prefix)
+        with patch.object(RUNTIME, "LEGACY_MONO_ARM64", RUNTIME.file_digest(arm)):
+            self.fail_boot()
+        self.assertFalse(arm.exists())
+        parked = self.prefix / "drive_c/MacSW/FEXMono/bin" / arm.name
+        self.assertEqual(parked.read_bytes(), b"legacy")
+        with patch.object(RUNTIME, "stop"), patch.object(RUNTIME, "boot"):
+            RUNTIME.migrate(self.new, self.prefix, retry=True)
+        self.assertEqual(RUNTIME.status(self.new, self.prefix), "ready")
+        self.assertEqual(parked.read_bytes(), b"legacy")
+
+    def test_unknown_conflicting_or_linked_mono_is_not_moved(self):
+        self.baseline()
+        arm = RUNTIME.local_arm_mono(self.prefix)
+        arm.parent.mkdir(parents=True)
+        arm.write_bytes(b"unknown")
+        parked = self.prefix / "drive_c/MacSW/FEXMono"
+        with patch.object(RUNTIME, "stop"), patch.object(RUNTIME, "boot") as boot:
+            with self.assertRaisesRegex(RuntimeError, "校验失败"):
+                RUNTIME.migrate(self.new, self.prefix)
+            self.assertFalse(parked.exists())
+            parked.mkdir(parents=True)
+            with patch.object(RUNTIME, "LEGACY_MONO_ARM64", RUNTIME.file_digest(arm)):
+                with self.assertRaisesRegex(RuntimeError, "冲突"):
+                    RUNTIME.migrate(self.new, self.prefix, retry=True)
+                self.assertEqual(arm.read_bytes(), b"unknown")
+                parked.rmdir()
+                arm.rename(self.root / "outside")
+                arm.symlink_to(self.root / "outside")
+                with self.assertRaisesRegex(RuntimeError, "校验失败"):
+                    RUNTIME.migrate(self.new, self.prefix, retry=True)
+                self.assertTrue(arm.is_symlink())
+                self.assertFalse(parked.exists())
+            boot.assert_not_called()
+
     def test_explicit_retry_finishes_without_backup(self):
         self.baseline()
         self.fail_boot()

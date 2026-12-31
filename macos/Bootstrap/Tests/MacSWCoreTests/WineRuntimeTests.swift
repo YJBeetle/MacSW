@@ -200,6 +200,17 @@ final class WineRuntimeTests: XCTestCase {
         XCTAssertThrowsError(try WineRuntimeService.withLaunchLock(prefix: prefix) { XCTFail("must not launch") })
     }
 
+    func testRosettaDetectsLegacyFEXMonoWithMatchingReceipt() throws {
+        let (prefix, bundle, values) = try fixture()
+        try record(prefix: prefix, identity: values)
+        let bin = prefix.appendingPathComponent("drive_c/windows/mono/mono-2.0/bin")
+        try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
+        try Data().write(to: bin.appendingPathComponent("libmono-2.0-x86_64.dll"))
+        XCTAssertEqual(WineRuntimeService.status(prefix: prefix, bundle: bundle), .ready)
+        try Data().write(to: bin.appendingPathComponent("libmono-2.0-arm64.dll"))
+        XCTAssertEqual(WineRuntimeService.status(prefix: prefix, bundle: bundle), .upgrade)
+    }
+
     func testIdentityIgnoresBackendVersionButIncludesPatchChanges() throws {
         let (prefix, bundle, values) = try fixture()
         XCTAssertEqual(try WineRuntimeService.identity(contents: bundle.appendingPathComponent("Contents")), values)
