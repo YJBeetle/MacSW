@@ -143,7 +143,18 @@ public final class RuntimeStore: ObservableObject {
     }
 
     public var isInstalled: Bool { paths.solidWorksInstalled }
-    public var isRunning: Bool { if case .running = state { return true }; return false }
+    public var isRunning: Bool {
+        switch state {
+        case .running, .quitFailed: return true
+        default: return false
+        }
+    }
+
+    private var quitTarget: WineProcess?
+    public var canForceQuitSW: Bool {
+        if case .quitFailed = state { return quitTarget != nil }
+        return false
+    }
 
     public func cancelPendingSWCLIAttach() {
         pendingAttach?.cancel()
@@ -315,7 +326,7 @@ public final class RuntimeStore: ObservableObject {
             return
         }
         switch state {
-        case .starting, .running, .stopping: return
+        case .starting, .running, .stopping, .quitFailed: return
         case .unavailable, .unknown, .stopped, .failed: break
         }
         didUpgradeWine = false
@@ -457,17 +468,60 @@ public final class RuntimeStore: ObservableObject {
     }
 
     public func requestQuit() {
-        guard isRunning, !isPerformingContainerAction, !isOpeningDocument, !swcliDaemon.isOperating else { return }
+        guard isRunning, !isPerformingContainerAction, !isOpeningDocument, !swcliDaemon.isOperating,
+              !isMigratingWine else { return }
+        let hosts = processes.filter { ProcessInventory.isSolidWorksRunning([$0]) }
+        guard hosts.count == 1, let target = hosts.first,
+              ProcessInventory.verifiesSolidWorksHost(target, bottle: paths.bottle) else {
+            quitTarget = nil
+            state = .quitFailed("无法唯一确认当前容器中的 SOLIDWORKS，请刷新后重试。")
+            return
+        }
         cancelPendingSWCLIAttach()
+        quitTarget = target
         state = .stopping
+        statusMessage = "正在退出 SOLIDWORKS…"
+        let daemon = SWCLIDaemonService(bundleURL: BuildInfo.bundleURL, paths: paths)
+        let service = SolidWorksQuitService(
+            prepare: { try await daemon.prepareForQuit() },
+            requestClose: { [wine, paths] pid in
+                guard ProcessInventory.verifiesSolidWorksHost(target, bottle: paths.bottle) else {
+                    throw MacSWError.make("无法确认原进程，已取消关闭。", domain: "MacSW.Shutdown")
+                }
+                return try await wine.requestSolidWorksQuit(prefix: paths.bottle, windowsPID: pid)
+            },
+            stillRunning: { ProcessInventory.startIdentity(pid: target.pid) == target.startIdentity },
+            sample: { [paths] in await SolidWorksQuitService.capture(target, paths: paths) }
+        )
         Task {
-            let code = (try? await wine.requestSolidWorksQuit(prefix: paths.bottle)) ?? -1
-            if code == 0 {
-                statusMessage = "已请求 SOLIDWORKS 正常退出。"
-            } else {
-                state = .failed("SOLIDWORKS 未响应退出请求。")
-                statusMessage = "未能正常退出，可在设置中强制终止。"
+            do { try await service.run() }
+            catch {
+                if state == .stopping, service.stillRunning() {
+                    statusMessage = "SOLIDWORKS 退出未完成。" + error.localizedDescription
+                    state = .quitFailed(statusMessage)
+                }
             }
+            await refreshState()
+            await swcliDaemon.refresh()
+        }
+    }
+
+    public func forceQuitSW(confirm: () -> Bool) {
+        guard canForceQuitSW, let target = quitTarget, !isPerformingContainerAction,
+              !isOpeningDocument, !isMigratingWine, !swcliDaemon.isOperating, confirm() else { return }
+        do {
+            try SolidWorksQuitService.force(target, bottle: paths.bottle)
+            state = .stopping
+            Task {
+                for _ in 0..<12 {
+                    try? await Task.sleep(for: .milliseconds(250))
+                    await refreshState()
+                    if state != .stopping { return }
+                }
+                state = .quitFailed("仍检测到 SOLIDWORKS，请检查进程。")
+            }
+        } catch {
+            state = .quitFailed(error.localizedDescription)
         }
     }
 
@@ -600,7 +654,7 @@ public final class RuntimeStore: ObservableObject {
     }
 
     private var canPerformContainerAction: Bool {
-        !isOpeningDocument && !isMigratingWine && !swcliDaemon.isOperating && !licenseServer.isOperating &&
+        state != .stopping && !isOpeningDocument && !isMigratingWine && !swcliDaemon.isOperating && !licenseServer.isOperating &&
             launchTask == nil && pendingWineTool == nil && !wine.isInstalling(prefix: paths.bottle)
     }
 
@@ -661,6 +715,15 @@ public final class RuntimeStore: ObservableObject {
     /// 进程表是唯一证据，但 `starting/stopping/failed` 是用户刚点出来的意图，
     /// 合并规则在 `SolidWorksRuntimeState.applying` 里。
     private func apply(observingRunning running: Bool) {
+        if let target = quitTarget, !processes.contains(where: {
+            $0.pid == target.pid && $0.startIdentity == target.startIdentity
+        }) {
+            quitTarget = nil
+            if state == .stopping || isRunning {
+                statusMessage = "原 SOLIDWORKS 会话已退出。"
+                if running { state = .running }
+            }
+        }
         let next = state.applying(observedRunning: running, installed: paths.solidWorksInstalled)
         if next != state { state = next }
     }

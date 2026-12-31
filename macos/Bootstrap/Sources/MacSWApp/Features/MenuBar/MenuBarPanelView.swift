@@ -170,6 +170,20 @@ struct MenuBarPanelView: View {
                 }
             }
             if runtime.isRunning {
+                if runtime.canForceQuitSW {
+                    MenuBarActionRow(title: "仅强制退出 SOLIDWORKS…", systemImage: "exclamationmark.triangle") {
+                        runtime.forceQuitSW {
+                            let alert = NSAlert()
+                            alert.messageText = "强制退出 SOLIDWORKS？"
+                            alert.informativeText = "未保存的修改将丢失。不会停止许可服务或整个容器。"
+                            alert.alertStyle = .warning
+                            alert.addButton(withTitle: "取消")
+                            alert.addButton(withTitle: "强制退出")
+                            return alert.runModal() == .alertSecondButtonReturn
+                        }
+                    }
+                    .disabled(operationBlock != nil)
+                }
                 MenuBarActionRow(title: "退出 SOLIDWORKS", systemImage: "rectangle.portrait.and.arrow.right") {
                     runtime.requestQuit()
                 }
@@ -393,6 +407,7 @@ struct MenuBarPanelView: View {
     }
 
     private var failureNotice: (summary: String, detail: String)? {
+        if case .quitFailed(let reason) = runtime.state { return (reason, reason) }
         if case .failed(let reason) = runtime.state {
             return ("SOLIDWORKS 运行异常，请查看日志。", reason)
         }
@@ -413,6 +428,7 @@ struct MenuBarPanelView: View {
         case .starting: return "SOLIDWORKS 启动中"
         case .running: return "SOLIDWORKS 运行中"
         case .stopping: return "SOLIDWORKS 退出中"
+        case .quitFailed: return "SOLIDWORKS 退出未完成"
         case .failed: return "SOLIDWORKS 异常"
         }
     }

@@ -118,9 +118,38 @@ public struct SWCLIDaemonService: Sendable {
         }
     }
 
+    /// Only coordinate a verified local service. Never issue a CAD RPC to
+    /// check documents: a worker timeout can kill an owned, visible session.
+    enum QuitRoute: Equatable, Sendable { case direct, owned, attached(UInt32) }
+
+    static func quitRoute(_ data: Data) throws -> QuitRoute {
+        let state = try decodeHealth(data)
+        if state == .stopped { return .direct }
+        guard state == .ready,
+              let host = try JSONDecoder().decode(HealthResponse.self, from: data).result?.host,
+              let pid = host.process_id, pid > 0, let owned = host.owned_by_daemon,
+              host.shared_interactive == !owned else {
+            throw MacSWError.make(state.reason ?? "无法确认 SWCLI 实例归属。", domain: "MacSW.SWCLI")
+        }
+        return owned ? .owned : .attached(pid)
+    }
+
+    func prepareForQuit() async throws -> QuitRoute {
+        let route = try Self.quitRoute(await checkedHealth())
+        if route != .direct {
+            try Task.checkCancellation()
+            try await runCommand(["daemon", "stop", "--json"])
+        }
+        return route
+    }
+
     public func start(arguments: [String]) async throws {
+        try await runCommand(arguments)
+    }
+
+    private func runCommand(_ arguments: [String]) async throws {
         try validateEndpoint()
-        if arguments.starts(with: ["daemon", "restart"]) { try await verifyListener() }
+        if arguments.starts(with: ["daemon", "restart"]) || arguments.starts(with: ["daemon", "stop"]) { try await verifyListener() }
         let process = Process()
         process.executableURL = bundleURL.appendingPathComponent("Contents/MacOS/swcli")
         process.arguments = arguments
@@ -196,7 +225,10 @@ public struct SWCLIDaemonService: Sendable {
         let response = try? JSONDecoder().decode(CommandResponse.self, from: Data(standardOutput.utf8))
         guard status == 0, response?.success == true else {
             let stderr = standardError.trimmingCharacters(in: .whitespacesAndNewlines)
-            let reason = response?.error?.message ?? (stderr.isEmpty ? "SWCLI 未返回有效的启动成功响应（退出码 \(status)）。" : String(stderr.prefix(2000)))
+            if response?.error?.code == "ActiveDocument" {
+                throw MacSWError.make("请先保存并关闭打开的文档，再重试退出。", domain: "MacSW.SWCLI")
+            }
+            let reason = response?.error?.message ?? (stderr.isEmpty ? "SWCLI 未返回有效的命令响应（退出码 \(status)）。" : String(stderr.prefix(2000)))
             throw MacSWError.make(reason, domain: "MacSW.SWCLI")
         }
     }
