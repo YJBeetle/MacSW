@@ -13,7 +13,7 @@ class PatchPlanTests(unittest.TestCase):
         x, arm = ({path.name[:4] for path, _ in entries} for entries in (rosetta, fex))
         self.assertEqual(x - arm, {"0001"})
         self.assertEqual(arm - x, {"0035", "0036", "0038"})
-        self.assertIn("0037", x & arm)
+        self.assertLessEqual({"0037", "0040"}, x & arm)
         self.assertLessEqual({"0015", "0019"}, x & arm)
         outputs = {"lib/wine/" + path for _, modules in fex for module in modules
                    for path in patches.outputs("fex", module)}

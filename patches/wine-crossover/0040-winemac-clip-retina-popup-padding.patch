@@ -1,0 +1,55 @@
+--- a/dlls/winemac.drv/cocoa_window.m
++++ b/dlls/winemac.drv/cocoa_window.m
+@@ -299,6 +299,7 @@
+ @property (retain, readwrite, nonatomic) WineEventQueue* queue;
+
+ @property (nonatomic) BOOL shapeChangedSinceLastDraw;
++@property (nonatomic) BOOL hasApplicationShape;
+ @property (readonly, nonatomic) BOOL needsTransparency;
+
+ @property (nonatomic) BOOL usePerPixelAlpha;
+@@ -939,6 +940,7 @@
+     @synthesize disabled, noForeground, preventsAppActivation, floating, fullscreen, fakingClose, closing, latentParentWindow, hwnd, queue;
+     @synthesize drawnSinceShown;
+     @synthesize shapeChangedSinceLastDraw;
++    @synthesize hasApplicationShape;
+     @synthesize usePerPixelAlpha;
+     @synthesize ime_update, commandDone;
+     @synthesize contentViewMaskLayer;
+@@ -1860,6 +1862,10 @@
+             fabsf(wineFrame.size.height - roundedWineFrame.size.height) >= 1)
+             roundedWineFrame = wineFrame;
+ #endif
++        /* A resize may add or remove padding even if the rounded size stays
++         * the same. Never replace a region supplied by SetWindowRgn. */
++        if (!self.hasApplicationShape)
++            [self setShape:NULL];
+     }
+
+     - (void) setFrameFromWine:(NSRect)contentRect
+@@ -1994,6 +2000,25 @@
+     }
+
+     - (void) setShape:(CGPathRef)newShape
++    {
++        self.hasApplicationShape = newShape != NULL;
++        /* AppKit can round a borderless Retina window up by half a point.
++         * Clip the extra backing pixel in flipped content coordinates. */
++        if (!newShape && retina_on && !(self.styleMask & NSWindowStyleMaskTitled) &&
++            wineFrame.size.width > 0 && wineFrame.size.height > 0 &&
++            (roundedWineFrame.size.width > wineFrame.size.width ||
++             roundedWineFrame.size.height > wineFrame.size.height))
++        {
++            CGRect rect = CGRectMake(0, 0, wineFrame.size.width, wineFrame.size.height);
++            CGPathRef clip = CGPathCreateWithRect(rect, NULL);
++            [self applyShape:clip];
++            CGPathRelease(clip);
++        }
++        else if (newShape || self.contentView.layer.mask)
++            [self applyShape:newShape];
++    }
++
++    - (void) applyShape:(CGPathRef)newShape
+     {
+         CALayer* layer = [[self contentView] layer];
+         CAShapeLayer* mask = (CAShapeLayer*)layer.mask;

@@ -3,7 +3,7 @@ SHELL := /bin/bash
 
 .PHONY: app archive fex-app fex-archive bootstrap ci fetch fetch-mono fetch-runtime fontlink-probe launcher \
 	fetch-seven-zip fetch-stdole fetch-swcli-runtime fetch-wine-source icon package \
-	printwindow-probe screen-readback-probe swcli-helper test theme-probe treeview-probe verify winemac
+	printwindow-probe retina-popup-probe screen-readback-probe swcli-helper test theme-probe treeview-probe verify winemac
 
 launcher:
 	./macos/Bootstrap/build_bootstrap.sh
@@ -49,6 +49,11 @@ printwindow-probe:
 
 fontlink-probe:
 	bash ./scripts/build_wine_fontlink_probe.sh
+
+retina-popup-probe:
+	mkdir -p build/native
+	"$${MINGW_CC:-x86_64-w64-mingw32-gcc}" -Os -Wall -Wextra -Werror native/wine_retina_popup_probe.c \
+		-o build/native/wine_retina_popup_probe.exe -lgdi32 -luser32
 
 screen-readback-probe:
 	bash ./scripts/build_wine_screen_readback_probe.sh
