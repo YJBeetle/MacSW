@@ -103,7 +103,25 @@ diff --git a/dlls/comdlg32/itemdlg.c b/dlls/comdlg32/itemdlg.c
  
      if (str && wcspbrk(str, L"*?"))
          set_current_filter(This, str);
-@@ -2348,13 +2359,39 @@
+@@ -619,6 +630,17 @@
+     if(!file_count) return E_FAIL;
+
++    /* A client can submit a filter during OnFolderChange, before the native
++     * panel opens. A virtual folder (e.g. Computer) has no file-system path
++     * against which to validate a bare mask. Keep the dialog open. */
++    if (This->macsw_suppress_show && This->dlg_type == ITEMDLG_TYPE_OPEN &&
++        !(This->options & FOS_NOVALIDATE) && file_count == 1 &&
++        wcspbrk(files, L"*?") && !wcspbrk(files, L"\\/:"))
++    {
++        set_current_filter(This, files);
++        free(files);
++        return E_FAIL;
++    }
+     hr = SHGetIDListFromObject((IUnknown*)This->psi_folder, &current_folder);
+     if(FAILED(hr))
+     {
+         ERR("Failed to get pidl for current directory.\n");
+@@ -2348,13 +2370,39 @@
      return FALSE;
  }
  
@@ -144,7 +162,7 @@ diff --git a/dlls/comdlg32/itemdlg.c b/dlls/comdlg32/itemdlg.c
      case WM_COMMAND:          return on_wm_command(This, wparam, lparam);
      case WM_SIZE:             return on_wm_size(This);
      case WM_GETMINMAXINFO:    return on_wm_getminmaxinfo(This, lparam);
-@@ -2503,6 +2540,7 @@
+@@ -2503,6 +2551,7 @@
          if(This->psia_results)      IShellItemArray_Release(This->psia_results);
  
          LocalFree(This->set_filename);
@@ -152,7 +170,7 @@ diff --git a/dlls/comdlg32/itemdlg.c b/dlls/comdlg32/itemdlg.c
          LocalFree(This->default_ext);
          LocalFree(This->custom_title);
          LocalFree(This->custom_okbutton);
-@@ -2518,6 +2556,8 @@
+@@ -2518,6 +2567,8 @@
  
      return ref;
  }

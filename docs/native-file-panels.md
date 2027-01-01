@@ -51,3 +51,27 @@ SOLIDWORKS；助手可在下一次面板启动时使用更新后的二进制。
 在 `/Applications/MacSW.app` 的本地测试构建和默认正式容器中，x64/x86 ABI 24/24 通过后，用户另行完成真实交互：原生面板只读打开（COM 读回 true）、中文文件名保存及同名覆盖、重开错误/警告0、STEP AP214 格式与“选项…”按钮及实际导出。导出文件检查为 `AUTOMOTIVE_DESIGN`、含1个实体 BREP。
 
 这轮没有重测指定坐标系导出的数值偏移；此前 2026-10-30 的结果不冒充新 Wine 的这一项验收。完整版本、临时签名和发布边界见 [Wine 11.21 集成记录](wine-11.21-experiment.md)。
+
+## Wine 11.23 打开面板前误报文件不存在
+
+MacSW 0.4.1 FEX 上，SOLIDWORKS 通过「文件 → 打开」进入的隐藏 Wine
+打开对话框，在原生助手显示前弹出 `File does not exist`。现场读取到文件名框为
+`*.*`，类型为「所有文件」。线程栈显示文件夹切换通知期间再次提交了 IDOK，
+`on_default_action` 校验的路径为
+`::{20d04fe0-3aea-1069-a2d8-08002b30309d}\*.*.SLDPRT`。
+“此电脑”是虚拟文件夹，Wine 把筛选符当成文件名并追加了默认扩展名。
+
+共享补丁 0017 在原生打开对话框中先识别单项、不带路径的通配筛选符，
+更新筛选并保持对话框打开。保存、显式路径、多文件、指定 FOS_NOVALIDATE
+及普通文件名沿用原流程。
+
+用 `make virtual-filter-probe` 构建，在独立 Wine 前缀中运行
+`build/native/wine_virtual_filter_probe.exe`。探针在 OnFolderChange 中模拟提交，
+只处理自身线程的提示框，随后主动取消，不打开文档。英文消息环境下应依次看到
+`*.*`、`*.SLDPRT`、`missing-file.SLDPRT` 的 errors 为 0、0、1，
+三个 submitted 均为 1，返回 800704c7 表示按计划取消。非预期提示或进入
+OnFileOk 均判失败。此测试覆盖原生助手启动前的事件处理，未覆盖实际选件和读取。
+
+本机 x64 探针实测，0.4.1 FEX 原 DLL 为 1、1、1，修复后 FEX 和 Rosetta
+分别为 0、0、1。两组修复版使用临时构建和独立前缀，仍需新包重启 SW 后验证
+实际菜单、选择零件和取消操作。

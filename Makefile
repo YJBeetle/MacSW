@@ -3,7 +3,7 @@ SHELL := /bin/bash
 
 .PHONY: app archive fex-app fex-archive bootstrap ci fetch fetch-mono fetch-runtime fontlink-probe launcher \
 	fetch-seven-zip fetch-stdole fetch-swcli-runtime fetch-wine-source icon package \
-	printwindow-probe retina-popup-probe screen-readback-probe swcli-helper test theme-probe treeview-probe verify winemac
+	printwindow-probe retina-popup-probe screen-readback-probe swcli-helper test theme-probe treeview-probe virtual-filter-probe verify winemac
 
 launcher:
 	./macos/Bootstrap/build_bootstrap.sh
@@ -40,6 +40,11 @@ swcli-helper:
 # Optional developer diagnostic; not shipped or launched by the App.
 theme-probe:
 	bash ./scripts/build_wine_theme_probe.sh
+
+virtual-filter-probe:
+	mkdir -p build/native
+	"$${MINGW_CXX:-x86_64-w64-mingw32-g++}" -Os -Wall -Wextra -Werror -static \
+		native/wine_virtual_filter_probe.cpp -o build/native/wine_virtual_filter_probe.exe -lole32 -lshell32 -luuid
 
 treeview-probe:
 	bash ./scripts/build_wine_treeview_probe.sh
