@@ -35,6 +35,20 @@ WPF 通过 DirectWrite 解析组合字体。仅配置 GDI FontLink 和 Uniscribe
 验证时重启 SOLIDWORKS，打开零件并切换“自定义属性”和“外观、布景和贴图”。
 检查提示、按钮文字及中英文混排，并在拉宽、缩窄后复查换行和裁切。
 
+## 日文文档字体别名
+
+SOLIDWORKS 文档可按全角日文名称请求字体。仅配置英文 `MS Gothic` 无法覆盖这些名称。
+安装和启动检查沿用同一套 Wine Replacements 配置，确认已注册苹方后只补缺失的映射。
+
+| 文档请求的字体名 | 替代字体 |
+| --- | --- |
+| `ＭＳ ゴシック`、`ＭＳ Ｐゴシック` | PingFang SC |
+| `ＭＳ 明朝`、`ＭＳ Ｐ明朝` | Wine 已注册 `HiraMinProN-W3` 时使用 Hiragino Mincho ProN W3，否则使用 PingFang SC |
+
+本机 FEX 独立前缀中，导入前 GDI 按这四个名称枚举均为零，导入后重启 Wine，
+四项均可枚举，`GetGlyphIndicesW` 对“漢字あア”均返回有效字形。
+字体替代不改写文档，字宽和排版可能有差异。实际文档是否仍提示缺失字体需在 SOLIDWORKS 中复核。
+
 ## wineboot 后的方块字与代码页切换
 
 2026-10-10 在独立字体测试前缀复现：MacSW 的 Wine 环境固定为

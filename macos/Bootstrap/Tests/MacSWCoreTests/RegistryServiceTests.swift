@@ -13,15 +13,28 @@ final class RegistryServiceTests: XCTestCase {
         }
     }
 
-    func testDirectWriteFallbackOnlyFillsMissingUIFamily() throws {
-        let fallbacks = RegistryService.directWriteHanFallbacks
-        XCTAssertEqual(fallbacks.map(\.name), ["Microsoft YaHei UI", "MS Gothic"])
+    func testDirectWriteFallbackOnlyFillsMissingFamilies() throws {
+        let fallbacks = RegistryService.directWriteHanFallbacks(registeredFonts: "")
+        XCTAssertEqual(fallbacks.map(\.name), ["Microsoft YaHei UI", "MS Gothic", "ＭＳ ゴシック", "ＭＳ Ｐゴシック", "ＭＳ 明朝", "ＭＳ Ｐ明朝"])
         for fallback in fallbacks {
             let assignment = try XCTUnwrap(RegistryService.missingHanFallback(fallback, queryStatus: 1))
             XCTAssertEqual(assignment.key, #"HKCU\Software\Wine\Fonts\Replacements"#)
             XCTAssertEqual(assignment.value, "PingFang SC")
             XCTAssertNil(try RegistryService.missingHanFallback(fallback, queryStatus: 0))
             XCTAssertThrowsError(try RegistryService.missingHanFallback(fallback, queryStatus: 2))
+        }
+    }
+
+    func testJapaneseFontAliasesPreserveFullwidthNamesAndMinchoStyle() throws {
+        let fonts = #"    HiraMinProN-W3 (TrueType)    REG_SZ    Z:\System\Library\Fonts\ヒラギノ明朝 ProN.ttc"#
+        let aliases = RegistryService.directWriteHanFallbacks(registeredFonts: fonts)
+        let data = try RegistryService.registryFileData(aliases)
+        let text = try XCTUnwrap(String(data: data, encoding: .utf16))
+        for name in ["ＭＳ ゴシック", "ＭＳ Ｐゴシック"] {
+            XCTAssertTrue(text.contains(#""\#(name)"="PingFang SC""#))
+        }
+        for name in ["ＭＳ 明朝", "ＭＳ Ｐ明朝"] {
+            XCTAssertTrue(text.contains(#""\#(name)"="Hiragino Mincho ProN W3""#))
         }
     }
 

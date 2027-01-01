@@ -6,8 +6,19 @@ public final class RegistryService: @unchecked Sendable {
     private static let pingFangFaceName = "PingFang SC"
     // WPF resolves its composite UI font via DirectWrite, bypassing GDI FontLink.
     // WPF uses the language-neutral MS Gothic fallback for fullwidth punctuation.
-    static let directWriteHanFallbacks = ["Microsoft YaHei UI", "MS Gothic"].map {
-        RegistryAssignment(key: #"HKCU\Software\Wine\Fonts\Replacements"#, name: $0, value: pingFangFaceName)
+    static func directWriteHanFallbacks(registeredFonts: String) -> [RegistryAssignment] {
+        // Match Wine's ASCII PostScript name even when reg.exe emits localized paths.
+        let hasMincho = registeredFonts.split(whereSeparator: \.isNewline).contains { line in
+            line.trimmingCharacters(in: .whitespaces).hasPrefix("HiraMinProN-W3 (TrueType) ")
+                && line.contains("REG_SZ")
+        }
+        let mincho = hasMincho ? "Hiragino Mincho ProN W3" : pingFangFaceName
+        let gothicNames = ["Microsoft YaHei UI", "MS Gothic", "ＭＳ ゴシック", "ＭＳ Ｐゴシック"]
+        let minchoNames = ["ＭＳ 明朝", "ＭＳ Ｐ明朝"]
+        return (gothicNames + minchoNames).map { name in
+            RegistryAssignment(key: #"HKCU\Software\Wine\Fonts\Replacements"#, name: name,
+                               value: minchoNames.contains(name) ? mincho : pingFangFaceName)
+        }
     }
     private static let uniscribeHanFallback = RegistryAssignment(
         key: #"HKCU\Software\Wine\Uniscribe\Fallback"#,
@@ -107,7 +118,7 @@ public final class RegistryService: @unchecked Sendable {
             return .existingLinksUnreadable
         }
         var assignments = Self.appleFontAssignments(existingTahomaLinks: existingLinks)
-        assignments += try await missingHanFallbacks(prefix: prefix)
+        assignments += try await missingHanFallbacks(prefix: prefix, registeredFonts: fontOutput)
         try await write(assignments + Self.installationAssignments, prefix: prefix)
         return .enabled
     }
@@ -129,7 +140,7 @@ public final class RegistryService: @unchecked Sendable {
         guard let existingLinks = Self.tahomaLinks(fromQueryStatus: linksStatus, output: linksOutput) else {
             throw Self.registryError("无法安全读取现有 Tahoma 字体链接，未改写字体设置。")
         }
-        var assignments = try await missingHanFallbacks(prefix: prefix)
+        var assignments = try await missingHanFallbacks(prefix: prefix, registeredFonts: fontOutput)
         if let link = Self.missingPingFangLinkAssignment(existingTahomaLinks: existingLinks) {
             assignments.append(link)
         }
@@ -137,9 +148,9 @@ public final class RegistryService: @unchecked Sendable {
         return !assignments.isEmpty
     }
 
-    private func missingHanFallbacks(prefix: URL) async throws -> [RegistryAssignment] {
+    private func missingHanFallbacks(prefix: URL, registeredFonts: String) async throws -> [RegistryAssignment] {
         var missing: [RegistryAssignment] = []
-        for fallback in [Self.uniscribeHanFallback] + Self.directWriteHanFallbacks {
+        for fallback in [Self.uniscribeHanFallback] + Self.directWriteHanFallbacks(registeredFonts: registeredFonts) {
             let query = wine.makeProcess(arguments: ["reg", "query", fallback.key, "/v", fallback.name], prefix: prefix)
             let (status, _) = try await captureQuery(query)
             if let assignment = try Self.missingHanFallback(fallback, queryStatus: status) {
